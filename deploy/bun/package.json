@@ -1,0 +1,11 @@
+{
+  "name": "pothole-server",
+  "private": true,
+  "description": "What potHole's server needs at run time under Bun (deploy/bun). The web page is built separately.",
+  "dependencies": {
+    "fflate": "^0.8.3",
+    "pg": "^8.23.1",
+    "shapefile": "^0.6.6",
+    "zod": "^4.6.7"
+  }
+}

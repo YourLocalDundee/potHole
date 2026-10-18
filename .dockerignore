@@ -1,0 +1,17 @@
+node_modules
+.next
+.cache
+**/.env
+**/.env.*
+!deploy/minime/.env.example
+release
+desktop/dist
+desktop/app/node_modules
+mobile/node_modules
+mobile/android
+mobile/dist
+mobile/dist-web
+valhalla
+testdata
+research
+tsconfig.tsbuildinfo

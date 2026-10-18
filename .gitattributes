@@ -1,0 +1,6 @@
+# Unix line endings everywhere: the shell scripts and the server code run on minime (Linux).
+* text=auto eol=lf
+*.jks binary
+*.png binary
+*.zip binary
+*.apk binary

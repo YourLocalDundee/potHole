@@ -1,0 +1,24 @@
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: pothole
+      POSTGRES_PASSWORD: pothole
+      POSTGRES_DB: pothole
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+
+  # Drive times and routes. Builds its road map from the .osm.pbf file in
+  # valhalla/custom_files the first time it starts (a few minutes for Oklahoma).
+  valhalla:
+    image: ghcr.io/valhalla/valhalla-scripted:3.9.1
+    ports:
+      - "8002:8002"
+    volumes:
+      - ./valhalla/custom_files:/custom_files
+
+volumes:
+  pgdata:

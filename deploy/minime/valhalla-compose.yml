@@ -1,0 +1,25 @@
+# Valhalla routing for potHole on minime (PLAN-NO-NODE.md, "Routing plan"). Builds its road tiles from the
+# .osm.pbf in custom_files the first time it starts, then serves them to potHole on potHole's own network
+# (no published port). Capped at 2 cores and 8 GB so a build can't push the other services into swap.
+name: valhalla
+services:
+  valhalla:
+    image: ghcr.io/valhalla/valhalla-scripted:3.9.1
+    restart: unless-stopped
+    environment:
+      server_threads: "2"
+      use_tiles_ignore_pbf: "True"
+      build_admins: "True"
+      build_time_zones: "True"
+      build_elevation: "False"
+      serve_tiles: "True"
+    volumes:
+      - ./custom_files:/custom_files
+    mem_limit: 8g
+    memswap_limit: 8g
+    cpus: 2
+    networks: [pothole]
+networks:
+  pothole:
+    external: true
+    name: pothole_default

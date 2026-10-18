@@ -1,0 +1,14 @@
+{
+  "name": "pothole-desktop",
+  "productName": "potHole",
+  "version": "0.1.0",
+  "description": "Compare dispensary menu prices inside an area you pick on a map",
+  "main": "main.cjs",
+  "author": "potHole",
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "pg": "8.23.1",
+    "qrcode": "1.5.4"
+  }
+}

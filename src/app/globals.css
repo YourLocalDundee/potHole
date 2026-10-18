@@ -1,0 +1,67 @@
+:root {
+  --green: #2f7d4f;
+  --blue: #1d4ed8;
+  --line: #e2e5e9;
+  --nav-bg: #1f4d33;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  color: #171717;
+  background: #ffffff;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+a {
+  color: var(--blue);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+code {
+  font-size: 0.9em;
+  background: #f3f4f6;
+  padding: 1px 4px;
+  border-radius: 4px;
+  word-break: break-all;
+}
+
+/* Store popups on the map (built as HTML by AreaMap, so they can't use the CSS module). */
+.maplibregl-popup-content {
+  font-size: 13px;
+  line-height: 1.35;
+  padding: 10px 12px;
+}
+.pp-sub { color: #666; font-size: 12px; }
+.pp-open { color: #15803d; font-size: 12px; }
+.pp-paid { color: #7c3aed; font-size: 12px; }
+.pp-deal { color: #c2410c; font-size: 12px; }
+.pp-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
+.pp-actions a,
+.pp-actions button {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 8px;
+  border: 1px solid #9aa3ab;
+  border-radius: 6px;
+  background: #fff;
+  color: #111;
+  text-decoration: none;
+  cursor: pointer;
+}
+.pp-actions a {
+  background: #1d4ed8;
+  border-color: #1d4ed8;
+  color: #fff;
+}

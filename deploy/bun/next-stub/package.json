@@ -1,0 +1,7 @@
+{
+  "name": "next",
+  "version": "0.0.0-pothole-bun",
+  "description": "Stand-in for next/server under Bun (deploy/bun): the API routes only use connection().",
+  "type": "module",
+  "exports": { "./server": "./server.js" }
+}

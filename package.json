@@ -1,0 +1,49 @@
+{
+  "name": "pothole",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev -H 127.0.0.1",
+    "build": "next build",
+    "start": "next start -H 127.0.0.1",
+    "lint": "eslint",
+    "migrate": "tsx --env-file=.env scripts/migrate.ts",
+    "load-states": "tsx --env-file=.env scripts/load-states.ts",
+    "ingest": "tsx --env-file=.env scripts/ingest.ts",
+    "typecheck": "tsc --noEmit",
+    "eval-matching": "tsx scripts/eval-matching.ts",
+    "lan": "tsx --env-file-if-exists=.env scripts/lan.ts",
+    "rekey": "tsx --env-file=.env scripts/rekey.ts",
+    "explain-search": "tsx --env-file=.env scripts/explain-search.ts",
+    "build:desktop": "node scripts/build-desktop.mjs",
+    "desktop": "electron desktop/app",
+    "icons": "node scripts/make-icons.mjs"
+  },
+  "dependencies": {
+    "fflate": "^0.8.3",
+    "maplibre-gl": "^6.15.0",
+    "next": "^16.4.2",
+    "pg": "^8.23.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "shapefile": "^0.6.6",
+    "terra-draw": "^1.38.0",
+    "terra-draw-maplibre-gl-adapter": "^1.5.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@types/shapefile": "^0.6.4",
+    "@typescript/native": "npm:typescript@^7.0.2",
+    "electron": "^44.9.0",
+    "electron-builder": "^26.15.3",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.13.0",
+    "eslint-config-next": "^16.4.2",
+    "tsx": "^4.23.15",
+    "typescript": "npm:@typescript/typescript6@^6.0.2"
+  }
+}

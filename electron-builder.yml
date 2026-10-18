@@ -1,0 +1,33 @@
+# Windows installer for potHole (npm run build:desktop). The app code is desktop/app; the
+# Next.js server, schema and read-me are staged in desktop/dist by scripts/build-desktop.mjs.
+appId: com.pothole.desktop
+productName: potHole
+copyright: potHole
+directories:
+  app: desktop/app
+  output: release
+  buildResources: desktop/build
+files:
+  - "**/*"
+extraResources:
+  - from: desktop/dist
+    to: .
+    filter:
+      - "**/*"
+asar: true
+npmRebuild: false
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: desktop/build/icon.ico
+  artifactName: potHole-Setup-${version}.exe
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: potHole
+  uninstallDisplayName: potHole

@@ -1,0 +1,70 @@
+# potHole on minime: Postgres + PostGIS, the server and the refresh worker (Bun, deploy/bun; built by
+# deploy/minime/deploy.sh). Only the gateway port is published; it forwards to the server, which listens on 127.0.0.1
+# inside its container (with POTHOLE_OPEN=1, no key is needed to use it). The worker runs the refreshes and backups
+# in its own container (PLAN-SCALE.md 1a), so the server can restart without cutting a refresh off.
+# Settings come from deploy/minime/.env (see .env.example). Start: docker compose up -d
+name: pothole
+services:
+  db:
+    # Postgres 18 + PostGIS 3.6 since 2026-10-18 (deploy/minime/upgrade-postgres-18.sh). The Postgres 16 data is still
+    # in the volume pothole_pgdata; docker-compose.yml.pg16 on minime is the compose file for going back.
+    image: postgis/postgis:18-3.6
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pothole
+      POSTGRES_PASSWORD: ${POTHOLE_DB_PASSWORD:?set it in .env}
+      POSTGRES_DB: pothole
+    volumes:
+      - pgdata18:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pothole"]
+      interval: 10s
+      retries: 30
+
+  server:
+    image: pothole-server:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      POTHOLE_ROLE: web
+      DATABASE_URL: postgres://pothole:${POTHOLE_DB_PASSWORD}@db:5432/pothole
+      POTHOLE_ACCESS_KEY: ${POTHOLE_ACCESS_KEY:?set it in .env}
+      # 1 = anyone can use potHole without the key (only the owner's changes need it).
+      POTHOLE_OPEN: ${POTHOLE_OPEN:-0}
+      VALHALLA_FALLBACK_URL: ${VALHALLA_FALLBACK_URL:-https://valhalla1.openstreetmap.de}
+      # The public routing server until minime runs its own Valhalla (PLAN-NO-NODE.md, "Routing plan").
+      VALHALLA_URL: ${VALHALLA_URL:-https://valhalla1.openstreetmap.de}
+      GATEWAY_PORT: "8380"
+    ports:
+      - "${POTHOLE_BIND:-0.0.0.0}:8380:8380"
+    volumes:
+      - cache:/data/cache
+
+  worker:
+    image: pothole-server:latest
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      POTHOLE_ROLE: worker
+      DATABASE_URL: postgres://pothole:${POTHOLE_DB_PASSWORD}@db:5432/pothole
+      # How many sources refresh at once (one area per source).
+      POTHOLE_REFRESH_PARALLEL: ${POTHOLE_REFRESH_PARALLEL:-3}
+      # Saved-search alerts after a refresh can use drive times.
+      VALHALLA_FALLBACK_URL: ${VALHALLA_FALLBACK_URL:-https://valhalla1.openstreetmap.de}
+      VALHALLA_URL: ${VALHALLA_URL:-https://valhalla1.openstreetmap.de}
+      # A backup after each full round of refreshes (deploy/bun/backup.ts), on the media drive.
+      POTHOLE_BACKUP_DIR: /backups
+    volumes:
+      - cache:/data/cache
+      - ${POTHOLE_BACKUP_HOST_DIR:-/srv/media/backups/pothole}:/backups
+
+volumes:
+  pgdata:
+  pgdata18:
+    name: pothole_pgdata18
+    external: true
+  cache:
