@@ -443,8 +443,8 @@ Not touched: containers, Docker volumes, `/srv/media`, the SECRETS drive, app da
 desktop's `~/.config/Claude/vm_bundles` (12 GB). The system logs (204 MB) were already under the 500 MB cap.
 
 Still open:
-- minime runs kernel 7.0.0-38 since the 2026-10-19 reboot; 7.0.0-31 is still installed, and
-  `sudo apt-get autoremove --purge` can remove it.
+- minime runs kernel 7.0.0-38 since the 2026-10-19 reboot. Joseph ran `sudo apt-get autoremove --purge`; Ubuntu keeps
+  7.0.0-31 as the fallback kernel on purpose, so it stays. `/boot` is 8% used.
 - **Power after an outage (2026-10-19):** Joseph set the BIOS (AMI 100D_T, board PELADN WI-6, sold as Trycoo) to power on when
   power returns. minime came back at 15:54 with every container up and pothole.minijoe.dev answering. The pull-the-plug
   test isn't confirmed yet.
