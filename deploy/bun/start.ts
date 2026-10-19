@@ -84,4 +84,7 @@ if (role !== "web" && process.env.POTHOLE_SCHEDULER !== "off") {
   // Random accuracy checks, once a day (PLAN-SCALE.md step 4).
   const { startAccuracyChecks } = await import("../../src/server/accuracy");
   startAccuracyChecks();
+  // Flock Finder's suspected camera spots, a new snapshot each week.
+  const { startSuspectedCameras } = await import("../../src/server/suspected-cameras");
+  startSuspectedCameras();
 }

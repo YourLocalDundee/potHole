@@ -1,5 +1,6 @@
 "use client";
 
+import { osmEditUrl } from "@/lib/place";
 import { endingSoon } from "@/lib/deals";
 import { useEffect, useRef, useState } from "react";
 import type { Map as MlMap, GeoJSONSource, Popup } from "maplibre-gl";
@@ -72,10 +73,15 @@ interface Props {
   showCameras?: boolean;
   /** What the camera layer shows ("12 cameras in view"), or why it shows none. */
   onCameraNote?: (note: string | null) => void;
+  /** Cameras along the planned trip's route (camera option on), drawn at any zoom. */
+  routeCameras?: { cameras: Camera[]; suspected: Suspected[] } | null;
 }
 
-interface Camera { id: number; lat: number; lon: number; kind: "ALPR" | "camera"; manufacturer: string | null;
+export interface Camera { id: number; lat: number; lon: number; kind: "ALPR" | "camera"; manufacturer: string | null;
   operator: string | null; directions: number[] }
+/** A suspected Flock camera from Flock Finder (WiFi sightings in WiGLE; src/server/cameras.ts). */
+export interface Suspected { id: string; lat: number; lon: number; confidence: string; ssid: string | null; lastSeen: string | null }
+
 
 /** A narrow cone, about 90 m long, for the way a camera faces. */
 function cone(c: Camera, deg: number): GeoJSON.Feature {
@@ -93,7 +99,10 @@ async function loadCameras(map: MlMap, live: { current: Props }, seq: { current:
   const points = map.getSource("cameras") as GeoJSONSource | undefined;
   const cones = map.getSource("camera-cones") as GeoJSONSource | undefined;
   if (!points || !cones) return;
-  const clear = (note: string | null) => { points.setData(EMPTY); cones.setData(EMPTY); live.current.onCameraNote?.(note); };
+  const suspect = map.getSource("suspected-cameras") as GeoJSONSource | undefined;
+  const clear = (note: string | null) => {
+    points.setData(EMPTY); cones.setData(EMPTY); suspect?.setData(EMPTY); live.current.onCameraNote?.(note);
+  };
   if (!live.current.showCameras) return clear(null);
   if (map.getZoom() < 10) return clear("Zoom in to see cameras.");
   const b = map.getBounds();
@@ -101,16 +110,20 @@ async function loadCameras(map: MlMap, live: { current: Props }, seq: { current:
   // A part of the map that hasn't been looked at this week takes OpenStreetMap a while.
   live.current.onCameraNote?.("Loading cameras…");
   try {
-    const r = await api<{ cameras: Camera[]; missing: number }>(
+    const r = await api<{ cameras: Camera[]; suspected?: Suspected[]; missing: number }>(
       `/api/cameras?bbox=${[b.getWest(), b.getSouth(), b.getEast(), b.getNorth()].map((v) => v.toFixed(4)).join(",")}`);
     if (n !== seq.current || !live.current.showCameras) return;
     points.setData({ type: "FeatureCollection", features: r.cameras.map((c) => ({
       type: "Feature", properties: { kind: c.kind, camera: JSON.stringify(c) },
       geometry: { type: "Point", coordinates: [c.lon, c.lat] } })) });
     cones.setData({ type: "FeatureCollection", features: r.cameras.flatMap((c) => c.directions.map((d) => cone(c, d))) });
+    const sus = r.suspected ?? [];
+    suspect?.setData({ type: "FeatureCollection", features: sus.map((c) => ({
+      type: "Feature", properties: { suspected: JSON.stringify(c) }, geometry: { type: "Point", coordinates: [c.lon, c.lat] } })) });
     const plates = r.cameras.filter((c) => c.kind === "ALPR").length;
     live.current.onCameraNote?.(`${r.cameras.length} camera${r.cameras.length === 1 ? "" : "s"} in view, ${plates} plate reader${plates === 1 ? "" : "s"}` +
-      ` (OpenStreetMap; not every camera is mapped)${r.missing ? ". Some of the area didn't load; move the map to try again." : "."}`);
+      ` (OpenStreetMap; not every camera is mapped)${sus.length ? `, and ${sus.length} suspected Flock spot${sus.length === 1 ? "" : "s"} (orange rings; WiFi sightings, unverified)` : ""}` +
+      `${r.missing ? ". Some of the area didn't load; move the map to try again." : "."}`);
   } catch (e) {
     if (n === seq.current) clear((e as Error).message);
   }
@@ -121,7 +134,16 @@ function cameraHtml(c: Camera): string {
   return [`<strong>${esc(what)}</strong>`,
     c.manufacturer ? `<div>${esc(c.manufacturer)}</div>` : "",
     c.operator ? `<div class="pp-sub">Run by ${esc(c.operator)}</div>` : "",
-    `<div class="pp-sub">From OpenStreetMap (© OpenStreetMap contributors)</div>`].join("");
+    `<div class="pp-sub">From OpenStreetMap (© OpenStreetMap contributors)</div>`,
+    `<div><a href="${osmEditUrl(c.lat, c.lon)}" target="_blank" rel="noreferrer">Fix it on OpenStreetMap</a></div>`].join("");
+}
+
+function suspectedHtml(c: Suspected): string {
+  const how = c.confidence === "ssid_correlated" ? "its WiFi network is named like Flock's" : "only its hardware prefix matches Flock's";
+  return [`<strong>Suspected Flock camera</strong>`,
+    `<div class="pp-sub">Unverified: a WiFi sighting where ${esc(how)}${c.lastSeen ? `, last seen ${esc(c.lastSeen.slice(0, 10))}` : ""}.</div>`,
+    `<div><a href="${osmEditUrl(c.lat, c.lon)}" target="_blank" rel="noreferrer">Seen it? Add it on OpenStreetMap</a></div>`,
+    `<div class="pp-sub">Flock Finder (simeononsecurity). Data source: WiGLE (wigle.net), accessed through the WiGLE API. WiGLE does not endorse Flock Finder or potHole.</div>`].join("");
 }
 
 const STYLE = "https://tiles.openfreemap.org/styles/liberty";
@@ -287,13 +309,35 @@ export default function AreaMap(p: Props) {
           paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 3, 15, 6],
             "circle-color": ["match", ["get", "kind"], "ALPR", "#c62828", "#555b63"],
             "circle-stroke-color": "#fff", "circle-stroke-width": 1.5 } });
-        map.on("click", "cameras", (e) => {
-          const f = e.features?.[0];
-          if (!f) return;
-          const c = JSON.parse(f.properties.camera as string) as Camera;
+        // Suspected Flock spots (Flock Finder): orange rings, so they read as unconfirmed.
+        map.addSource("suspected-cameras", { type: "geojson", data: EMPTY });
+        map.addLayer({ id: "suspected-cameras", type: "circle", source: "suspected-cameras",
+          paint: { "circle-radius": ["interpolate", ["linear"], ["zoom"], 10, 3, 15, 6], "circle-color": "rgba(0,0,0,0)",
+            "circle-stroke-color": "#ea580c", "circle-stroke-width": 2 } });
+        // Cameras along the planned route, at any zoom.
+        map.addSource("route-cameras", { type: "geojson", data: EMPTY });
+        map.addLayer({ id: "route-cameras", type: "circle", source: "route-cameras",
+          paint: { "circle-radius": 6,
+            "circle-color": ["match", ["get", "kind"], "ALPR", "#c62828", "suspected", "rgba(0,0,0,0)", "#555b63"],
+            "circle-stroke-color": ["match", ["get", "kind"], "suspected", "#ea580c", "#fff"],
+            "circle-stroke-width": ["match", ["get", "kind"], "suspected", 2.5, 1.5] } });
+        const showPopup = (lat: number, lon: number, html: string) => {
           popupRef.current?.remove();
-          popupRef.current = new maplibregl.Popup({ maxWidth: "260px" }).setLngLat([c.lon, c.lat]).setHTML(cameraHtml(c)).addTo(map);
-        });
+          popupRef.current = new maplibregl.Popup({ maxWidth: "260px" }).setLngLat([lon, lat]).setHTML(html).addTo(map);
+        };
+        for (const layer of ["cameras", "route-cameras", "suspected-cameras"]) {
+          map.on("click", layer, (e) => {
+            const f = e.features?.[0];
+            if (!f) return;
+            if (f.properties.suspected) {
+              const c = JSON.parse(f.properties.suspected as string) as Suspected;
+              showPopup(c.lat, c.lon, suspectedHtml(c));
+            } else {
+              const c = JSON.parse(f.properties.camera as string) as Camera;
+              showPopup(c.lat, c.lon, cameraHtml(c));
+            }
+          });
+        }
 
         map.on("click", (e) => {
           const { pickingStart, onPickStart } = live.current;
@@ -486,6 +530,20 @@ export default function AreaMap(p: Props) {
     const b = p.route ? bounds(p.route) : null;
     if (b) map.fitBounds(b, { padding: 60, maxZoom: 13 });
   }, [p.route, p.routeStops, loaded]);
+
+  // Cameras along the planned route.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !loaded) return;
+    const r = p.routeCameras;
+    (map.getSource("route-cameras") as GeoJSONSource | undefined)?.setData(!r ? EMPTY : {
+      type: "FeatureCollection", features: [
+        ...r.cameras.map((c) => ({ type: "Feature" as const, properties: { kind: c.kind, camera: JSON.stringify(c) },
+          geometry: { type: "Point" as const, coordinates: [c.lon, c.lat] } })),
+        ...r.suspected.map((c) => ({ type: "Feature" as const, properties: { kind: "suspected", suspected: JSON.stringify(c) },
+          geometry: { type: "Point" as const, coordinates: [c.lon, c.lat] } })),
+      ] });
+  }, [p.routeCameras, loaded]);
 
   useEffect(() => {
     const map = mapRef.current;

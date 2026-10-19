@@ -114,3 +114,77 @@ export async function camerasIn(w: number, s: number, e: number, n: number): Pro
   const cameras = [...have.values()].flat().filter((c) => c.lat >= s && c.lat <= n && c.lon >= w && c.lon <= e);
   return { cameras, missing };
 }
+
+// ---- Suspected cameras (Flock Finder; loaded by src/server/suspected-cameras.ts in the worker) ----
+
+export const SUSPECTED_ATTRIBUTION =
+  "Suspected spots: Flock Finder (simeononsecurity). Data source: WiGLE (https://wigle.net/), accessed through the WiGLE API. " +
+  "WiGLE does not endorse Flock Finder or potHole.";
+
+export interface SuspectedCamera {
+  id: string;
+  lat: number;
+  lon: number;
+  /** "ssid_correlated" (its network is named like Flock's) or "oui_only" (only the hardware prefix matches). */
+  confidence: string;
+  ssid: string | null;
+  lastSeen: string | null;
+  source: "Flock Finder";
+}
+
+/** Suspected cameras inside a box. */
+export async function suspectedIn(w: number, s: number, e: number, n: number, limit = 5000): Promise<SuspectedCamera[]> {
+  const { rows } = await pool.query<{ id: string; lat: number; lon: number; confidence: string; ssid: string | null; last_seen: string | null }>(
+    `SELECT id, lat, lon, confidence, ssid, last_seen FROM suspected_cameras
+      WHERE lat BETWEEN $2 AND $4 AND lon BETWEEN $1 AND $3 LIMIT $5`, [w, s, e, n, limit]);
+  return rows.map((r) => ({ id: r.id, lat: r.lat, lon: r.lon, confidence: r.confidence, ssid: r.ssid, lastSeen: r.last_seen, source: "Flock Finder" }));
+}
+
+
+// ---- Along a planned route (Joseph, 2026-10-18: cameras along the trip "if we toggle the option on") ----
+
+/** Metres from a point to the nearest point of a line ([lon, lat] pairs), on a flat local projection. */
+function metresToLine(lat: number, lon: number, line: [number, number][]): number {
+  const kx = 111320 * Math.cos((lat * Math.PI) / 180), ky = 110540;
+  let best = Infinity;
+  for (let i = 1; i < line.length; i++) {
+    const ax = (line[i - 1][0] - lon) * kx, ay = (line[i - 1][1] - lat) * ky;
+    const bx = (line[i][0] - lon) * kx, by = (line[i][1] - lat) * ky;
+    const dx = bx - ax, dy = by - ay;
+    const t = dx || dy ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / (dx * dx + dy * dy))) : 0;
+    best = Math.min(best, Math.hypot(ax + t * dx, ay + t * dy));
+  }
+  return best;
+}
+
+/** Cameras (mapped and suspected) within `metres` of a route line, for the trip panel and the map. */
+export async function camerasAlong(line: [number, number][], metres = 150):
+  Promise<{ cameras: Camera[]; suspected: SuspectedCamera[]; missing: number }> {
+  if (line.length < 2) return { cameras: [], suspected: [], missing: 0 };
+  // The route's squares, from points along it no more than ~5 km apart.
+  const pts: [number, number][] = [];
+  for (let i = 1; i < line.length; i++) {
+    const [x0, y0] = line[i - 1], [x1, y1] = line[i];
+    const steps = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 0.045));
+    for (let k = 0; k <= steps; k++) pts.push([x0 + ((x1 - x0) * k) / steps, y0 + ((y1 - y0) * k) / steps]);
+  }
+  const pad = 0.003; // about 300 m, so a camera just across a square's edge is found
+  const cells = new Map<string, [number, number, number, number]>();
+  for (const [x, y] of pts) {
+    for (const [cx, cy] of [[x - pad, y - pad], [x + pad, y + pad], [x - pad, y + pad], [x + pad, y - pad]]) {
+      const lat0 = Math.floor(cy / CELL) * CELL, lon0 = Math.floor(cx / CELL) * CELL;
+      cells.set(`${lat0}:${lon0}`, [lon0, lat0, lon0 + CELL, lat0 + CELL]);
+    }
+  }
+  const boxes = [...cells.values()].slice(0, 200);
+  let missing = 0;
+  const cams = new Map<number, Camera>();
+  const sus = new Map<string, SuspectedCamera>();
+  for (const [w, s2, e, n] of boxes) {
+    const r = await camerasIn(w + 1e-9, s2 + 1e-9, e - 1e-9, n - 1e-9);
+    missing += r.missing;
+    for (const c of r.cameras) if (metresToLine(c.lat, c.lon, line) <= metres) cams.set(c.id, c);
+    for (const c of await suspectedIn(w, s2, e, n)) if (metresToLine(c.lat, c.lon, line) <= metres) sus.set(c.id, c);
+  }
+  return { cameras: [...cams.values()], suspected: [...sus.values()], missing };
+}

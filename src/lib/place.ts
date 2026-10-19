@@ -90,3 +90,7 @@ export const MAX_DRAWN_AREA_M2 = 20000 * SQ_MI;
 export function navigateUrl(lat: number, lon: number): string {
   return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=driving`;
 }
+
+/** The OpenStreetMap editor at a spot, where anyone can add or fix a camera; DeFlock's map reads OpenStreetMap. */
+export const osmEditUrl = (lat: number, lon: number) =>
+  `https://www.openstreetmap.org/edit?editor=id#map=19/${lat.toFixed(6)}/${lon.toFixed(6)}`;

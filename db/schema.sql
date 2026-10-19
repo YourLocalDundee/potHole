@@ -554,3 +554,15 @@ CREATE TABLE IF NOT EXISTS trip_photos (
   added_at   timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (trip_id, store_id)
 );
+
+-- Suspected Flock cameras from Flock Finder (WiGLE WiFi sightings; src/server/suspected-cameras.ts), US only.
+CREATE TABLE IF NOT EXISTS suspected_cameras (
+  id         text PRIMARY KEY,   -- the network's MAC address (netid)
+  lat        float8 NOT NULL,
+  lon        float8 NOT NULL,
+  confidence text,               -- ssid_correlated or oui_only
+  ssid       text,
+  last_seen  timestamptz,
+  loaded_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS suspected_cameras_latlon_idx ON suspected_cameras (lat, lon);

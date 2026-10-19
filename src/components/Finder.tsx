@@ -2,7 +2,8 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AreaGeometry, DrawMode, MapStore, RouteStop, StoreAction } from "./AreaMap";
+import type { AreaGeometry, Camera, DrawMode, MapStore, RouteStop, StoreAction, Suspected } from "./AreaMap";
+import { osmEditUrl } from "@/lib/place";
 import CartPanel from "./CartPanel";
 import ResultsTable from "./ResultsTable";
 import { DealsList } from "./DealsList";
@@ -114,6 +115,24 @@ export default function Finder({ load, onSaved }: { load: LoadRequest | null; on
     try { localStorage.setItem("pothole.cameras", on ? "1" : "0"); } catch { /* not remembered */ }
   };
   const [route, setRoute] = useState<{ line: GeoJSON.LineString | null; stops: RouteStop[] }>({ line: null, stops: [] });
+  // Cameras along the planned route, while the camera option is on (Joseph, 2026-10-18).
+  const [routeCameras, setRouteCameras] = useState<{ cameras: Camera[]; suspected: Suspected[] } | null>(null);
+  const [routeCameraNote, setRouteCameraNote] = useState<string | null>(null);
+  useEffect(() => {
+    if (!showCameras || !route.line) return;
+    let stop = false;
+    api<{ cameras: Camera[]; suspected: Suspected[]; missing: number }>("/api/cameras", { body: { line: route.line.coordinates } })
+      .then((r) => {
+        if (stop) return;
+        setRouteCameras(r);
+        const plates = r.cameras.filter((c) => c.kind === "ALPR").length;
+        setRouteCameraNote(`Along this route: ${plates} plate reader${plates === 1 ? "" : "s"}, ${r.cameras.length - plates} other camera${
+          r.cameras.length - plates === 1 ? "" : "s"} and ${r.suspected.length} suspected Flock spot${r.suspected.length === 1 ? "" : "s"}, within 150 m (marked on the map at any zoom)${
+          r.missing ? "; part of the route didn't load, try again in a minute" : ""}.`);
+      })
+      .catch((e) => { if (!stop) setRouteCameraNote(`Cameras along the route: ${(e as Error).message}`); });
+    return () => { stop = true; };
+  }, [showCameras, route.line]);
   const [result, setResult] = useState<SearchResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -562,6 +581,20 @@ export default function Finder({ load, onSaved }: { load: LoadRequest | null; on
             Show street cameras and plate readers on the map
           </label>
           {showCameras && cameraNote && <p className={styles.hint}>{cameraNote}</p>}
+          {showCameras && route.line && routeCameraNote && <p className={styles.hint}>{routeCameraNote}</p>}
+          {showCameras && (
+            <p className={styles.hint}>
+              Missing a camera, or one that&apos;s wrong?{" "}
+              {/* Each person adds it under their own OpenStreetMap account; DeFlock's map and potHole's both read OpenStreetMap. */}
+              <a href="https://www.openstreetmap.org/" target="_blank" rel="noreferrer" onClick={(e) => {
+                // Opens the editor where the map is now.
+                const b = bounds.current;
+                if (!b) return;
+                e.preventDefault();
+                window.open(osmEditUrl((b[1] + b[3]) / 2, (b[0] + b[2]) / 2), "_blank", "noreferrer");
+              }}>Add or fix it on OpenStreetMap</a> (free account). DeFlock and potHole both pick it up from there.
+            </p>
+          )}
           <label>Buying as
             <select value={s.license} onChange={(e) => set({ license: e.target.value })}>
               <option value="">Medical or recreational</option>
@@ -853,6 +886,7 @@ export default function Finder({ load, onSaved }: { load: LoadRequest | null; on
           lockedState={s.state}
           showCameras={showCameras}
           onCameraNote={setCameraNote}
+          routeCameras={showCameras && route.line ? routeCameras : null}
         />
       </section>
 
