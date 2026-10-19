@@ -121,14 +121,14 @@ would get in the way:
 
 ## Waiting on Joseph
 
-- Try app 0.3.3 on a real phone, including Jane and Dutchie from the phone itself.
-- A "minime is down" alert that runs somewhere else (for example healthchecks.io, a free account).
-- Hardware: power-on after power loss, a UPS, a smart plug.
-- flock-finder's suspected camera spots (inferred from WiFi, WiGLE terms unclear): add them as a separate
-  "suspected" layer or not.
+Updated 2026-10-19. Everything Joseph asked for is built; these wait on him.
+- Try the app (0.4.6) on a real phone, including Jane and Dutchie from the phone itself. Joseph: wait.
+- A "minime is down" alert that runs somewhere else (for example healthchecks.io, a free account). Joseph: wait.
+- Hardware: the BIOS is set to power on after an outage (2026-10-19); the pull-the-plug test isn't confirmed. A UPS
+  and a smart plug: not now (cost).
 - Whether the backup copies syncing to OneDrive (the desktop is in OneDrive) is fine.
-- Whether the owner-only list (removing or pausing refresh areas, server settings, merging products, accepting or
-  rejecting reports) should be open to everyone too.
+- Answered: suspected cameras (yes, built), owner tools (none in the app), price reports from strangers (not yet),
+  product merging (shelved).
 
 ## How to work (from HANDOFF.md, short)
 

@@ -38,7 +38,7 @@ Every "blocked" result so far came from a cloud datacenter. Nothing has been tri
       with Jane.
 - [x] Jane, per step 1. Built 2026-10-17 through curl (Jane's search refuses Node's fetch). Still to do: try it
       once from the phone app on a real phone, with Dutchie.
-- [ ] OMMA's licensed-dispensary list as the master store list, so potHole shows which stores have no menu
+- [x] OMMA's licensed-dispensary list as the master store list (built 2026-10-18 with MO, MI and more: PLAN-REGISTRIES.md), so potHole shows which stores have no menu
       anywhere (FEATURES.md "Not started"). Only in OMMA Verify, one license at a time. Checking the license
       numbers potHole has is built (2026-10-16); the full list isn't.
 
@@ -67,7 +67,7 @@ Then:
       again every 30 minutes if it fails. Off minime: the PC copies the newest one to the desktop ("potHole
       backups", 14 kept), checking every 30 minutes (HANDOFF.md "Server on minime").
 - [ ] Down alert that runs somewhere other than minime (healthchecks.io or Uptime Kuma elsewhere).
-- [ ] Joseph's hardware side: BIOS power-on after power loss, Docker restart policies, UPS, smart plug.
+- [ ] Joseph's hardware side: BIOS power-on after power loss (set 2026-10-19), Docker restart policies (set), UPS and smart plug (not now).
 
 ## Step 5. Phone and desktop together
 
@@ -89,7 +89,7 @@ Then:
 ## Step 6. Map
 
 - [x] Clear state borders (2026-10-17).
-- [x] Surveillance camera layer toggle (2026-10-17, OpenStreetMap). Still to do: cameras along a planned route.
+- [x] Surveillance camera layer toggle (2026-10-17, OpenStreetMap). Cameras along a planned route: built 2026-10-19.
 - [x] Road maps for every state: minime routes the whole US since 2026-10-17 (HANDOFF.md "Valhalla on minime"),
       with the public server as the backup.
 
