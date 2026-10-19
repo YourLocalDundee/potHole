@@ -844,24 +844,27 @@ async function ingestWebsites(
           ({ menu, what } = await saveDutchieStore(raw, ctx, withMenus, brands, say, st.id));
           text += `, Dutchie store ${raw.name}: ${what.text}`;
         } else text += ", no Dutchie store found";
-      } else if (check.storefrontUrl && withMenus) {
-        // The site's own pages, for a store with no menu from a higher source.
+      } else if ((check.storefrontUrl || check.platform === "Sweed" || check.platform === "Shopify") && withMenus) {
+        // The site's own menu (Dutchie storefront products, Sweed or Shopify), for a store with no menu from a higher
+        // source.
         const db = await pool.connect();
         try {
           const higher = await menuFromHigher(db, st.id, "website");
           if (higher) text += `, menu taken from ${SOURCE_NAMES[higher]}`;
           else {
-            const site = new URL(check.storefrontUrl);
+            let menuUrl = check.storefrontUrl ?? check.url;
             try {
-              const raw = await websites.readStorefront(check.storefrontUrl);
-              menu = { ok: true, items: raw.flatMap((p) => websites.normalizeStorefront(p, site, st.license_type, brands)) };
+              const got = await websites.readMenu(check, st.license_type, brands);
+              if (got) menuUrl = got.menuUrl;
+              menu = got ? { ok: true, items: got.items } : { ok: false, error: `no ${check.platform} menu items on the site` };
             } catch (e) {
               menu = { ok: false, error: (e as Error).message };
             }
+            const site = new URL(menuUrl);
             const src: SourceStore = {
-              source: "website", sourceStoreId: check.storefrontUrl, slug: site.host, name: st.name, address: st.address,
+              source: "website", sourceStoreId: menuUrl, slug: site.host, name: st.name, address: st.address,
               city: st.city, state: st.state, zip: st.zip, phone: st.phone, lat: st.lat, lon: st.lon,
-              menuUrl: check.storefrontUrl, hasMenu: true, taxesIncludedFlag: null, saysOutTheDoor: null, hours: null,
+              menuUrl, hasMenu: true, taxesIncludedFlag: null, saysOutTheDoor: null, hours: null,
               timezone: null, licenseType: null, licenseNumber: null, services: null, paidPlacement: null,
               website: site.origin, deals: [], raw: { platform: check.platform }, storeId: st.id,
             };

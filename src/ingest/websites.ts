@@ -183,3 +183,145 @@ export function normalizeStorefront(
     ...i, itemUrl: p.slug ? new URL(`/product/${p.slug}`, site).href : site.href,
   }));
 }
+
+// ---- Sweed (Zen Leaf and others): the menu is in the page itself, Next.js's streamed data, 24 products a page ----
+
+/** The JSON object that starts at `from` (the first "{" after it), by matching braces outside strings. */
+function objectAt(s: string, from: number): Raw | null {
+  const start = s.indexOf("{", from);
+  if (start < 0) return null;
+  let depth = 0, inStr = false;
+  for (let k = start; k < s.length; k++) {
+    const c = s[k];
+    if (inStr) { if (c === "\\") k++; else if (c === '"') inStr = false; continue; }
+    if (c === '"') inStr = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) {
+      try { return JSON.parse(s.slice(start, k + 1)); } catch { return null; }
+    }
+  }
+  return null;
+}
+
+/** A Sweed menu page's `initialData` ({products, totalPages, ...}), or null when the page has none. */
+function sweedPage(html: string): Raw | null {
+  const parts = [...html.matchAll(/self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)/g)].map((m) => {
+    try { return JSON.parse(`"${m[1]}"`) as string; } catch { return ""; }
+  });
+  const s = parts.join("");
+  const at = s.indexOf('"initialData":');
+  const d = at >= 0 ? objectAt(s, at) : null;
+  return d && Array.isArray(d.products) ? d : null;
+}
+
+/** Every product on a Sweed menu (the menu page, else a "/menu" link on it), page by page. */
+export async function readSweed(url: string): Promise<{ products: Raw[]; menuUrl: string }> {
+  let menuUrl = url;
+  let first = sweedPage(await getText(url, DELAY_MS, "fetch"));
+  if (!first) {
+    const html = await getText(url, DELAY_MS, "fetch");
+    const link = [...html.matchAll(/href="([^"]*\/menu[^"]*)"/g)].map((m) => new URL(m[1], url).href)
+      .find((h) => new URL(h).host === new URL(url).host);
+    if (!link) throw new Error("no Sweed menu found on the site");
+    menuUrl = link;
+    first = sweedPage(await getText(link, DELAY_MS, "fetch"));
+    if (!first) throw new Error("the site's menu page has no Sweed products");
+  }
+  const products: Raw[] = [...first.products];
+  const pages = Math.min(Number(first.totalPages) || 1, MAX_PAGES);
+  for (let page = 2; page <= pages; page++) {
+    const u = new URL(menuUrl);
+    u.searchParams.set("page", String(page));
+    const d = sweedPage(await getText(u.href, DELAY_MS, "fetch"));
+    if (!d?.products?.length) break;
+    products.push(...d.products);
+  }
+  return { products, menuUrl };
+}
+
+const SWEED_TYPES: Record<string, string> = {
+  flower: "Flower", "pre-rolls": "Pre-Rolls", prerolls: "Pre-Rolls", vapes: "Vaporizers", vaporizers: "Vaporizers",
+  concentrates: "Concentrate", extracts: "Concentrate", edibles: "Edible", tinctures: "Tincture", topicals: "Topicals",
+  beverages: "Beverage", drinks: "Beverage", capsules: "Edible", accessories: "Accessories",
+  // Zen Leaf's flower weighed out at the counter.
+  "deli-style": "Flower",
+};
+
+/** A Sweed product as potHole menu items, through the same reader as Dutchie's products. */
+export function normalizeSweed(p: Raw, site: URL, brands?: BrandFinder): NormalizedItem[] {
+  const v: Raw[] = p.variants ?? [];
+  const option = (x: Raw) => (x.unitSize?.value ? `${x.unitSize.value}${String(x.unitSize.unitAbbr ?? "g").toLowerCase()}` : x.name);
+  const rec = (x: Raw) => !/medical/i.test(x.saleType ?? "");
+  const thc = v.find((x) => x.labTests?.thc?.value?.length)?.labTests.thc;
+  const asApi = {
+    id: p.id, cName: String(p.id), Name: p.name, brandName: p.brand?.name ?? null,
+    type: SWEED_TYPES[String(p.category?.canonicalName ?? p.category?.name ?? "").toLowerCase()] ?? p.category?.name,
+    subcategory: p.subcategory?.name ? String(p.subcategory.name).toLowerCase() : null,
+    strainType: p.strain?.prevalence?.name ?? null,
+    Options: v.map(option),
+    recPrices: v.map((x) => (rec(x) ? x.price : null)), medicalPrices: v.map((x) => (rec(x) ? null : x.price)),
+    recSpecialPrices: v.map((x) => (rec(x) && x.promoPrice ? x.promoPrice : null)),
+    medicalSpecialPrices: v.map((x) => (!rec(x) && x.promoPrice ? x.promoPrice : null)),
+    THCContent: thc ? { unit: thc.unitAbbr === "%" ? "PERCENTAGE" : "MILLIGRAMS", range: thc.value } : null,
+    Image: p.images?.[0] ?? null,
+    POSMetaData: { children: v.map((x) => ({ option: option(x), quantityAvailable: x.availableQty })) },
+  };
+  const store = { cName: "", medicalDispensary: v.some((x) => !rec(x)), recDispensary: v.some(rec) };
+  return dutchie.normalizeItem(asApi, store, brands).map((i) => ({ ...i, itemUrl: site.href }));
+}
+
+// ---- Shopify: the store's public product list (/products.json), when it sells cannabis there ----
+
+export async function readShopify(url: string): Promise<Raw[]> {
+  const origin = new URL(url).origin;
+  const out: Raw[] = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const r = JSON.parse(await getText(`${origin}/products.json?limit=250&page=${page}`, DELAY_MS, "fetch")) as { products?: Raw[] };
+    if (!r.products?.length) break;
+    out.push(...r.products);
+  }
+  return out;
+}
+
+const SHOPIFY_TYPES: [RegExp, string][] = [
+  [/pre[\s-]*roll/i, "Pre-Rolls"], [/flower|bud/i, "Flower"], [/vape|cart/i, "Vaporizers"],
+  [/concentrate|extract|wax|rosin|resin|shatter/i, "Concentrate"], [/edible|gumm|chocolate|beverage|drink/i, "Edible"],
+  [/tincture/i, "Tincture"], [/topical/i, "Topicals"],
+];
+
+/** A Shopify product as potHole menu items; merchandise and accessories are left out. */
+export function normalizeShopify(p: Raw, site: URL, brands?: BrandFinder): NormalizedItem[] {
+  const type = SHOPIFY_TYPES.find(([re]) => re.test(`${p.product_type ?? ""} ${(p.tags ?? []).join(" ")}`))?.[1];
+  if (!type) return [];
+  const v: Raw[] = (p.variants ?? []).filter((x: Raw) => x.available !== false);
+  const compare = (x: Raw) => (Number(x.compare_at_price) > Number(x.price) ? Number(x.compare_at_price) : null);
+  const asApi = {
+    id: p.id, cName: p.handle, Name: p.title, brandName: p.vendor ?? null, type, subcategory: null, strainType: null,
+    Options: v.map((x) => (x.title === "Default Title" ? null : x.title)),
+    recPrices: v.map((x) => compare(x) ?? Number(x.price)), medicalPrices: v.map(() => null),
+    recSpecialPrices: v.map((x) => (compare(x) ? Number(x.price) : null)), medicalSpecialPrices: v.map(() => null),
+    THCContent: null, Image: p.images?.[0]?.src ?? null,
+  };
+  return dutchie.normalizeItem(asApi, { cName: "", medicalDispensary: false, recDispensary: true }, brands)
+    .map((i) => ({ ...i, itemUrl: p.handle ? new URL(`/products/${p.handle}`, site).href : site.href }));
+}
+
+/** The site's menu, by platform: Dutchie storefront products, Sweed, or Shopify. Null when there's no reader for it. */
+export async function readMenu(check: SiteCheck, licenseType: string | null, brands?: BrandFinder):
+  Promise<{ items: NormalizedItem[]; menuUrl: string } | null> {
+  if (check.storefrontUrl) {
+    const site = new URL(check.storefrontUrl);
+    const raw = await readStorefront(check.storefrontUrl);
+    return { items: raw.flatMap((p) => normalizeStorefront(p, site, licenseType, brands)), menuUrl: check.storefrontUrl };
+  }
+  if (check.platform === "Sweed") {
+    const { products, menuUrl } = await readSweed(check.url);
+    return { items: products.flatMap((p) => normalizeSweed(p, new URL(menuUrl), brands)), menuUrl };
+  }
+  if (check.platform === "Shopify") {
+    const raw = await readShopify(check.url);
+    const items = raw.flatMap((p) => normalizeShopify(p, new URL(check.url), brands));
+    return items.length ? { items, menuUrl: `${new URL(check.url).origin}/products.json` } : null;
+  }
+  return null;
+}
