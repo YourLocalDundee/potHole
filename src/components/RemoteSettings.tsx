@@ -32,10 +32,6 @@ export default function RemoteSettings() {
           <input value={r.url} inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false}
             onChange={(e) => { setR({ ...r, url: e.target.value }); setSaved(false); }} />
         </label>
-        <label>Owner key (leave empty; only for removing refresh areas and server-wide settings)
-          <input type="password" value={r.key} autoCapitalize="none" autoCorrect="off" spellCheck={false}
-            onChange={(e) => { setR({ ...r, key: e.target.value }); setSaved(false); }} />
-        </label>
         <label className={styles.check}>
           <input type="checkbox" checked={r.pretendDown} onChange={(e) => save({ ...r, pretendDown: e.target.checked })} />
           Pretend minime is down (to try the phone&apos;s own mode before a trip)

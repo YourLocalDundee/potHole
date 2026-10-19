@@ -7,17 +7,17 @@ import SavedView from "./views/SavedView";
 import TripsView from "./views/TripsView";
 import AlertsView from "./views/AlertsView";
 import StatsView from "./views/StatsView";
-import ReviewView from "./views/ReviewView";
-import ProductsView from "./views/ProductsView";
 import DataView from "./views/DataView";
 import SettingsView from "./views/SettingsView";
 import { api, isNativeApp } from "@/lib/api";
 import { fromBody } from "@/lib/search-state";
 import styles from "./App.module.css";
 
+// No owner tools in the app (Joseph, 2026-10-19: "no owner tools ... i have the source code here that i can mod if
+// needed for my tools"): no Review (accepting price reports) or Products (merging) tabs.
 const VIEWS = [
   ["search", "Search"], ["saved", "Saved"], ["trips", "Trips"], ["alerts", "Alerts"], ["reports", "Reports"],
-  ["review", "Review"], ["products", "Products"], ["data", "Data"], ["settings", "Settings"],
+  ["data", "Data"], ["settings", "Settings"],
 ] as const;
 type View = (typeof VIEWS)[number][0];
 
@@ -96,8 +96,6 @@ export default function App() {
         )}
         {view === "alerts" && <AlertsView onChange={checkAlerts} />}
         {view === "reports" && <StatsView />}
-        {view === "review" && <ReviewView />}
-        {view === "products" && <ProductsView />}
         {view === "data" && <DataView />}
         {view === "trips" && <TripsView />}
         {view === "settings" && <SettingsView />}

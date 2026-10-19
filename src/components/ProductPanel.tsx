@@ -54,23 +54,12 @@ export default function ProductPanel({ id, tier, from, onClose }: {
   const inCart = new Set(cart.map((c) => c.key));
   const [picked, setPicked] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [merged, setMerged] = useState<string | null>(null);
 
   const load = useCallback(() => {
     api<Product>(`/api/product/${id}`).then(setP).catch((e) => setError((e as Error).message));
   }, [id]);
   useEffect(load, [load]);
 
-  async function merge(fromKey: string) {
-    if (!p) return;
-    try {
-      await api("/api/products", { method: "POST", body: { fromKey, toKey: p.item.pkey } });
-      setMerged(fromKey);
-      load();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
 
   const sizes = p ? [...new Set(p.offers.map((o) => o.weight_g ?? -1))] : [];
   // The size that was opened, for "potHole picks the store".
@@ -165,20 +154,6 @@ export default function ProductPanel({ id, tier, from, onClose }: {
             </div>
           ))}
 
-          {p.similar.length > 0 && (
-            <>
-              <h3>Might be the same product</h3>
-              <p className={styles.hint}>Merge one into this product so its prices are compared together.</p>
-              <ul className={styles.plainList}>
-                {p.similar.map((s) => (
-                  <li key={s.key}>
-                    {s.name}{s.brand ? ` · ${s.brand}` : ""} <span className={styles.hint}>({s.items} items, {s.reason === "same photo" ? "same photo" : `${Math.round(s.score * 100)}% alike`})</span>{" "}
-                    {merged === s.key ? <em>merged</em> : <button type="button" onClick={() => merge(s.key)}>Merge</button>}
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
           {p.item.item_url && <p><a href={p.item.item_url} target="_blank" rel="noreferrer">Check it on the store&apos;s menu</a></p>}
           <p className={styles.hint}>Product key: <code>{p.item.pkey}</code>{p.item.pkey !== p.item.product_key ? ` (merged from ${p.item.product_key})` : ""}</p>
         </>

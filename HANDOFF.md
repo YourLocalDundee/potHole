@@ -100,6 +100,20 @@ random accuracy checks, refresh progress) and what's waiting on him.
     `pothole_pgdata`, and `~/docker/pothole/docker-compose.yml.pg16` goes back to it. The dump is also in the backups
     folder (`pothole-before-pg18-20261018-1337.dump`).
 
+## Joseph's decisions (2026-10-19)
+
+- **No owner tools in the app:** "no owner tools dude we cant know if its me if theres no logins or accounts. i dont want
+  them. i have the source code here that i can mod if needed for my tools".
+  - Removed from the screens: the Review and Products tabs; the Data screen's per-area on/off, interval, Remove and "Add
+    an area"; Settings' tax rates and server refresh settings; the phone's owner key field; the Report and Merge buttons.
+  - The server still refuses those changes without the key (`OWNER_ONLY` in `src/lan/proxy.ts`), so only scripts with
+    the key reach them.
+- **No price reports from strangers yet:** sending one needs the key too.
+- **Product merging shelved:** "the idea is buggy".
+- **Suspected cameras:** flock-finder's spots as their own layer. Cameras along a planned route when the camera option
+  is on.
+- **The phone backup:** downloaded areas, routes with no internet, and tests on both databases.
+
 ## Joseph's decision on scale (2026-10-17)
 
 - Keep the plan exactly as it is: potHole stays on minime for now, and he expects "a couple of dozen people at

@@ -9,22 +9,13 @@ import ProfileSettings from "../ProfileSettings";
 import RemoteSettings from "../RemoteSettings";
 import styles from "../App.module.css";
 
-interface TaxRate { state: string; city: string; layer: string; applies_to: string; rate: number; note: string | null }
-interface ServerSettings { scheduleEnabled: boolean; spreadMinutes: number }
 
 export default function SettingsView() {
   const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs());
-  const [server, setServerSettings] = useState<ServerSettings | null>(null);
-  const [taxes, setTaxes] = useState<TaxRate[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const [storeQ, setStoreQ] = useState("");
   const [storeHits, setStoreHits] = useState<{ id: number; name: string; city: string | null }[]>([]);
   const [newDisc, setNewDisc] = useState<MyDiscount>({ pct: 10 });
-
-  useEffect(() => {
-    api<{ settings: ServerSettings; taxRates: TaxRate[] }>("/api/settings")
-      .then((r) => { setServerSettings(r.settings); setTaxes(r.taxRates); }).catch((e) => setMsg((e as Error).message));
-  }, []);
 
   useEffect(() => {
     if (storeQ.trim().length < 2) return;
@@ -36,30 +27,6 @@ export default function SettingsView() {
   }, [storeQ]);
 
   const updatePrefs = (p: Prefs) => { setPrefs(p); savePrefs(p); };
-
-  async function saveServer(patch: Partial<ServerSettings>) {
-    try {
-      await api("/api/settings", { method: "PUT", body: { settings: patch } });
-      setServerSettings((s) => (s ? { ...s, ...patch } : s));
-      setMsg("Saved.");
-    } catch (e) {
-      setMsg((e as Error).message);
-    }
-  }
-
-  async function saveTaxes() {
-    try {
-      await api("/api/settings", {
-        method: "PUT",
-        body: { taxRates: taxes.map((t) => ({ state: t.state, city: t.city, layer: t.layer, appliesTo: t.applies_to, rate: Number(t.rate), note: t.note ?? undefined })) },
-      });
-      setMsg("Tax rates saved.");
-    } catch (e) {
-      setMsg((e as Error).message);
-    }
-  }
-
-  const setTax = (i: number, patch: Partial<TaxRate>) => setTaxes(taxes.map((t, k) => (k === i ? { ...t, ...patch } : t)));
 
   return (
     <div className={styles.view}>
@@ -130,54 +97,7 @@ export default function SettingsView() {
         </div>
       </section>
 
-      <section className={styles.card}>
-        <h3>Tax rates</h3>
-        <p className={styles.hint}>
-          Used for &quot;after tax&quot; prices when a store doesn&apos;t say its prices include tax. A rate with no city applies
-          to the whole state. Oklahoma&apos;s state sales tax and medical excise are filled in; add your city&apos;s and county&apos;s
-          sales tax for exact totals.
-        </p>
-        <div className={styles.scrollX}>
-          <table className={styles.table}>
-            <thead><tr><th>State</th><th>City</th><th>Tax</th><th>Applies to</th><th>Rate %</th><th>Note</th><th></th></tr></thead>
-            <tbody>
-              {taxes.map((t, i) => (
-                <tr key={i}>
-                  <td><input className={styles.tiny} value={t.state} maxLength={2} onChange={(e) => setTax(i, { state: e.target.value.toUpperCase() })} /></td>
-                  <td><input value={t.city} placeholder="(statewide)" onChange={(e) => setTax(i, { city: e.target.value })} /></td>
-                  <td><select value={t.layer} onChange={(e) => setTax(i, { layer: e.target.value })}>
-                    <option value="state_sales">State sales</option><option value="cannabis_excise">Cannabis excise</option>
-                    <option value="county_sales">County sales</option><option value="city_sales">City sales</option>
-                  </select></td>
-                  <td><select value={t.applies_to} onChange={(e) => setTax(i, { applies_to: e.target.value })}>
-                    <option value="all">Everyone</option><option value="medical">Medical</option><option value="recreational">Recreational</option>
-                  </select></td>
-                  <td><input className={styles.tiny} type="number" min={0} max={50} step="0.001" value={t.rate} onChange={(e) => setTax(i, { rate: Number(e.target.value) })} /></td>
-                  <td><input value={t.note ?? ""} onChange={(e) => setTax(i, { note: e.target.value })} /></td>
-                  <td><button type="button" onClick={() => setTaxes(taxes.filter((_, k) => k !== i))}>×</button></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <div className={styles.row}>
-          <button type="button" onClick={() => setTaxes([...taxes, { state: "OK", city: "", layer: "city_sales", applies_to: "all", rate: 0, note: null }])}>Add a rate</button>
-          <button type="button" className={styles.primary} onClick={saveTaxes}>Save tax rates</button>
-        </div>
-      </section>
 
-      {server && (
-        <section className={styles.card}>
-          <h3>Menu refresh</h3>
-          <label className={styles.check}>
-            <input type="checkbox" checked={server.scheduleEnabled} onChange={(e) => saveServer({ scheduleEnabled: e.target.checked })} />
-            Refresh menus on a schedule while potHole is running
-          </label>
-          <label>Spread each refresh over (minutes)
-            <input type="number" min={0} max={1440} defaultValue={server.spreadMinutes} onBlur={(e) => saveServer({ spreadMinutes: Number(e.target.value) })} />
-          </label>
-        </section>
-      )}
     </div>
   );
 }

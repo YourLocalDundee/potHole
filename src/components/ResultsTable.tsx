@@ -28,7 +28,7 @@ const COLUMNS: [label: string, sort: string | null][] = [
 ];
 const BEST_FIRST = new Set(["deal_score"]);
 
-export default function ResultsTable({ result, grouped, sort, sortDesc, onSort, onProduct, onReport, buyer }: {
+export default function ResultsTable({ result, grouped, sort, sortDesc, onSort, onProduct, buyer }: {
   result: SearchResult;
   grouped: boolean;
   sort: string;
@@ -36,7 +36,6 @@ export default function ResultsTable({ result, grouped, sort, sortDesc, onSort, 
   /** A header was clicked: that column, low to high, or the other way round when it's already the sort. */
   onSort: (sort: string, desc: boolean) => void;
   onProduct: (it: SearchItem) => void;
-  onReport: (it: SearchItem) => void;
   /** "Buying as" on the Search screen; blank goes by the item's own license type. */
   buyer: string;
 }) {
@@ -161,7 +160,6 @@ export default function ResultsTable({ result, grouped, sort, sortDesc, onSort, 
                   onClick={() => toggleCart(it, s)}>
                   {inCart.has(cartKey(it.id, it.tier)) ? "In cart ✓" : "Add to trip"}
                 </button>{" "}
-                <button type="button" className={styles.smallBtn} onClick={() => onReport(it)}>Report</button>
               </td>
             </tr>
           );

@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { REGISTRY_STATES } from "@/lib/registry-states";
 import { ago, dateTime } from "../ui";
 import styles from "../App.module.css";
 
@@ -103,7 +102,6 @@ export default function DataView() {
   const [now, setNow] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [log, setLog] = useState<{ id: number; text: string; failures: { store: string; error: string }[] } | null>(null);
-  const [add, setAdd] = useState({ source: "weedmaps", bbox: "", state: "oklahoma", towns: "", everyHours: 12 });
 
   const load = useCallback(() => {
     api<Status>("/api/refresh").then((r) => { setSt(r); setNow(Date.now()); }).catch((e) => setError((e as Error).message));
@@ -189,15 +187,12 @@ export default function DataView() {
       </p>
       <div className={styles.scrollX}>
         <table className={styles.table}>
-          <thead><tr><th>Area</th><th>Every</th><th>Last refresh</th><th>Next</th><th>On</th><th></th></tr></thead>
+          <thead><tr><th>Area</th><th>Every</th><th>Last refresh</th><th>Next</th><th></th></tr></thead>
           <tbody>
             {st?.areas.map((a) => (
               <tr key={a.id}>
                 <td>{describe(a.source, a.args)}{a.state && ` · ${a.state}`}</td>
-                <td><select value={a.every_hours} onChange={(e) => call({ id: a.id, everyHours: Number(e.target.value) }, "PATCH")}>
-                  {[6, 12, 24, 48, 168].map((h) => <option key={h} value={h}>{h < 48 ? `${h} h` : `${h / 24} d`}</option>)}
-                  {![6, 12, 24, 48, 168].includes(a.every_hours) && <option value={a.every_hours}>{a.every_hours} h</option>}
-                </select>
+                <td>{hoursText(a.every_hours)}
                 {a.due_hours !== a.every_hours && (
                   <span className={styles.hint}>
                     {" "}now {hoursText(a.due_hours)}: {a.core ? "the last pass took longer" : a.used ? "outside your states" : "not searched in 2 weeks"}
@@ -205,10 +200,8 @@ export default function DataView() {
                 )}</td>
                 <td>{a.last_run_at ? ago(a.last_run_at) : "never"}</td>
                 <td>{a.requested_at ? "queued" : a.enabled ? (a.next_run_at ? dateTime(a.next_run_at) : "soon") : "off"}</td>
-                <td><input type="checkbox" checked={a.enabled} aria-label="Refresh on schedule" onChange={(e) => call({ id: a.id, enabled: e.target.checked }, "PATCH")} /></td>
                 <td className={styles.row}>
                   <button type="button" disabled={!!a.requested_at} onClick={() => call({ areaId: a.id })}>{a.requested_at ? "Queued" : "Refresh now"}</button>
-                  <button type="button" onClick={async () => { await api(`/api/refresh?id=${a.id}`, { method: "DELETE" }); load(); }}>Remove</button>
                 </td>
               </tr>
             ))}
@@ -217,48 +210,6 @@ export default function DataView() {
       </div>
       {st && !st.areas.length && <p className={styles.hint}>No areas yet.</p>}
 
-      <details className={styles.group}>
-        <summary>Add an area</summary>
-        <div className={styles.form}>
-          <label>Source
-            <select value={add.source} onChange={(e) => setAdd({ ...add, source: e.target.value })}>
-              <option value="dutchie">Dutchie (stores, specials and menus; its menus are used first)</option>
-              <option value="weedmaps">Weedmaps (stores, deals; menus for stores without a Dutchie menu)</option>
-              <option value="jane">Jane (stores, specials; menus for stores without a Dutchie or Weedmaps menu)</option>
-              <option value="websites">Store websites (what each runs on; menus from Dutchie-run sites)</option>
-              <option value="leafly">Leafly (stores, hours, deals; menus for stores without a Dutchie or Weedmaps menu)</option>
-              <option value="omma">OMMA license check (Oklahoma license numbers potHole has)</option>
-              <option value="registry">State license list (every licensed store, including ones with no menu online)</option>
-            </select>
-          </label>
-          {add.source === "omma" ? null : add.source === "registry" ? (
-            <label>State{" "}
-              <select value={add.state} onChange={(e) => setAdd({ ...add, state: e.target.value })}>
-                <option value="">Pick one</option>
-                {REGISTRY_STATES.map((s) => <option key={s} value={s}>{s}</option>)}
-              </select>
-            </label>
-          ) : BOX_SOURCES[add.source] ? (
-            <label>Box: minLat,minLon,maxLat,maxLon
-              <input value={add.bbox} placeholder="36.0,-96.6,37.1,-94.4" onChange={(e) => setAdd({ ...add, bbox: e.target.value })} />
-            </label>
-          ) : (
-            <>
-              <label>State (as in Leafly&apos;s address, e.g. oklahoma)
-                <input value={add.state} onChange={(e) => setAdd({ ...add, state: e.target.value })} />
-              </label>
-              <label>Towns, comma-separated
-                <input value={add.towns} placeholder="miami,grove,vinita" onChange={(e) => setAdd({ ...add, towns: e.target.value })} />
-              </label>
-            </>
-          )}
-          <button type="button" className={styles.primary} onClick={() => call({
-            source: add.source, everyHours: add.everyHours,
-            args: add.source === "omma" ? { state: "oklahoma" } : add.source === "registry" ? { inState: add.state }
-              : BOX_SOURCES[add.source] ? { bbox: add.bbox.replace(/\s+/g, "") } : { state: add.state, towns: add.towns.replace(/\s+/g, "") },
-          })}>Add</button>
-        </div>
-      </details>
 
       <h3>Refresh runs</h3>
       <div className={styles.scrollX}>

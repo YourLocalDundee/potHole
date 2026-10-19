@@ -7,7 +7,6 @@ import CartPanel from "./CartPanel";
 import ResultsTable from "./ResultsTable";
 import { DealsList } from "./DealsList";
 import { limitFor, medicalOnlyNote, overLimit, type Buyer } from "@/lib/limits";
-import ReportDialog from "./ReportDialog";
 import ProductPanel from "./ProductPanel";
 import { STATES } from "@/lib/states";
 import { CONCENTRATE_FORM_NAMES, STRAIN_TYPES, VAPE_FORM_NAMES } from "@/lib/normalize";
@@ -19,7 +18,7 @@ import { parseQuery } from "@/lib/query-text";
 import {
   decodeState, encodeState, INITIAL, PRODUCT_TYPES, SIZES, toBody, type SearchState,
 } from "@/lib/search-state";
-import type { Facet, SearchItem, SearchResult } from "@/lib/search-types";
+import type { Facet, SearchResult } from "@/lib/search-types";
 import { ago, csv, download, money, priceColor } from "./ui";
 import styles from "./App.module.css";
 
@@ -170,7 +169,6 @@ export default function Finder({ load, onSaved }: { load: LoadRequest | null; on
     return () => { stop = true; clearInterval(t); };
   }, [watching]);
   const [busy, setBusy] = useState(false);
-  const [reporting, setReporting] = useState<SearchItem | null>(null);
   const [product, setProduct] = useState<{ id: number; tier: number } | null>(null);
   // The state's purchase limits under Size (PLAN-SCALE.md step 3): the chosen state, else the states of the stores found.
   const limitStates = s.state ? [s.state]
@@ -873,7 +871,7 @@ export default function Finder({ load, onSaved }: { load: LoadRequest | null; on
         {result && !showDeals && result.items.length > 0 && (
           <ResultsTable result={result} grouped={s.group} sort={s.sort} sortDesc={s.sortDesc}
             onSort={(sort, sortDesc) => runSearch({ ...s, sort, sortDesc })}
-            onProduct={(it) => setProduct({ id: it.id, tier: it.tier })} onReport={setReporting} buyer={s.license} />
+            onProduct={(it) => setProduct({ id: it.id, tier: it.tier })} buyer={s.license} />
         )}
         {result && (!showDeals || result.stores.length === 0) && result.items.length === 0 && (result.stores.length === 0 ? (
           <div className={styles.hint}>
@@ -887,8 +885,6 @@ export default function Finder({ load, onSaved }: { load: LoadRequest | null; on
           <p className={styles.hint}>No prices match. Try fewer filters or a bigger area.</p>
         ))}
       </section>
-
-      {reporting && <ReportDialog item={reporting} onClose={() => setReporting(null)} onDone={(m) => { setNotice(m); runSearch(); }} />}
       {product && <ProductPanel id={product.id} tier={product.tier} from={tripStart ?? shapesCenter(s.shapes)}
         onClose={() => setProduct(null)} />}
     </div>

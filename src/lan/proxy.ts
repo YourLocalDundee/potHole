@@ -24,11 +24,15 @@ export interface LanProxyOptions {
 }
 
 // Changes that affect everyone using the server: removing or pausing refresh areas, the server-wide settings
-// (refresh schedule, tax rates), merging products, and accepting or rejecting price reports.
+// (refresh schedule, tax rates), merging products, and accepting or rejecting price reports. Sending a price report too,
+// for now (Joseph, 2026-10-18: "no stranger price reports yet"). The app has no screens for any of these (Joseph,
+// 2026-10-19: "no owner tools ... i have the source code here that i can mod if needed for my tools"), so only scripts
+// with the key reach them.
 const OWNER_ONLY: [string, RegExp][] = [
   ["DELETE", /^\/api\/refresh\/?$/], ["PATCH", /^\/api\/refresh\/?$/], ["PUT", /^\/api\/settings\/?$/],
   ["POST", /^\/api\/products\/?$/], ["DELETE", /^\/api\/products\/?$/],
   ["PATCH", /^\/api\/reports\/\d+\/?$/], ["DELETE", /^\/api\/reports\/\d+\/?$/],
+  ["POST", /^\/api\/reports\/?$/],
 ];
 const ownerOnly = (method: string | undefined, path: string) =>
   OWNER_ONLY.some(([m, re]) => m === method && re.test(path));
