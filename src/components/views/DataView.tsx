@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { REGISTRY_STATES } from "@/lib/registry-states";
 import { ago, dateTime } from "../ui";
 import styles from "../App.module.css";
 
@@ -234,7 +235,7 @@ export default function DataView() {
             <label>State{" "}
               <select value={add.state} onChange={(e) => setAdd({ ...add, state: e.target.value })}>
                 <option value="">Pick one</option>
-                {["MI", "MO", "OK"].map((s) => <option key={s} value={s}>{s}</option>)}
+                {REGISTRY_STATES.map((s) => <option key={s} value={s}>{s}</option>)}
               </select>
             </label>
           ) : BOX_SOURCES[add.source] ? (

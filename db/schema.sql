@@ -417,13 +417,16 @@ CREATE TABLE IF NOT EXISTS state_use (
 );
 -- How often each refresh area comes due:
 -- - in Joseph's states (the coreStates setting; Oklahoma, Missouri and Michigan) every every_hours (12), or every 24 hours
---   when the last scheduled pass took longer than that ("if it takes longer than 12 hours ... every 24 hours");
+--   when the last scheduled pass took longer than that ("if it takes longer than 12 hours ... every 24 hours"). A source
+--   runs one area at a time, so the rule counts the source's passes over all of Joseph's states together (Dutchie: about
+--   10 of every 12 hours for the three, which left the rest of the country almost no Dutchie time);
 -- - elsewhere weekly while someone has searched the state in the last two weeks, else every two weeks ("the states that
 --   don't have any access in it like every two weeks").
 -- `recent`: searched in the last hour, so a due area someone is using goes before other due areas.
 CREATE OR REPLACE VIEW refresh_schedule AS
 SELECT a.id, x.core, x.used, x.recent,
-       (CASE WHEN x.core THEN CASE WHEN a.every_hours < 24 AND x.last_pass_hours > a.every_hours THEN 24 ELSE a.every_hours END
+       (CASE WHEN x.core THEN CASE WHEN a.every_hours < 24 AND GREATEST(x.last_pass_hours, x.source_pass_hours) > a.every_hours
+                                   THEN 24 ELSE a.every_hours END
              ELSE greatest(a.every_hours, 168) * CASE WHEN x.used THEN 1 ELSE 2 END END)::numeric AS hours
   FROM refresh_areas a
   CROSS JOIN LATERAL (
@@ -433,7 +436,16 @@ SELECT a.id, x.core, x.used, x.recent,
            EXISTS (SELECT 1 FROM state_use u WHERE u.stusps = a.state AND u.last_used_at > now() - interval '1 hour') AS recent,
            (SELECT extract(epoch FROM r.finished_at - r.started_at) / 3600 FROM ingest_runs r
              WHERE r.source = a.source AND r.args = a.args AND r.trigger = 'schedule' AND r.status IN ('ok', 'partial')
-             ORDER BY r.id DESC LIMIT 1) AS last_pass_hours
+             ORDER BY r.id DESC LIMIT 1) AS last_pass_hours,
+           -- The source's latest pass over each of Joseph's states, added up.
+           (SELECT sum(h) FROM (
+              SELECT (SELECT extract(epoch FROM r.finished_at - r.started_at) / 3600 FROM ingest_runs r
+                       WHERE r.source = b.source AND r.args = b.args AND r.status IN ('ok', 'partial')
+                       ORDER BY r.id DESC LIMIT 1) AS h
+                FROM refresh_areas b
+               WHERE b.source = a.source AND b.enabled AND b.state IN (SELECT jsonb_array_elements_text(COALESCE(
+                       (SELECT value FROM app_settings WHERE key = 'coreStates'), '["OK", "MO", "MI"]'::jsonb)))) y)
+             AS source_pass_hours
   ) x;
 
 -- When a refresh last finished this store from this source (details, deals and menu, with no failed menu fetch), by any

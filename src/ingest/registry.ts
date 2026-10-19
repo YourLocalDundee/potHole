@@ -2,6 +2,7 @@
 // Joseph, 2026-10-17: "find the full US state registry of every single dispensary ... to help complement the list of
 // all the dispensaries"). One reader per state. Each returns the state's open storefronts, one per address (a store with
 // an adult-use and a medical license is one store), with a map position when the state gives one.
+import { strFromU8, unzipSync } from "fflate";
 import { politeFetch } from "./http";
 import { OmmaVerify } from "./omma";
 import { normalizeAddress } from "../lib/normalize";
@@ -21,8 +22,11 @@ export interface RegistryStore {
   lon: number | null;
 }
 
-export const REGISTRY_STATES = ["MO", "MI", "OK"] as const;
-export type RegistryState = (typeof REGISTRY_STATES)[number];
+// Every state whose regulator publishes its licensed stores in a form potHole can read (PLAN-REGISTRIES.md). Not here:
+// Nevada (its list has no addresses), Colorado and Maine (their pages refuse potHole), and states that only post PDFs
+// or a map.
+export { REGISTRY_STATES, type RegistryState } from "../lib/registry-states";
+import type { RegistryState } from "../lib/registry-states";
 
 const DELAY_MS = 2000;
 
@@ -252,9 +256,143 @@ async function oklahoma(log?: (l: string) => void): Promise<RegistryStore[]> {
   }));
 }
 
+// ---- New York: OCM's "Current OCM Licenses" (data.ny.gov, Socrata) ----
+
+/** Every row of a Socrata dataset matching `where`, 1,000 at a time. */
+async function socrata(base: string, where: string): Promise<Record<string, unknown>[]> {
+  const out: Record<string, unknown>[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    const url = `${base}?$limit=1000&$offset=${offset}&$order=:id${where ? `&$where=${encodeURIComponent(where)}` : ""}`;
+    const res = await politeFetch(url, {}, DELAY_MS);
+    if (!res.ok) throw new Error(`${res.status} from ${new URL(base).host}`);
+    const page = (await res.json()) as Record<string, unknown>[];
+    out.push(...page);
+    if (page.length < 1000) return out;
+  }
+}
+
+const str = (v: unknown) => (v == null ? "" : String(v)).trim();
+const titleCase = (s: string) => (s === s.toUpperCase() ? s.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()) : s);
+
+async function newYork(log?: (l: string) => void): Promise<RegistryStore[]> {
+  const rows = await socrata("https://data.ny.gov/resource/jskf-tt3q.json",
+    "operational_status = 'Active' AND license_type like '%Dispensary%'");
+  log?.(`registry NY: ${rows.length} open dispensary licenses`);
+  return byAddress("NY", rows.map((r) => ({
+    name: titleCase(str(r.dba) || str(r.entity_name)), address: str(r.address_line_1) || null, city: str(r.city) || null,
+    state: "NY", zip: str(r.zip_code).slice(0, 5) || null, phone: null, website: null, lat: null, lon: null,
+    license: { number: str(r.license_number), type: str(r.license_type) || null, status: str(r.license_status) || null,
+      expires: str(r.expiration_date).slice(0, 10) || null },
+  })));
+}
+
+// ---- Connecticut: DCP's "Licensed Cannabis and Medical Marijuana Retail Locations" (data.ct.gov, Socrata) ----
+
+async function connecticut(): Promise<RegistryStore[]> {
+  const rows = await socrata("https://data.ct.gov/resource/42yd-3x3d.json", "");
+  return byAddress("CT", rows.map((r) => {
+    const c = (r.location as { coordinates?: [number, number] } | undefined)?.coordinates;
+    return {
+      name: titleCase(str(r.dba) || str(r.business)), address: str(r.street) || null, city: str(r.city) || null, state: "CT",
+      zip: str(r.zipcode).slice(0, 5) || null, phone: null, website: null, lat: c ? c[1] : null, lon: c ? c[0] : null,
+      license: { number: str(r.license), type: str(r.type) || null, status: "Licensed", expires: null },
+    };
+  }));
+}
+
+// ---- Massachusetts: CCC's licenses that have started operating (masscannabiscontrol.com open data) ----
+
+async function massachusetts(log?: (l: string) => void): Promise<RegistryStore[]> {
+  const res = await politeFetch("https://masscannabiscontrol.com/resource/l_licenses_commence_ops.json", {}, DELAY_MS);
+  if (!res.ok) throw new Error(`${res.status} from masscannabiscontrol.com`);
+  const all = JSON.parse((await res.text()).replace(/^\uFEFF/, "")) as Record<string, unknown>[];
+  const open = all.filter((r) => /Retailer|Treatment Center|Microbusiness/i.test(str(r.LICENSE_TYPE)) &&
+    /^Active/i.test(str(r.LICENSE_STATUS)));
+  log?.(`registry MA: ${all.length} operating licenses, ${open.length} open stores`);
+  return byAddress("MA", open.map((r) => ({
+    name: str(r.BUSINESS_NAME), address: [str(r.ESTABLISHMENT_ADDRESS_1), str(r.ESTABLISHMENT_ADDRESS_2)].filter(Boolean).join(", ") || null,
+    city: titleCase(str(r.ESTABLISHMENT_CITY)) || null, state: "MA", zip: str(r.ESTABLISHMENT_ZIP).slice(0, 5) || null,
+    phone: str(r.BUSINESS_PHONE) || null, website: null, lat: null, lon: null,
+    license: { number: str(r.LICENSE_NUMBER), type: str(r.LICENSE_TYPE) || null, status: str(r.LICENSE_STATUS) || null,
+      expires: str(r.LIC_EXPIRATION_DATE).slice(0, 10) || null },
+  })));
+}
+
+// ---- Washington: the LCB's licensee list (an Excel file, linked from its "Frequently Requested Lists" page) ----
+
+/** The first sheet of an .xlsx file as rows of cell text (an .xlsx is a zip of XML files). */
+export function xlsxRows(data: Uint8Array): string[][] {
+  const files = unzipSync(data, { filter: (f) => f.name === "xl/sharedStrings.xml" || f.name === "xl/worksheets/sheet1.xml" });
+  const text = (f: string) => (files[f] ? strFromU8(files[f]) : "");
+  const unxml = (s: string) => s.replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'");
+  const shared = [...text("xl/sharedStrings.xml").matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => unxml(m[1]));
+  const col = (ref: string) => [...ref].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+  return [...text("xl/worksheets/sheet1.xml").matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)].map((row) => {
+    const out: string[] = [];
+    for (const c of row[1].matchAll(/<c r="([A-Z]+)\d+"([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+      const v = c[3]?.match(/<v>([\s\S]*?)<\/v>/)?.[1] ?? (c[3] ? unxml(c[3]) : "");
+      out[col(c[1])] = (/t="s"/.test(c[2]) && v !== "" ? shared[Number(v)] : unxml(v)).trim();
+    }
+    return Array.from(out, (x) => x ?? "");
+  });
+}
+
+async function washington(log?: (l: string) => void): Promise<RegistryStore[]> {
+  const page = await (await politeFetch("https://lcb.wa.gov/node/1438", {}, DELAY_MS)).text();
+  const href = page.match(/href="([^"]*CannabisApplicants[^"]*\.xlsx)"/i)?.[1];
+  if (!href) throw new Error("Washington's lists page changed: no CannabisApplicants .xlsx link");
+  const res = await politeFetch(new URL(href, "https://lcb.wa.gov/").toString(), {}, DELAY_MS);
+  if (!res.ok) throw new Error(`${res.status} from Washington's licensee list`);
+  const [head, ...rows] = xlsxRows(new Uint8Array(await res.arrayBuffer()));
+  const at = (name: RegExp) => head.findIndex((h) => name.test(h));
+  const ix = { name: at(/^Tradename/i), lic: at(/^License/i), street: at(/^Street/i), suite: at(/^Suite/i), city: at(/^City/i),
+    zip: at(/^Zip/i), kind: at(/^Priv Desc/i), status: at(/^Privilege Status/i), phone: at(/Phone/i) };
+  // Retailers that are open: "ACTIVE (ISSUED)", or "PENDING (ISSUED)" while a change is reviewed (LCB's own note).
+  const open = rows.filter((r) => /RETAILER/i.test(r[ix.kind] ?? "") && /\(ISSUED\)/i.test(r[ix.status] ?? ""));
+  log?.(`registry WA: ${rows.length} licenses and applicants, ${open.length} open retailers`);
+  return byAddress("WA", open.map((r) => ({
+    name: titleCase(r[ix.name]), address: titleCase([r[ix.street], r[ix.suite]].filter(Boolean).join(" ")) || null,
+    city: titleCase(r[ix.city]) || null, state: "WA", zip: (r[ix.zip] ?? "").slice(0, 5) || null,
+    phone: r[ix.phone] || null, website: null, lat: null, lon: null,
+    license: { number: r[ix.lic], type: titleCase(r[ix.kind]), status: r[ix.status], expires: null },
+  })));
+}
+
+// ---- California: DCC's license search, its retailer map call (map positions included) ----
+
+async function california(log?: (l: string) => void): Promise<RegistryStore[]> {
+  const base = "https://as-dcc-pub-cann-w-p-002.azurewebsites.net/licenses/RetailerLocationSearch";
+  const box = "minLatitude=32.4&maxLatitude=42.1&minLongitude=-124.5&maxLongitude=-114.0";
+  const all: Record<string, unknown>[] = [];
+  for (let n = 1; ; n++) {
+    const res = await politeFetch(`${base}?${box}&pageSize=50&pageNumber=${n}`, {}, DELAY_MS);
+    if (!res.ok) throw new Error(`${res.status} from California's license search`);
+    const j = (await res.json()) as { data: Record<string, unknown>[]; metadata: { hasNext: boolean } };
+    all.push(...j.data);
+    if (!j.metadata.hasNext || !j.data.length) break;
+  }
+  const open = all.filter((r) => /^Active/i.test(str(r.licenseStatus)));
+  log?.(`registry CA: ${all.length} retailer licenses, ${open.length} active`);
+  return byAddress("CA", open.map((r) => ({
+    name: str(r.businessDbaName) && !/not available/i.test(str(r.businessDbaName)) ? str(r.businessDbaName) : str(r.businessLegalName),
+    address: str(r.premiseStreetAddress) || null, city: titleCase(str(r.premiseCity)) || null, state: "CA",
+    zip: str(r.premiseZipCode).slice(0, 5) || null, phone: str(r.businessPhone) || null, website: null,
+    lat: typeof r.premiseLatitude === "number" && r.premiseLatitude ? r.premiseLatitude : null,
+    lon: typeof r.premiseLongitude === "number" && r.premiseLongitude ? r.premiseLongitude : null,
+    license: { number: str(r.licenseNumber), type: [str(r.licenseType), str(r.licenseDesignation)].filter(Boolean).join(", "),
+      status: str(r.licenseStatus), expires: str(r.expirationDate).slice(0, 10) || null },
+  })));
+}
+
 export async function listRegistry(state: RegistryState, log?: (l: string) => void): Promise<RegistryStore[]> {
   if (state === "MO") return missouri();
   if (state === "MI") return michigan(log);
+  if (state === "NY") return newYork(log);
+  if (state === "CT") return connecticut();
+  if (state === "MA") return massachusetts(log);
+  if (state === "WA") return washington(log);
+  if (state === "CA") return california(log);
   return oklahoma(log);
 }
 
