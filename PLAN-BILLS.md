@@ -1,65 +1,53 @@
-# Plan: cannabis bill tracking
+# Plan: the trip's bill
 
-Joseph, 2026-10-18: "Bill tracking ... lets plan it out". On 2026-10-15 he'd said no bill tracking was needed; this
-replaces that. Nothing is built yet.
+Joseph, 2026-10-18: "I WANT TO TRACK THE BILL LIKE SUBTOTAL FOR THE money for the trip". Not legislation: the money for a
+shopping trip, what it should cost, what it did cost, and what it saved. Nothing is built yet.
 
-## What it would do
+## Today
 
-- **Find the bills:** in every state with a program, find the bills that could change it: purchase or possession
-  limits, taxes, the medical program, adult-use legalization, delivery, licensing, and hemp/THC rules that reach
-  dispensaries.
-- **Follow each one** through the legislature: introduced, in committee, passed one chamber, passed both, signed or
-  vetoed, and the date it takes effect.
-- **Show them in potHole:**
-  - a **Bills** list on the Reports screen, by state, with status, the last action and its date, and a link to the
-    bill;
-  - a line under Size where a state's purchase limits are shown: "2 bills could change Missouri's limits", linking to
-    them;
-  - a notice when a bill in Oklahoma, Missouri or Michigan moves: it passes a chamber, is signed or vetoed, or takes
-    effect.
-- **Keep the limits table honest:** when a bill that changes limits becomes law, potHole flags that state's row in
-  `src/lib/limits.ts` as "law changed on DATE, check the new limits". Updating the numbers stays a check by hand, since
-  bill text is too varied to read automatically.
+The cart (`src/components/CartPanel.tsx`) adds up the menu prices: "$84.50 for 6 items at 3 stores". It shows no tax,
+nothing about what was paid, and no history. The search already knows, per price, the store's tax rate, whether the store
+says its prices include tax, the after-tax price, the user's discounts and the typical price nearby. The cart doesn't
+keep any of that yet.
 
-## Where the data comes from
+## The bill
 
-| | LegiScan | Open States (Plural) |
-|---|---|---|
-| Coverage | All 50 states and Congress | All 50 states |
-| Free tier | Yes. Its own pages say 10,000 queries a month (other sources say 30,000) | Yes; the rate limit isn't published |
-| Key | Free account at legiscan.com, then an API key | Free account at open.pluralpolicy.com |
-| Search by words | `getSearch` per state ("cannabis OR marijuana") | `/bills?q=` per state |
-| Change detection | Each bill has a `change_hash`, so only changed bills are fetched again | `updated_since` |
-| Weekly data dumps | Yes, per state per session | Yes, bulk downloads |
-
-**Suggestion: LegiScan.** The change hash keeps the query count low and its documentation is clear.
-
-**Query budget, roughly:**
-- 40 states searched once a week is about 170 searches a month.
-- Joseph's three states searched daily is about 90.
-- Fetching changed bills again is a few hundred more.
-- About 500 to 1,000 queries a month in all, well under the free 10,000.
+1. **A bill per store, and for the whole trip,** in the cart and on the trip checklist:
+   - **Subtotal:** menu prices, with your discounts and deals you qualify for.
+   - **Tax:** the state and local rate potHole has for the store, medical or recreational. It says "price includes tax"
+     where the store says so, and "tax unknown" where potHole has no rate.
+   - **Total at the register.**
+   - **Savings:** how much under the typical price nearby the trip is, and how much the sales took off.
+2. **What you paid:** on the checklist, each store gets a "Paid $___" box (the receipt total). The bill then shows
+   planned against paid and the difference.
+3. **A budget** for the trip, if you want one: what's left as you add items, and a warning when the cart goes over.
+4. **Trip history:** "Finish trip" saves the bill to your profile, so it follows you to other devices like the cart does.
+   A History list shows each trip's date, stores, planned, paid and saved, with totals by month.
+5. **Receipt photo** (later, with the camera feature already on the list): attach a photo of each store's receipt to its
+   line in the history.
 
 ## How it'd be built
 
-- **Tables:**
-  - `bills`: state, bill number, session, title, status, last action and date, URL, LegiScan id, `change_hash`, topics,
-    and whether it touches limits;
-  - `bill_events`: each status change, for the notices and a history.
-- **Topics:** read from the bill's title and LegiScan's subjects with word rules (limit / possession / ounce → limits;
-  tax; medical; adult-use / legalize; delivery; license; hemp / THC).
-- **A worker job, `src/server/bills.ts`:**
-  - weekly for every state with a program, daily for Joseph's three;
-  - it stores the key like the others, in `.env` on minime (`LEGISCAN_API_KEY`), never in the repo;
-  - it runs alongside the refreshes, since it's a different site.
-- **Screens:** the Bills list on Reports; the line under Size; notices on the Search screen and the Data screen. The
-  phone app shows minime's list (the phone doesn't fetch bills itself).
+- **Cart items keep the money facts at the time they're added:**
+  - the price after your discounts, the original price, and whether it was on sale;
+  - the tax rate and whether tax is included;
+  - the typical price nearby;
+  - whether it's a medical or recreational price.
+  Carts saved before this get them filled in from a quick lookup.
+- **`src/lib/bill.ts`:** works out each store's bill and the trip's bill from the cart; the cart, checklist and history all
+  use it.
+- **The server:**
+  - a `trips` table (profile, finished at, the stores and items, planned, paid per store, saved);
+  - `GET` and `POST /api/trips`, by profile like the cart.
+  The phone keeps its own copy too when it's on its own data.
+- **Screens:**
+  - **Cart:** the bill under the items.
+  - **Checklist:** the Paid boxes and planned against paid.
+  - **A History tab:** past trips, monthly totals.
+  - **Settings:** an optional default budget.
 
-## Open questions for Joseph
+## Decisions for Joseph
 
-1. LegiScan (suggested) or Open States?
-2. Which states: every state with a program (suggested), or only Oklahoma, Missouri and Michigan?
-3. Notices for bills moving in which states: just your three (suggested), or every state you've searched lately?
-
-Once those are answered, Joseph makes the free account and gives the key (it goes into minime's `.env`, never into chat
-history or the repo).
+1. Tax: show the estimate (suggested), or leave tax out until you enter what you paid?
+2. History: keep it per profile and synced across your devices (suggested, like the cart), or only on the device?
+3. A budget: yes (suggested, optional per trip), or no?

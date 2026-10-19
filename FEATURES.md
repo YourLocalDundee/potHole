@@ -33,7 +33,8 @@ existing database, every API route, and the web app in a browser). Updated 2026-
 ### Not started
 
 - CannMenus: skipped (needs a paid key; Joseph, 2026-10-18: "skip").
-- [ ] Bills that could change a state's program: planned in PLAN-BILLS.md (Joseph, 2026-10-18), waiting on his three answers and a free LegiScan key.
+- [ ] **The trip's bill:** subtotal, tax and total per store and for the trip; what you paid; a budget; trip history.
+      Planned in PLAN-BILLS.md (Joseph, 2026-10-18: "TRACK THE BILL LIKE SUBTOTAL FOR THE money for the trip").
 
 ### Not possible with the current sources
 
