@@ -566,3 +566,25 @@ CREATE TABLE IF NOT EXISTS suspected_cameras (
   loaded_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS suspected_cameras_latlon_idx ON suspected_cameras (lat, lon);
+
+-- Areas kept on the phone for when minime and the internet are out of reach (PLAN-NO-NODE.md "Phone backup", items 3
+-- and 7; Joseph, 2026-10-18). Only the phone fills these (/api/offline/import): the area, and minime's drive times from
+-- every store, and from points about 3 miles apart, to every store in it.
+CREATE TABLE IF NOT EXISTS offline_areas (
+  id            serial PRIMARY KEY,
+  name          text NOT NULL,
+  area          jsonb NOT NULL,      -- the search area's GeoJSON geometry
+  store_ids     int[] NOT NULL,
+  items         int NOT NULL,
+  bytes         int NOT NULL,
+  downloaded_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS offline_drive (
+  area_id    int NOT NULL REFERENCES offline_areas(id) ON DELETE CASCADE,
+  from_lat   float8 NOT NULL,
+  from_lon   float8 NOT NULL,
+  to_store   int NOT NULL,
+  sec        float8 NOT NULL,
+  miles      float8 NOT NULL
+);
+CREATE INDEX IF NOT EXISTS offline_drive_to_idx ON offline_drive (to_store);

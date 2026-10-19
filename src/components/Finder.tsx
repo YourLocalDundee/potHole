@@ -7,6 +7,7 @@ import { osmEditUrl } from "@/lib/place";
 import CartPanel from "./CartPanel";
 import ResultsTable from "./ResultsTable";
 import { DealsList } from "./DealsList";
+import { keepAreaOffline } from "./OfflineAreas";
 import { limitFor, medicalOnlyNote, overLimit, type Buyer } from "@/lib/limits";
 import ProductPanel from "./ProductPanel";
 import { STATES } from "@/lib/states";
@@ -137,6 +138,21 @@ export default function Finder({ load, onSaved }: { load: LoadRequest | null; on
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [loadingArea, setLoadingArea] = useState(false);
+  // "Keep this area offline" on the phone (PLAN-NO-NODE.md "Phone backup").
+  const [keeping, setKeeping] = useState(false);
+  async function keepOffline() {
+    if (!result) return;
+    setKeeping(true);
+    setError(null);
+    try {
+      const where = result.stores.find((x) => x.city)?.city ?? "Area";
+      setNotice(await keepAreaOffline(`${where}, ${new Date().toLocaleDateString()}`, result.area));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setKeeping(false);
+    }
+  }
   // Areas asked for with "Load stores and menus here", followed until they've all run.
   const [watching, setWatching] = useState<number[]>([]);
   const [loadProgress, setLoadProgress] = useState<string | null>(null);
@@ -899,6 +915,16 @@ export default function Finder({ load, onSaved }: { load: LoadRequest | null; on
             <button type="button" className={showDeals ? styles.on : ""} onClick={() => setShowDeals(true)}>
               Store deals ({result.stores.reduce((n, x) => n + x.deals.length, 0)})
             </button>
+          </div>
+        )}
+        {result && isNativeApp() && result.stores.length > 0 && (
+          <div className={styles.row}>
+            <button type="button" onClick={() => void keepOffline()} disabled={keeping || result.stores.length > 100}>
+              {keeping ? "Keeping this area on the phone…" : "Keep this area offline"}
+            </button>
+            <span className={styles.hint}>
+              {result.stores.length > 100 ? "Up to 100 stores; make the area smaller." : `${result.stores.length} stores, for when there's no internet`}
+            </span>
           </div>
         )}
         {result && showDeals && result.stores.length > 0 && <DealsList stores={result.stores} />}

@@ -2,6 +2,7 @@
 // only when the phone first needs it (minime down), since the database takes several seconds and a lot of
 // memory to open (PLAN-NO-NODE.md, "Phone backup", item 2).
 import { setSchedulerGate, startScheduler } from "@/server/scheduler";
+import { enableOfflineRouting } from "@/server/offline-routing";
 import { openDatabase, pool } from "./db";
 import { usingOwnData } from "./remote";
 
@@ -19,6 +20,8 @@ export function startLocal(progress?: (line: string) => void): Promise<void> {
     // The phone refreshes its own menus only while it's using its own data.
     setSchedulerGate(usingOwnData);
     startScheduler();
+    // With no routing server reachable, trips use the kept areas' drive times.
+    enableOfflineRouting();
   })();
   started.catch(() => { started = null; });
   return started;

@@ -44,6 +44,18 @@ existing database, every API route, and the web app in a browser). Updated 2026-
 
 ## Done
 
+### Cameras and the offline phone (2026-10-19)
+- **Suspected Flock cameras:** Flock Finder's spots (WiGLE WiFi sightings), loaded weekly in the worker
+  (`src/server/suspected-cameras.ts`; 60,646 US spots). Orange rings in the camera layer, labeled unverified, with WiGLE
+  credited as Flock Finder's data terms ask.
+- **Cameras along a planned trip's route,** while the camera option is on: within 150 m of the route, marked at any zoom,
+  with a count (`POST /api/cameras {line}`). A 9-mile Tulsa route: 17 mapped cameras and 6 suspected spots.
+- **Reporting cameras:** "Add or fix it on OpenStreetMap" in each camera's popup and under the camera option. Each person
+  uses their own free OpenStreetMap account, and DeFlock's map and potHole's both read OpenStreetMap. Flock Finder takes
+  no reports (only WiGLE WiFi data).
+- **The offline phone backup:** PLAN-NO-NODE.md "Phone backup" items 3, 4 and 7 (downloaded areas, the check against
+  minime, routes with no internet). App 0.4.5.
+
 ### The trip's bill (2026-10-18; PLAN-BILLS.md)
 - Joseph: "TRACK THE BILL LIKE SUBTOTAL FOR THE money for the trip". His choices: estimated tax, history synced across
   devices, no budget.

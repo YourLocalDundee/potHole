@@ -20,8 +20,19 @@ Read first: `HANDOFF.md` (Joseph's rules, "Hosting on minime", "Phone app", the 
 - [x] Switch the server from Node to Bun (2026-10-17; `deploy/bun/`, HANDOFF.md "Server on minime").
 - [x] Phone backup item 6, cart sync (2026-10-17): the cart lives on the device and on minime under the
       profile; the newest change wins.
-- [ ] Phone backup items 3 (downloaded areas), 4 (tests on both databases) and 7 (routes on the phone with no
-      internet).
+- [x] Phone backup items 3, 4 and 7 (2026-10-19, Joseph: "I can build these now: 1 and 2"):
+  - **Downloaded areas:** "Keep this area offline" after a search (up to 100 stores). minime's `/api/offline/export`
+    packs the area's stores, menus, prices, deals and tax rates, plus drive times from every store, and from points
+    about 3 miles apart, to every store (its own Valhalla). The phone's `/api/offline/import` loads it; Settings >
+    Offline areas has Update, Check against minime and Remove.
+  - **Tests on both databases:** "Check against minime" runs the same search on minime and on the phone's copy
+    (`/api/offline/search`).
+  - **Routes with no internet:** `src/server/offline-routing.ts`. When no routing server answers, the phone's drive
+    times, trips and drive-time areas use the stored times (straight lines on the map; the maps app navigates).
+  - **Tested 2026-10-19:**
+    - Miami, OK area: 11 stores, 7,626 items, 10 MB; exported in 0.6 s, imported into the phone build's PGlite in 3 s.
+    - The same search gave all 200 of minime's cheapest prices and the same 7,904 offers.
+    - With the browser's network cut, all 11 stores got drive minutes from the stored times.
 
 ## What the Windows app ran (before 2026-10-17)
 

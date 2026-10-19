@@ -1,5 +1,6 @@
 "use client";
 
+import OfflineAreas from "../OfflineAreas";
 import { useEffect, useState } from "react";
 import { api, isNativeApp } from "@/lib/api";
 import { ELIGIBILITY, ELIGIBILITY_LABELS, type Eligibility } from "@/lib/deals";
@@ -36,6 +37,7 @@ export default function SettingsView() {
       {!isNativeApp() && <GetTheApp />}
       <ProfileSettings />
       {isNativeApp() && <RemoteSettings />}
+      {isNativeApp() && <OfflineAreas />}
 
 
       <section className={styles.card}>

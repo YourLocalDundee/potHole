@@ -24,9 +24,12 @@ const routes = Object.entries(files).map(([file, load]) => {
 
 const json = (status: number, error: string) => Response.json({ error }, { status });
 
+// Calls about the areas kept on the phone always run on its own database, even while minime answers.
+const LOCAL_ONLY = /^\/api\/offline\/(import|areas|search)\b/;
+
 export async function handle(path: string, init: RequestInit): Promise<Response> {
   // minime first, when it's set up and answering (src/server/remote.ts).
-  const remote = await viaRemote(path, init);
+  const remote = LOCAL_ONLY.test(path) ? null : await viaRemote(path, init);
   if (remote) return remote;
   const url = new URL(path, "http://localhost");
   const method = (init.method ?? "GET").toUpperCase();
