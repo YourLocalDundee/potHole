@@ -1,7 +1,8 @@
 # Plan: the trip's bill
 
 Joseph, 2026-10-18: "I WANT TO TRACK THE BILL LIKE SUBTOTAL FOR THE money for the trip". Not legislation: the money for a
-shopping trip, what it should cost, what it did cost, and what it saved. Nothing is built yet.
+shopping trip, what it should cost, what it did cost, and what it saved. **Built 2026-10-18** with Joseph's choices: estimated tax, history synced across devices like the cart, no budget
+(FEATURES.md "The trip's bill").
 
 ## Today
 

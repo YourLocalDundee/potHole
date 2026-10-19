@@ -33,8 +33,6 @@ existing database, every API route, and the web app in a browser). Updated 2026-
 ### Not started
 
 - CannMenus: skipped (needs a paid key; Joseph, 2026-10-18: "skip").
-- [ ] **The trip's bill:** subtotal, tax and total per store and for the trip; what you paid; a budget; trip history.
-      Planned in PLAN-BILLS.md (Joseph, 2026-10-18: "TRACK THE BILL LIKE SUBTOTAL FOR THE money for the trip").
 
 ### Not possible with the current sources
 
@@ -45,6 +43,22 @@ existing database, every API route, and the web app in a browser). Updated 2026-
 - Total THC from THCa: built, but the Weedmaps menus here list only THC and CBD.
 
 ## Done
+
+### The trip's bill (2026-10-18; PLAN-BILLS.md)
+- Joseph: "TRACK THE BILL LIKE SUBTOTAL FOR THE money for the trip". His choices: estimated tax, history synced across
+  devices, no budget.
+- **The cart** shows a bill per store and for the trip:
+  - subtotal, estimated tax (each store's rate from `/api/trips?rates=`, the search's tax rules; "included" where the store
+    says so, "rate unknown" where potHole has none) and total;
+  - a "Paid" box per store, kept with the cart and synced like it;
+  - savings from sales and against typical prices nearby.
+- **"Finish trip and save the bill"** saves the trip to the profile (`trips`) and empties the cart.
+- **The Trips tab:**
+  - each trip's bill and items, and monthly totals of spent and saved;
+  - paid amounts can still be filled in, a receipt photo added per store (the camera on a phone; `trip_photos`, opened
+    with the trip's own key), and a trip removed.
+- **Tested on minime with a throwaway profile:** the tax rate, the cart with a paid amount, finishing, filling in paid
+  afterwards, the receipt photo (and a wrong key refused), and another profile seeing nothing. App 0.4.4.
 
 ### "Build the rest" (2026-10-18)
 - **Dutchie's 24-hour rule** counts the source's passes over all of Joseph's states together (a source runs one area at a
