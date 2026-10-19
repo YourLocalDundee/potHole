@@ -530,3 +530,27 @@ ALTER TABLE prices ADD COLUMN IF NOT EXISTS stock int;
 
 -- What's holding new refreshes back (the 24-hour backup waiting for the running ones to finish), for the Data screen.
 ALTER TABLE refresh_workers ADD COLUMN IF NOT EXISTS held text;
+
+-- The trip's bill (PLAN-BILLS.md; Joseph, 2026-10-18). What the receipt said at each store on the current trip, kept with
+-- the cart; and finished trips, per profile, with their bill and receipt photos.
+ALTER TABLE carts ADD COLUMN IF NOT EXISTS paid jsonb NOT NULL DEFAULT '{}';
+CREATE TABLE IF NOT EXISTS trips (
+  id          bigserial PRIMARY KEY,
+  profile_id  text NOT NULL,
+  finished_at timestamptz NOT NULL DEFAULT now(),
+  bill        jsonb NOT NULL,   -- src/lib/bill.ts TripBill: per store subtotal, tax, total, paid, savings
+  items       jsonb NOT NULL,   -- the cart's items when the trip was finished
+  total       numeric NOT NULL,
+  paid        numeric,
+  saved       numeric NOT NULL DEFAULT 0,
+  photo_key   text NOT NULL DEFAULT md5(random()::text)   -- in receipt photo links, which can't send the profile
+);
+CREATE INDEX IF NOT EXISTS trips_profile_idx ON trips (profile_id, finished_at DESC);
+CREATE TABLE IF NOT EXISTS trip_photos (
+  trip_id    bigint NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+  store_id   int NOT NULL,
+  photo      bytea NOT NULL,
+  photo_type text NOT NULL,
+  added_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (trip_id, store_id)
+);

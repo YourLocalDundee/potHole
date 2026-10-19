@@ -52,6 +52,9 @@ export default function ResultsTable({ result, grouped, sort, sortDesc, onSort, 
       name: it.name, brand: it.brand, size: it.weightG ? `${it.weightG} g` : it.label, price: it.effPrice,
       itemUrl: it.itemUrl, state: s.state, productType: it.productType, weightG: it.weightG,
       thcMg: it.thcUnit === "mg" ? it.thc : null, licenseType: it.licenseType,
+      // For the trip's bill.
+      originalPrice: it.onSale ? it.originalPrice : null, taxRate: it.taxRate, taxIncluded: it.taxIncluded,
+      typicalPrice: it.typicalPricePerG != null && it.weightG ? Math.round(it.typicalPricePerG * it.weightG * 100) / 100 : null,
     });
   };
   return (

@@ -38,6 +38,7 @@ const miles = (a: { lat: number; lon: number }, b: { lat: number; lon: number })
 const toCart = (o: Offer) => addToCart({
   menuItemId: o.id, tier: o.tier, storeId: o.store_id, storeName: o.store_name, city: o.city, lat: o.lat, lon: o.lon,
   name: o.name, brand: o.brand, size: o.weight_g ? `${o.weight_g} g` : o.label, price: o.price, itemUrl: o.item_url,
+  originalPrice: o.on_sale ? o.original_price : null,
 });
 
 /**

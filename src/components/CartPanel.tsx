@@ -3,10 +3,12 @@
 // The cart (Joseph's design, 2026-10-16): the exact items added from the results or a product page, by store,
 // with a total. "Plan route" makes the cart's stores fixed stops and works out the fastest order and a leave
 // window that fits store hours (/api/trip/stops). Replaces the shopping-list trip form.
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { AreaGeometry, RouteStop } from "./AreaMap";
 import { api } from "@/lib/api";
-import { byStore, clearCart, getCart, onCartChange, removeFromCart, setBought } from "@/lib/cart";
+import { byStore, clearCart, getCart, getPaid, onCartChange, removeFromCart, setBought, setPaid } from "@/lib/cart";
+import { billFor, type TaxRate } from "@/lib/bill";
+import BillTable from "./BillTable";
 import { cartWarnings } from "@/lib/limits";
 import { money } from "./ui";
 import styles from "./App.module.css";
@@ -62,7 +64,6 @@ export default function CartPanel(props: Props) {
   const { shapes, travelMiles, travelMinutes, state, start, setStart, pickingStart, setPickingStart, onRoute } = props;
   const cart = useSyncExternalStore(onCartChange, getCart, getCart);
   const groups = byStore(cart);
-  const total = cart.reduce((sum, it) => sum + it.price, 0);
   const [minutesPerStop, setMinutesPerStop] = useState(15);
   const [leaveAfter, setLeaveAfter] = useState(""); // blank means now
   const [trip, setTrip] = useState<Trip | null>(null);
@@ -137,6 +138,33 @@ export default function CartPanel(props: Props) {
     onRoute(null, []);
   }
 
+  // The trip's bill (PLAN-BILLS.md): each store's tax comes from the server, so items added any way get it.
+  const paidMap = useSyncExternalStore(onCartChange, getPaid, getPaid);
+  const [rates, setRates] = useState<Map<number, TaxRate>>(new Map());
+  const storeKey = groups.map((g) => g.storeId).join(",");
+  useEffect(() => {
+    if (!storeKey) return;
+    let stop = false;
+    api<{ rates: Record<string, TaxRate> }>(`/api/trips?rates=${storeKey}`)
+      .then((r) => { if (!stop) setRates(new Map(Object.entries(r.rates).map(([k, v]) => [Number(k), v]))); })
+      .catch(() => undefined);
+    return () => { stop = true; };
+  }, [storeKey]);
+  const bill = billFor(cart, rates, paidMap);
+  const [finished, setFinished] = useState<string | null>(null);
+
+  /** Saves the trip's bill to the profile's history (the Trips screen) and empties the cart. */
+  async function finishTrip() {
+    setError(null);
+    try {
+      await api("/api/trips", { body: { bill, items: cart } });
+      clearAll();
+      setFinished(`Saved to Trips: ${money(bill.paid ?? bill.total)} at ${bill.stores.length} store${bill.stores.length === 1 ? "" : "s"}.`);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
   const tz = trip?.stops[0]?.timezone ?? DEFAULT_TZ;
   return (
     <fieldset className={styles.group}>
@@ -167,9 +195,14 @@ export default function CartPanel(props: Props) {
             </div>
           ))}
           <p>
-            <b>{money(total)}</b> for {cart.length} item{cart.length === 1 ? "" : "s"} at {groups.length} store
-            {groups.length === 1 ? "" : "s"} <button type="button" onClick={clearAll}>Empty the cart</button>
+            {cart.length} item{cart.length === 1 ? "" : "s"} at {groups.length} store{groups.length === 1 ? "" : "s"}:
+            {" "}<b>{money(bill.total)}</b> with estimated tax{" "}
+            <button type="button" onClick={clearAll}>Empty the cart</button>
           </p>
+          <BillTable bill={bill} onPaid={(id, amount) => setPaid(id, amount)} />
+          <div className={styles.row}>
+            <button type="button" onClick={() => void finishTrip()}>Finish trip and save the bill</button>
+          </div>
           {cartWarnings(cart).map((w) => <p key={w} className={styles.error}>{w}</p>)}
           {groups.length > MAX_STOPS && (
             <p className={styles.error}>A route can visit up to {MAX_STOPS} stores; remove some to plan it.</p>
@@ -201,11 +234,12 @@ export default function CartPanel(props: Props) {
         </>
       )}
       {error && <p className={styles.error}>{error}</p>}
+      {finished && !cart.length && <p className={styles.notice}>{finished}</p>}
 
       {trip && (
         <div className={`${styles.trip} ${styles.tripOn}`}>
           <div className={styles.tripHead}>
-            <span className={styles.tripTitle}>{money(total)} · {trip.stops.length} stop{trip.stops.length === 1 ? "" : "s"}</span>
+            <span className={styles.tripTitle}>{money(bill.total)} · {trip.stops.length} stop{trip.stops.length === 1 ? "" : "s"}</span>
             <span className={styles.sub}>{trip.driveMin} min, {trip.driveMiles} mi driving</span>
           </div>
           {trip.leavesState && <div className={styles.flags}>This route leaves {state}.</div>}

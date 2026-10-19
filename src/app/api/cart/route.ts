@@ -15,16 +15,23 @@ const Item = z.object({
   state: z.string().max(2).nullable().optional(), productType: z.string().max(40).nullable().optional(),
   weightG: z.number().nullable().optional(), thcMg: z.number().nullable().optional(),
   licenseType: z.string().max(20).nullable().optional(),
+  originalPrice: z.number().nullable().optional(), taxRate: z.number().nullable().optional(),
+  taxIncluded: z.boolean().optional(), typicalPrice: z.number().nullable().optional(),
 });
-const Body = z.object({ items: z.array(Item).max(100), updatedAt: z.string().datetime({ offset: true }) });
+const Body = z.object({
+  items: z.array(Item).max(100),
+  // The receipt total at each store on the trip (the trip's bill), by store id.
+  paid: z.record(z.string(), z.number().min(0)).optional(),
+  updatedAt: z.string().datetime({ offset: true }),
+});
 
 export async function GET(req: Request) {
   await connection();
   const profile = profileOf(req);
-  if (!profile) return Response.json({ items: [], updatedAt: null });
-  const { rows } = await pool.query<{ items: unknown[]; updated_at: string }>(
-    `SELECT items, updated_at FROM carts WHERE profile_id = $1`, [profile]);
-  return Response.json({ items: rows[0]?.items ?? [], updatedAt: rows[0]?.updated_at ?? null });
+  if (!profile) return Response.json({ items: [], paid: {}, updatedAt: null });
+  const { rows } = await pool.query<{ items: unknown[]; paid: unknown; updated_at: string }>(
+    `SELECT items, paid, updated_at FROM carts WHERE profile_id = $1`, [profile]);
+  return Response.json({ items: rows[0]?.items ?? [], paid: rows[0]?.paid ?? {}, updatedAt: rows[0]?.updated_at ?? null });
 }
 
 export async function PUT(req: Request) {
@@ -32,16 +39,16 @@ export async function PUT(req: Request) {
   if (!profile) return Response.json({ error: "No profile" }, { status: 400 });
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: parsed.error.issues }, { status: 400 });
-  const { items, updatedAt } = parsed.data;
+  const { items, paid, updatedAt } = parsed.data;
   // Only a newer copy replaces what's saved.
-  const { rows } = await pool.query<{ items: unknown[]; updated_at: string }>(
-    `INSERT INTO carts (profile_id, items, updated_at) VALUES ($1, $2, $3)
-     ON CONFLICT (profile_id) DO UPDATE SET items = EXCLUDED.items, updated_at = EXCLUDED.updated_at
+  const { rows } = await pool.query<{ items: unknown[]; paid: unknown; updated_at: string }>(
+    `INSERT INTO carts (profile_id, items, paid, updated_at) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (profile_id) DO UPDATE SET items = EXCLUDED.items, paid = EXCLUDED.paid, updated_at = EXCLUDED.updated_at
        WHERE carts.updated_at < EXCLUDED.updated_at
-     RETURNING items, updated_at`,
-    [profile, JSON.stringify(items), updatedAt]);
-  if (rows[0]) return Response.json({ items: rows[0].items, updatedAt: rows[0].updated_at });
-  const cur = await pool.query<{ items: unknown[]; updated_at: string }>(
-    `SELECT items, updated_at FROM carts WHERE profile_id = $1`, [profile]);
-  return Response.json({ items: cur.rows[0]?.items ?? [], updatedAt: cur.rows[0]?.updated_at ?? null });
+     RETURNING items, paid, updated_at`,
+    [profile, JSON.stringify(items), JSON.stringify(paid ?? {}), updatedAt]);
+  if (rows[0]) return Response.json({ items: rows[0].items, paid: rows[0].paid ?? {}, updatedAt: rows[0].updated_at });
+  const cur = await pool.query<{ items: unknown[]; paid: unknown; updated_at: string }>(
+    `SELECT items, paid, updated_at FROM carts WHERE profile_id = $1`, [profile]);
+  return Response.json({ items: cur.rows[0]?.items ?? [], paid: cur.rows[0]?.paid ?? {}, updatedAt: cur.rows[0]?.updated_at ?? null });
 }

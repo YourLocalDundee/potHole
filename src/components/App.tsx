@@ -4,6 +4,7 @@ import "@/lib/install"; // catches the browser's install offer early (Settings >
 import { useCallback, useEffect, useRef, useState } from "react";
 import Finder, { type LoadRequest } from "./Finder";
 import SavedView from "./views/SavedView";
+import TripsView from "./views/TripsView";
 import AlertsView from "./views/AlertsView";
 import StatsView from "./views/StatsView";
 import ReviewView from "./views/ReviewView";
@@ -15,7 +16,7 @@ import { fromBody } from "@/lib/search-state";
 import styles from "./App.module.css";
 
 const VIEWS = [
-  ["search", "Search"], ["saved", "Saved"], ["alerts", "Alerts"], ["reports", "Reports"],
+  ["search", "Search"], ["saved", "Saved"], ["trips", "Trips"], ["alerts", "Alerts"], ["reports", "Reports"],
   ["review", "Review"], ["products", "Products"], ["data", "Data"], ["settings", "Settings"],
 ] as const;
 type View = (typeof VIEWS)[number][0];
@@ -98,6 +99,7 @@ export default function App() {
         {view === "review" && <ReviewView />}
         {view === "products" && <ProductsView />}
         {view === "data" && <DataView />}
+        {view === "trips" && <TripsView />}
         {view === "settings" && <SettingsView />}
       </main>
     </div>
