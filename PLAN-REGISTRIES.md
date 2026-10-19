@@ -76,3 +76,20 @@ checked rows were fetched from minime with potHole's User-Agent: read-only, and 
 - **First live run, Missouri (2026-10-17):** 238 storefronts in 26 s: 148 matched to app stores, 79 added with no menu online,
   11 without a map position. Name check on matches whose names differ (e.g. "C Cannabis Dispensary" = Codes): all were the
   same street address. Missouri lists several trade names in one field; only the first is kept.
+
+## More states (2026-10-18, "build the rest")
+
+Read the same way, weekly, and checked from the PC (`npx tsx scripts/registry-check.ts ST`, nothing saved):
+
+| State | Source | Licensed storefronts | Placed on the map |
+|---|---|---|---|
+| New York | data.ny.gov `jskf-tt3q`, operational dispensaries | 651 | 617 (Census) |
+| Connecticut | data.ct.gov `42yd-3x3d` | 75 | 75 (the state's own) |
+| Massachusetts | masscannabiscontrol.com `l_licenses_commence_ops`: active retailers, medical centers, microbusinesses | 442 | 409 (Census) |
+| Washington | LCB `CannabisApplicants*.xlsx` (linked from lcb.wa.gov/node/1438): retailers "(ISSUED)" | 457 | 430 (Census) |
+| California | DCC's `RetailerLocationSearch` (as-dcc-pub-cann-w-p-002.azurewebsites.net), active | 1,299 | 1,299 (the state's own) |
+
+Left out:
+- **Nevada:** its Excel list has names and counties but no addresses.
+- **Colorado and Maine:** their pages refuse potHole.
+- **PDF and map-only states:** Illinois, Montana, Oregon, Arizona and the others in the table above.

@@ -32,11 +32,8 @@ existing database, every API route, and the web app in a browser). Updated 2026-
 
 ### Not started
 
-- [ ] Shopify store menus (`products.json`), JointCommerce, Sweed and Hytiva menus. In the Michigan and
-      Missouri test areas no store website used Shopify, Joint Commerce or Hytiva; 21 of 43 take their
-      menus from Dutchie and one uses Sweed (HANDOFF.md, "Step 3 checks").
 - [ ] CannMenus (needs a paid key)
-- [ ] Bills that could change a state's program (needs a LegiScan key)
+- [ ] Bills that could change a state's program (needs a LegiScan key; Joseph said no bill tracking, 2026-10-15)
 
 ### Not possible with the current sources
 
@@ -47,6 +44,24 @@ existing database, every API route, and the web app in a browser). Updated 2026-
 - Total THC from THCa: built, but the Weedmaps menus here list only THC and CBD.
 
 ## Done
+
+### "Build the rest" (2026-10-18)
+- **Dutchie's 24-hour rule** counts the source's passes over all of Joseph's states together (a source runs one area at a
+  time), not each state alone. Measured then: Dutchie's latest passes over the three states took 3.1 h in all (many
+  stores were skipped as got earlier in the cycle), so they stay on 12 hours for now.
+- **State license lists** for New York, Connecticut, Massachusetts, Washington and California as well as Oklahoma,
+  Missouri and Michigan (PLAN-REGISTRIES.md).
+- **Purchase limits for every state with a program**: 62 rows, 39 states and DC, medical and recreational. They include
+  edible caps in mg THC and the states that count other forms as flower (New Jersey, Rhode Island, Mississippi, Montana,
+  Maine). The other states come from IndicaOnline's state table (updated 2026-07-06), and each row names its source.
+  Not listed: states with no sales (shown as "medical sales only" and the like).
+- **Store-website menus:**
+  - **Sweed** (Zen Leaf and others): the menu is in the page's own data, 24 products a page with stock. Zen Leaf
+    Buchanan: 419 products on 18 pages in 34 s, every size with stock, 205 on sale.
+  - **Shopify** (`/products.json`), when the store sells cannabis there (Safeport's lists none).
+  - Both go through the Dutchie reader, after Dutchie, Weedmaps and Jane in menu priority.
+  - **Joint Commerce** has no menus of its own (it syncs from Dutchie, Jane and Blaze, which potHole reads directly).
+  - **Hytiva** has no store menus to read (a strain and education site).
 
 ### Joseph's answers, 2026-10-18
 - **All four sources in "Load stores and menus here":** Dutchie, Weedmaps, Jane, then Leafly. Leafly reads the Leafly
