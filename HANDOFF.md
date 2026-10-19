@@ -113,6 +113,9 @@ random accuracy checks, refresh progress) and what's waiting on him.
 - **Suspected cameras:** flock-finder's spots as their own layer. Cameras along a planned route when the camera option
   is on.
 - **The phone backup:** downloaded areas, routes with no internet, and tests on both databases.
+- **From the sample repos' leftovers:** the price trend, built (FEATURES.md "Price trend"). No delivery-only services
+  ("more hassle than what it's worth for legality wise"). No routing that keeps trips inside the state: searches already
+  stay in the state.
 
 ## Joseph's decision on scale (2026-10-17)
 
@@ -154,7 +157,7 @@ random accuracy checks, refresh progress) and what's waiting on him.
   - One `vmmem` (586 MB, no command line) is still running. It isn't potHole's or Docker's and was left alone.
 - **Desktop use:** `https://pothole.minijoe.dev` in Chrome or Edge, installed as an app (manifest since
   2026-10-17; Settings > Get the app).
-- **Release files** (`release/`): `potHole-0.4.5.apk` is current (offline areas, suspected cameras, cameras along the route, no owner tools; 2026-10-19) (also served at
+- **Release files** (`release/`): `potHole-0.4.6.apk` is current (price trend on Reports; 2026-10-19) (also served at
   `https://pothole.minijoe.dev/downloads/potHole.apk`); older APKs and the 0.1.0 installer are still there.
   APKs are signed with `mobile/pothole-release.jks`.
 - **Android tools.** The SDK is at `C:\Android\sdk`. The emulator `pothole_test` (shut down) has app 0.2.1

@@ -44,6 +44,24 @@ existing database, every API route, and the web app in a browser). Updated 2026-
 
 ## Done
 
+### Price trend (2026-10-19)
+- Joseph picked it from the sample repos' leftovers ("Number three first"). Reports > Price trend: for the whole US or
+  one state, whether the same items' prices went up or down each day, by category (Flower, Vapes, Pre-rolls,
+  Concentrates, Edibles, everything), as a chart (100 = the day before the first) and a table: last 7 and 30 days,
+  since the start, without sales, and how many prices went up or down.
+- Only prices that existed the whole day count, so stores and states still loading don't move it. Each change is a log
+  ratio averaged over every such price; changes over 3x either way are left out as data problems. The worker adds each
+  finished day (Central time) from `price_history` (`src/server/price-index.ts`, table `price_index`,
+  `/api/price-index?state=`).
+- Checked against WeedBuddy's open dataset (github.com/sarmis500-web/cannabis-price-index, CC BY 4.0, loaded weekly into
+  `outside_medians`): potHole's median eighth by state and city next to WeedBuddy's, with WeedBuddy's rules (recreational,
+  $8 to $120, 50 prices a state, 15 a city). WeedBuddy covers MI, OH, MD, CA, AZ, NV and CO.
+- Fixed the same day: the Reports screen failed on minime ("time zone "US/Eastern" not recognized"). Postgres 18's image
+  has only current zone names; 189 stores had old ones. They're renamed (`db/schema.sql`) and mapped on save
+  (`canonicalZone()` in `src/lib/hours.ts`).
+- Not wanted (Joseph, 2026-10-19): Weedmaps delivery-only services ("more hassle than what it's worth for legality
+  wise"), and keeping trip routes inside the state (searches already stay in the state).
+
 ### Cameras and the offline phone (2026-10-19)
 - **Suspected Flock cameras:** Flock Finder's spots (WiGLE WiFi sightings), loaded weekly in the worker
   (`src/server/suspected-cameras.ts`; 60,646 US spots). Orange rings in the camera layer, labeled unverified, with WiGLE

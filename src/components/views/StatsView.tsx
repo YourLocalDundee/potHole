@@ -4,12 +4,14 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import { WEEKDAY_NAMES } from "@/lib/deals";
 import { dateTime, money } from "../ui";
+import PriceTrend from "../PriceTrend";
 import styles from "../App.module.css";
 
 interface Stats {
   medians: { state: string; city: string; product_type: string; weight_g: number; median_ppg: number; prices: number; stores: number; state_total: number }[];
   weekdays: { dow: number; drops: number; rises: number; sales_started: number; avg_change_pct: number | null }[];
   tracking: { since: string | null; changes: number };
+  builtAt?: string;
   events: { kind: string; detail: string; at: string; store_name: string; city: string | null }[];
   programs: { asOf: string; states: { code: string; name: string; program: string; note?: string; stores: number }[] };
 }
@@ -41,6 +43,7 @@ export default function StatsView() {
   return (
     <div className={styles.view}>
       <h2>Reports</h2>
+      <PriceTrend />
       {error && <p className={styles.error}>{error}</p>}
       {!st && !error && <p className={styles.hint}>Loading…</p>}
       {st && (
@@ -51,7 +54,10 @@ export default function StatsView() {
               {[...new Set(st.medians.map((m) => m.state))].map((x) => <option key={x}>{x}</option>)}
             </select>
           </label>
-          <p className={styles.hint}>Prices with data problems are left out; a cell needs at least 3 prices.</p>
+          <p className={styles.hint}>
+            Prices with data problems are left out; a cell needs at least 3 prices.
+            {st.builtAt ? ` Worked out ${dateTime(st.builtAt)}; updated every 6 hours.` : ""}
+          </p>
           <div className={styles.scrollX}>
             <table className={styles.table}>
               <thead>

@@ -120,6 +120,18 @@ function fmt(tz: string): Intl.DateTimeFormat {
   return f;
 }
 
+// Old names some sources still send. Postgres 18's image has only the current names, so "US/Eastern" there is an error
+// (the Reports screen failed on it).
+const OLD_ZONES: Record<string, string> = {
+  "US/Eastern": "America/New_York", "US/Central": "America/Chicago", "US/Mountain": "America/Denver",
+  "US/Pacific": "America/Los_Angeles", "US/Alaska": "America/Anchorage", "US/Hawaii": "Pacific/Honolulu",
+  "US/Arizona": "America/Phoenix", "US/Michigan": "America/Detroit", "US/East-Indiana": "America/Indiana/Indianapolis",
+  "US/Indiana-Starke": "America/Indiana/Knox", "US/Aleutian": "America/Adak", "US/Samoa": "Pacific/Pago_Pago",
+};
+
+/** The current name of a time zone ("US/Eastern" is "America/New_York"). */
+export const canonicalZone = (tz: string | null): string | null => (tz ? OLD_ZONES[tz] ?? tz : null);
+
 /** Calendar date, weekday and minutes after midnight of an instant in a time zone. */
 export function localParts(ms: number, tz: string): LocalParts {
   const p = Object.fromEntries(fmt(tz).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));

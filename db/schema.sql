@@ -484,6 +484,21 @@ CREATE TABLE IF NOT EXISTS accuracy_checks (
 );
 CREATE INDEX IF NOT EXISTS accuracy_checks_at_idx ON accuracy_checks (checked_at DESC);
 
+-- Old time zone names to current ones (canonicalZone() in src/lib/hours.ts does it on save). Postgres 18's image
+-- doesn't know "US/Eastern" and the like, which broke the Reports screen (2026-10-19).
+WITH z(old, cur) AS (VALUES ('US/Eastern', 'America/New_York'), ('US/Central', 'America/Chicago'),
+  ('US/Mountain', 'America/Denver'), ('US/Pacific', 'America/Los_Angeles'), ('US/Alaska', 'America/Anchorage'),
+  ('US/Hawaii', 'Pacific/Honolulu'), ('US/Arizona', 'America/Phoenix'), ('US/Michigan', 'America/Detroit'),
+  ('US/East-Indiana', 'America/Indiana/Indianapolis'), ('US/Indiana-Starke', 'America/Indiana/Knox'),
+  ('US/Aleutian', 'America/Adak'), ('US/Samoa', 'Pacific/Pago_Pago'))
+UPDATE store_sources s SET timezone = z.cur FROM z WHERE s.timezone = z.old;
+WITH z(old, cur) AS (VALUES ('US/Eastern', 'America/New_York'), ('US/Central', 'America/Chicago'),
+  ('US/Mountain', 'America/Denver'), ('US/Pacific', 'America/Los_Angeles'), ('US/Alaska', 'America/Anchorage'),
+  ('US/Hawaii', 'Pacific/Honolulu'), ('US/Arizona', 'America/Phoenix'), ('US/Michigan', 'America/Detroit'),
+  ('US/East-Indiana', 'America/Indiana/Indianapolis'), ('US/Indiana-Starke', 'America/Indiana/Knox'),
+  ('US/Aleutian', 'America/Adak'), ('US/Samoa', 'Pacific/Pago_Pago'))
+UPDATE stores s SET timezone = z.cur FROM z WHERE s.timezone = z.old;
+
 -- Item filters worked out from what the menus say (FEATURES.md, 2026-10-18; Joseph: "make them all").
 -- The kind of a deal from its title, the same rules as classifyDeal() in src/lib/deals.ts.
 CREATE OR REPLACE FUNCTION deal_kind_of(t text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
@@ -588,3 +603,47 @@ CREATE TABLE IF NOT EXISTS offline_drive (
   miles      float8 NOT NULL
 );
 CREATE INDEX IF NOT EXISTS offline_drive_to_idx ON offline_drive (to_store);
+
+-- Price trend (FEATURES.md, 2026-10-19; Joseph: "Number three first"). Each day, how the prices of the same items moved:
+-- only prices that existed the whole day count (a store's own changes, not new stores or states being loaded), each
+-- item's change as a log ratio, averaged over every such price, so the index chains from day to day. Built by the worker
+-- (src/server/price-index.ts); state 'US' is the whole country and category 'All' every category.
+CREATE OR REPLACE FUNCTION index_category_of(t text) RETURNS text LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE
+    WHEN t = 'Flower' THEN 'Flower'
+    WHEN t IN ('Pre-rolls', 'Infused Pre-rolls') THEN 'Pre-rolls'
+    WHEN t = 'Vape Pens' THEN 'Vapes'
+    WHEN t IN ('Concentrates', 'Solventless') THEN 'Concentrates'
+    WHEN t IN ('Edibles', 'Drinks') THEN 'Edibles' END
+$$;
+CREATE TABLE IF NOT EXISTS price_index (
+  day       date   NOT NULL,   -- Central time
+  state     text   NOT NULL,
+  category  text   NOT NULL,
+  items     int    NOT NULL,   -- prices that existed the whole day
+  up        int    NOT NULL,
+  down      int    NOT NULL,
+  log_paid  float8 NOT NULL,   -- average log change of the price paid (sale prices count)
+  log_shelf float8 NOT NULL,   -- the same for the regular price (sales left out)
+  PRIMARY KEY (state, category, day)
+);
+
+-- Other people's published medians, to check potHole's against: WeedBuddy's open dataset (CC BY 4.0), monthly.
+CREATE TABLE IF NOT EXISTS outside_medians (
+  source    text    NOT NULL,
+  as_of     date    NOT NULL,
+  state     text    NOT NULL,
+  city      text    NOT NULL DEFAULT '',   -- '' for the whole state
+  size      text    NOT NULL,              -- '3.5 g', '28 g'
+  median    numeric NOT NULL,
+  sample    int,
+  loaded_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (source, state, city, size)
+);
+
+-- Slow reports kept for the Reports screen (src/server/report-cache.ts), rebuilt in the background when old.
+CREATE TABLE IF NOT EXISTS report_cache (
+  key      text PRIMARY KEY,
+  body     jsonb NOT NULL,
+  built_at timestamptz NOT NULL DEFAULT now()
+);

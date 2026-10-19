@@ -2,6 +2,7 @@
 import type { PoolClient } from "pg";
 import type { NormalizedItem, Source, SourceStore } from "./types";
 import { coreName, normalizeAddress, phoneDigits, similarity, streetNumber } from "../lib/normalize";
+import { canonicalZone } from "../lib/hours";
 
 // When two sources disagree, the store's main details come from the higher one.
 // The state's license list comes last: its map positions are geocoded street addresses, the apps' are the stores' own.
@@ -177,7 +178,7 @@ export async function upsertSourceStore(db: PoolClient, s: SourceStore, ctx: Ups
        website = COALESCE(EXCLUDED.website, store_sources.website)`,
     [s.source, s.sourceStoreId, storeId, s.slug, s.name, s.address, s.city, s.state, s.zip, s.phone,
      s.lat, s.lon, s.menuUrl, s.hasMenu, s.taxesIncludedFlag, s.saysOutTheDoor, JSON.stringify(s.raw),
-     s.hours ? JSON.stringify(s.hours) : null, s.timezone, s.licenseType, s.licenseNumber, s.services,
+     s.hours ? JSON.stringify(s.hours) : null, canonicalZone(s.timezone), s.licenseType, s.licenseNumber, s.services,
      s.paidPlacement, s.website],
   );
 

@@ -84,6 +84,9 @@ if (role !== "web" && process.env.POTHOLE_SCHEDULER !== "off") {
   // Random accuracy checks, once a day (PLAN-SCALE.md step 4).
   const { startAccuracyChecks } = await import("../../src/server/accuracy");
   startAccuracyChecks();
+  // The price trend, each finished day, and WeedBuddy's medians to check against, each week.
+  const { startPriceIndex } = await import("../../src/server/price-index");
+  startPriceIndex();
   // Flock Finder's suspected camera spots, a new snapshot each week.
   const { startSuspectedCameras } = await import("../../src/server/suspected-cameras");
   startSuspectedCameras();

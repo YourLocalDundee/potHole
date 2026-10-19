@@ -33,7 +33,7 @@ fi
 # (start.ts marks it failed).
 echo "Waiting up to 15 minutes for a running refresh..."
 for i in $(seq 1 30); do
-  ssh "$HOST" 'curl -s -m 10 http://127.0.0.1:8380/api/refresh | python3 -c "import sys,json; sys.exit(0 if json.load(sys.stdin)[\"scheduler\"][\"running\"] is None else 1)"' && break
+  ssh "$HOST" 'curl -s -m 10 http://127.0.0.1:8380/api/refresh | python3 -c "import sys,json; sys.exit(0 if json.load(sys.stdin)[\"scheduler\"][\"running\"] is None else 1)" 2>/dev/null' && break
   sleep 30
 done
 ssh "$HOST" 'cd ~/docker/pothole && docker compose up -d && docker image prune -f > /dev/null && docker ps --filter name=pothole --format "{{.Names}} {{.Status}}"'
