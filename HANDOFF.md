@@ -112,7 +112,14 @@ random accuracy checks, refresh progress) and what's waiting on him.
 
 ## State of Joseph's machine (2026-10-17)
 
-- **Project.** `D:\Projects\potHole` (not a git repo). Sample repos are in `D:\Projects\sampleRepos`.
+- **Project.** `D:\Projects\potHole`, a git repo since 2026-10-18 (Joseph: "we should probably open up its own GitHub
+  repo"): **private** at https://github.com/YourLocalDundee/potHole, branch `main`.
+  - The PC signs in with the GitHub CLI (`%LOCALAPPDATA%\Programs\ghin\gh.exe`, the portable install).
+  - Kept out by `.gitignore`: `.env` files, `mobile/pothole-release.jks` and `mobile/keystore.properties` (the APK
+    signing key and its password: back them up separately), builds, `release/`, the Valhalla map and `testdata/raw/`.
+  - `.gitattributes` keeps Unix line endings for minime's scripts.
+  - Commits have no attribution lines (rule above).
+  - Sample repos are in `D:\Projects\sampleRepos`.
 - **potHole runs on minime now** (HANDOFF "Server on minime"). The PC runs nothing of potHole's day to day.
   Deploy with `bash deploy/minime/deploy.sh`: the source goes over SSH into `docker build` on minime, so
   the PC doesn't need Docker.
