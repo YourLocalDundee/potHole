@@ -134,7 +134,7 @@ random accuracy checks, refresh progress) and what's waiting on him.
   repo"): **private** at https://github.com/YourLocalDundee/potHole, branch `main`.
   - The PC signs in with the GitHub CLI (`%LOCALAPPDATA%\Programs\ghin\gh.exe`, the portable install).
   - Kept out by `.gitignore`: `.env` files, `mobile/pothole-release.jks` and `mobile/keystore.properties` (the APK
-    signing key and its password: back them up separately), builds, `release/`, the Valhalla map and `testdata/raw/`.
+    signing key and its password; a copy is on the SECRETS thumb drive on minime, `minime-secrets/pothole/`, since 2026-10-19), builds, `release/`, the Valhalla map and `testdata/raw/`.
   - `.gitattributes` keeps Unix line endings for minime's scripts.
   - Commits have no attribution lines (rule above).
   - Sample repos are in `D:\Projects\sampleRepos`.
