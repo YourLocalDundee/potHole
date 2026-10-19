@@ -32,8 +32,8 @@ existing database, every API route, and the web app in a browser). Updated 2026-
 
 ### Not started
 
-- [ ] CannMenus (needs a paid key)
-- [ ] Bills that could change a state's program (needs a LegiScan key; Joseph said no bill tracking, 2026-10-15)
+- CannMenus: skipped (needs a paid key; Joseph, 2026-10-18: "skip").
+- [ ] Bills that could change a state's program: planned in PLAN-BILLS.md (Joseph, 2026-10-18), waiting on his three answers and a free LegiScan key.
 
 ### Not possible with the current sources
 

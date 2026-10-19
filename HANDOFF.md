@@ -16,7 +16,7 @@ sources. Last updated 2026-10-16.
 - The Android app must work without the Windows app, on mobile data as well as Wi-Fi ("phone does it
   all"): its own database and its own menu fetching. Done; see "Phone app" below.
 - No Telegram bot: it was removed, with its settings and the scheduled digest it sent.
-- No bill tracking (LegiScan): not needed.
+- No bill tracking (LegiScan): not needed. (Changed 2026-10-18: "Bill tracking ... lets plan it out"; see PLAN-BILLS.md.)
 - No Share or CSV in the phone app. A camera for report photos is wanted later (FEATURES.md).
 - A Claude cowork session may edit project files at the same time as Claude Code. If a file changes
   unexpectedly, keep a copy and ask before overwriting it.
