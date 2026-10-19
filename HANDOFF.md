@@ -381,9 +381,10 @@ Step one of PLAN-NO-NODE.md's order: the server as it is (Next.js on Node), move
     `~/docker/pothole/backup.sh` is still there for a backup by hand.
   - **Copy off minime:** `deploy/pc/pull-backup.ps1`, run by the Windows task "potHole backup copy" every 30
     minutes (no end date; it runs a missed check when the PC is back on; hidden window). It copies minime's newest
-    dump to `OneDrive\Desktop\potHole backups` only when it's newer than what's there. So a new backup arrives
-    within half an hour, and a failed copy is tried again every 30 minutes. It keeps 14 and logs to `pull.log`.
-    It uses Windows' own ssh/scp with Joseph's key. The desktop is in OneDrive, so the copies sync there too.
+    dump to `D:\Backups\potHole` only when it's newer than what's there. So a new backup arrives
+    within half an hour, and a failed copy is tried again every 30 minutes. It keeps 7 and logs to `pull.log`.
+    It uses Windows' own ssh/scp with Joseph's key. Moved off the desktop (OneDrive) on 2026-10-19: "put them in my
+    d drive ... I don't have space in one drive". D: doesn't sync.
     Tested: it fetched the new backup at once.
   - **Old cached pages:** browsers that kept the old Next.js page show the old trip form. The Bun server answers the
     old page's `/_next/...` and `?_rsc=` requests with `Clear-Site-Data: "cache"`; Ctrl+F5 fixes it at once.

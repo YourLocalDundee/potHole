@@ -1,5 +1,5 @@
-# Copies potHole's newest database backup from minime to "potHole backups" on this PC's desktop (the copy off minime;
-# Joseph, 2026-10-17). minime makes one every 24 hours (deploy/bun/backup.ts; Joseph, 2026-10-18). Windows Task
+# Copies potHole's newest database backup from minime to D:\Backups\potHole on this PC (the copy off minime;
+# Joseph, 2026-10-17). On D:, not the desktop, which syncs to OneDrive (Joseph, 2026-10-19: no OneDrive space for it). minime makes one every 24 hours (deploy/bun/backup.ts; Joseph, 2026-10-18). Windows Task
 # Scheduler runs this every 30 minutes: it copies only when minime has a newer backup than the folder, so a new one
 # arrives within half an hour, and a copy that fails (PC off, minime unreachable) is tried again every 30 minutes
 # until it works. Keeps the last 7 (a week). Log: pull.log in the same folder.
@@ -8,7 +8,7 @@ $ErrorActionPreference = "Stop"
 $Host_ = "joe@10.10.10.10"
 $Remote = "/srv/media/backups/pothole"
 $Keep = 7
-$Dest = Join-Path ([Environment]::GetFolderPath("Desktop")) "potHole backups"
+$Dest = "D:\Backups\potHole"
 $Ssh = "$env:WINDIR\System32\OpenSSH\ssh.exe"
 $Scp = "$env:WINDIR\System32\OpenSSH\scp.exe"
 $Opts = @("-o", "BatchMode=yes", "-o", "ConnectTimeout=15")

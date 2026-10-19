@@ -16,8 +16,8 @@ and `FEATURES.md` ("To do" is open; "Done" is built, don't rebuild).
   towns, and (queued by Joseph on 2026-10-17 from "Load stores and menus here") Dutchie and Weedmaps for a box
   around all of Colorado, loaded 2026-10-17 evening. Colorado's two areas were set to weekly the same night (Joseph:
 three 12-hour states, Oklahoma, Missouri and Michigan; `PLAN-SCALE.md` step 1c).
-- **Backups:** after each full refresh round on minime (14 kept, media drive), copied to the PC desktop
-  ("potHole backups", 14 kept) by a Windows task every 30 minutes.
+- **Backups:** every 24 hours on minime (7 kept, media drive), copied to `D:\Backups\potHole` on the PC (7 kept)
+  by a Windows task every 30 minutes.
 - **Apps:** the website installs as an app from Chrome or Edge; Android app 0.3.3 (`release/`, also
   `https://pothole.minijoe.dev/downloads/potHole.apk`) uses minime and falls back to its own data. Each phone or
   browser has a private profile (saved searches, alerts and the cart follow it; Settings > Your profile).
@@ -126,7 +126,6 @@ Updated 2026-10-19. Everything Joseph asked for is built; these wait on him.
 - A "minime is down" alert that runs somewhere else (for example healthchecks.io, a free account). Joseph: wait.
 - Hardware: the BIOS is set to power on after an outage (2026-10-19); the pull-the-plug test isn't confirmed. A UPS
   and a smart plug: not now (cost).
-- Whether the backup copies syncing to OneDrive (the desktop is in OneDrive) is fine.
 - Answered: suspected cameras (yes, built), owner tools (none in the app), price reports from strangers (not yet),
   product merging (shelved).
 
