@@ -59,6 +59,10 @@ existing database, every API route, and the web app in a browser). Updated 2026-
 - Fixed the same day: the Reports screen failed on minime ("time zone "US/Eastern" not recognized"). Postgres 18's image
   has only current zone names; 189 stores had old ones. They're renamed (`db/schema.sql`) and mapped on save
   (`canonicalZone()` in `src/lib/hours.ts`).
+- Also fixed: Reports took about 80 s with the whole US loaded (medians over every price, weekday patterns over all price
+  history). Those and the WeedBuddy check are kept in `report_cache` and rebuilt in the background every 6 hours
+  (`src/server/report-cache.ts`): 0.4 s now. First trend day, 2026-10-18: 800,792 prices, 3,485 up and 7,823 down, -0.1%.
+  WeedBuddy check: MI and MD match ($20, $35), CO -0.8%, OH -2.8%, CA -7.7%, AZ -12.5%, NV +12.6%. App 0.4.6.
 - Not wanted (Joseph, 2026-10-19): Weedmaps delivery-only services ("more hassle than what it's worth for legality
   wise"), and keeping trip routes inside the state (searches already stay in the state).
 
