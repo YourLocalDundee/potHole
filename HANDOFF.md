@@ -90,7 +90,7 @@ random accuracy checks, refresh progress) and what's waiting on him.
   - The running ones finish their state, then pg_dump runs, then everything carries on.
   - The Data screen says what it's waiting for.
   - They used to wait for a complete refresh round, which stopped happening once the whole US was loading.
-  - 7 are kept on minime and on the PC (a week). A failed one is tried again every 30 minutes.
+  - 7 are kept on minime and on the PC (a week). The PC copies a new one within 6 hours.
 - **Upgrades:** "do all the major upgrades for all the packages for everything", the map library's security fix
   included. Done the same day (FEATURES.md "Joseph's answers, 2026-10-18"):
   - every npm package is on its newest major, with TypeScript 7 as `tsc` and the 6 API kept for typescript-eslint;
@@ -379,11 +379,12 @@ Step one of PLAN-NO-NODE.md's order: the server as it is (Next.js on Node), move
     minutes until it works. Names are Central time (`pothole-2026-10-17-1240.dump`), and 14 are kept (a week).
     Tested 2026-10-17: a hand-run Jane refresh was followed by a 15.2 MB backup. The 03:30 cron job was removed;
     `~/docker/pothole/backup.sh` is still there for a backup by hand.
-  - **Copy off minime:** `deploy/pc/pull-backup.ps1`, run by the Windows task "potHole backup copy" every 30
-    minutes (no end date; it runs a missed check when the PC is back on). It starts through `conhost.exe --headless`, since PowerShell's
+  - **Copy off minime:** `deploy/pc/pull-backup.ps1`, run by the Windows task "potHole backup copy" every 6
+    hours (no end date; it runs a missed check when the PC is back on). It starts through `conhost.exe --headless`, since PowerShell's
     hidden window still flashed a terminal on screen every 30 minutes (Joseph noticed it, 2026-10-19). It copies minime's newest
     dump to `D:\Backups\potHole` only when it's newer than what's there. So a new backup arrives
-    within half an hour, and a failed copy is tried again every 30 minutes. It keeps 7 and logs to `pull.log`.
+    within 6 hours, and a failed copy is tried again at the next run. It runs every 6 hours since 2026-10-19 (Joseph:
+    "every 6hrs then"; it was every 30 minutes). It keeps 7 and logs to `pull.log`.
     It uses Windows' own ssh/scp with Joseph's key. Moved off the desktop (OneDrive) on 2026-10-19: "put them in my
     d drive ... I don't have space in one drive". D: doesn't sync.
     Tested: it fetched the new backup at once.

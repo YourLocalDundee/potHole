@@ -17,7 +17,7 @@ and `FEATURES.md` ("To do" is open; "Done" is built, don't rebuild).
   around all of Colorado, loaded 2026-10-17 evening. Colorado's two areas were set to weekly the same night (Joseph:
 three 12-hour states, Oklahoma, Missouri and Michigan; `PLAN-SCALE.md` step 1c).
 - **Backups:** every 24 hours on minime (7 kept, media drive), copied to `D:\Backups\potHole` on the PC (7 kept)
-  by a Windows task every 30 minutes.
+  by a Windows task every 6 hours.
 - **Apps:** the website installs as an app from Chrome or Edge; Android app 0.3.3 (`release/`, also
   `https://pothole.minijoe.dev/downloads/potHole.apk`) uses minime and falls back to its own data. Each phone or
   browser has a private profile (saved searches, alerts and the cart follow it; Settings > Your profile).

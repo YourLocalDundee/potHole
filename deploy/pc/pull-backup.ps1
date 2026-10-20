@@ -1,8 +1,8 @@
 # Copies potHole's newest database backup from minime to D:\Backups\potHole on this PC (the copy off minime;
 # Joseph, 2026-10-17). On D:, not the desktop, which syncs to OneDrive (Joseph, 2026-10-19: no OneDrive space for it). minime makes one every 24 hours (deploy/bun/backup.ts; Joseph, 2026-10-18). Windows Task
-# Scheduler runs this every 30 minutes: it copies only when minime has a newer backup than the folder, so a new one
-# arrives within half an hour, and a copy that fails (PC off, minime unreachable) is tried again every 30 minutes
-# until it works. Keeps the last 7 (a week). Log: pull.log in the same folder.
+# Scheduler runs this every 6 hours (Joseph, 2026-10-19): it copies only when minime has a newer backup than the
+# folder, so a new one arrives within 6 hours, and a copy that fails (PC off, minime unreachable) is tried again at the
+# next run, or as soon as the PC is back on. Keeps the last 7 (a week). Log: pull.log in the same folder.
 # The task starts it with `conhost.exe --headless powershell.exe ... -File <this>` so no window flashes on screen.
 #   Run by hand:  powershell -ExecutionPolicy Bypass -File D:\Projects\potHole\deploy\pc\pull-backup.ps1
 $ErrorActionPreference = "Stop"
