@@ -53,7 +53,8 @@ existing database, every API route, and the web app in a browser). Updated 2026-
   same results (`src/app/api/product/[id]/route.ts`).
 - **Leafly's state pages stop at 300 stores** (page 11 is a 404), so New Jersey, Minnesota and Vermont failed every run,
   retried every 5 minutes: 418 failed runs in a day. Now it stops at Leafly's last page, and a state over the cap gets the
-  rest from Leafly's town pages (`listStoresInState`, `townStores`, `leaflyByTown` in `src/ingest/run.ts`).
+  rest from Leafly's town pages (`listStoresInState`, `townStores`, `leaflyByTown` in `src/ingest/run.ts`). Checked live:
+  Minnesota's run finished (123 stores); New Jersey's 300 plus 12 town pages (58 more) gave 243 New Jersey stores.
 - **A failing area waited only 5 minutes** before trying again; now 5, 10, 20 minutes and so on up to 6 hours.
 - **Accuracy scores:** a sale that started or ended after potHole's copy counted as a wrong price (Dutchie's specials
   don't change an item's update time), and a store with almost everything changed scored 0% on the few items left. Sale
