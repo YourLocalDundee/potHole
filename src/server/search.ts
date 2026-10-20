@@ -55,6 +55,8 @@ export const SearchBody = z.object({
 export type SearchBodyT = z.infer<typeof SearchBody>;
 export type SearchInput = z.input<typeof SearchBody>;
 
+const SEARCH_TIMEOUT_MS = 240000;
+
 export class SearchError extends Error {
   constructor(message: string, public status = 400) {
     super(message);
@@ -111,6 +113,9 @@ export async function search(input: SearchBodyT): Promise<SearchResult> {
 
   const db = await pool.connect();
   try {
+    // Any size of area can be searched (Joseph, 2026-10-20), but one that can't finish before the web server gives up
+    // (255 s) stops with a reason instead.
+    await db.query(`SET statement_timeout = ${SEARCH_TIMEOUT_MS}`);
     if (state) {
       const s = await db.query(`SELECT 1 FROM states WHERE stusps = $1`, [state]);
       if (!s.rowCount) throw new SearchError(`State ${state} is not loaded`);
@@ -565,7 +570,13 @@ export async function search(input: SearchBodyT): Promise<SearchResult> {
       refreshed: { newest: fetched.at(-1) ?? null, oldest: fetched[0] ?? null },
       warnings,
     };
+  } catch (e) {
+    if ((e as { code?: string }).code === "57014") {
+      throw new SearchError("That area has too many prices to compare at once. Pick a product type or size, or a smaller area.", 504);
+    }
+    throw e;
   } finally {
+    await db.query("RESET statement_timeout").catch(() => undefined);
     db.release();
   }
 }

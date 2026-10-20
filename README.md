@@ -16,7 +16,7 @@ The [user guide](#user-guide) below explains every screen. How it's built and ru
 
 ## Android app
 
-Install `release/potHole-0.4.8.apk`, or open `https://pothole.minijoe.dev` on the phone and use **Settings > Get
+Install `release/potHole-0.4.9.apk`, or open `https://pothole.minijoe.dev` on the phone and use **Settings > Get
 the app** (about 29 MB). Allow installing from your browser or file manager when Android asks. It installs over an
 earlier potHole app and keeps its data.
 
@@ -72,8 +72,10 @@ On a phone the screen names scroll sideways in the top bar.
    - **Freehand** draws with your finger or mouse.
    - **Edit** moves a shape or its corners.
 
-   **Undo**, **Redo** and **Clear** work while drawing and after. Tick **Several areas** to search more than one
-   place at once.
+   Once a pin or shape is done, the map only moves: touching or dragging it won't change your area. Press **Edit**
+   to change it, or **Pin**, **Shape** or **Freehand** to draw a new one. **Undo**, **Redo** and **Clear** work while
+   drawing and after. Tick **Several areas** to search more than one place at once. Any size of area works; a whole
+   state takes about 25 seconds, and a very large area needs a product type or size.
 2. **How far.** Pick one:
    - **Miles:** a straight-line distance from your pin or shape.
    - **Drive minutes:** the area you can drive to in that time.
@@ -93,6 +95,8 @@ On a phone the screen names scroll sideways in the top bar.
    - **Recreational (no card)** shows recreational items only.
 6. **What.** Type what you want in the top box and press **Go**, and the filters fill themselves in. For example:
    `live rosin 1g under 30`, `sativa eighth over 25% thc`, `concentrate under $10/g`, `no shake`, or `top shelf`.
+   Or type what's on the package, like `Jungle Juice sugar cones`: when the words don't work as filters, potHole
+   looks for products with that name.
    Or set them by hand under **Products**. Each fold says how many of its filters are set:
    - Product type, Size, Flower kind, Shelf, Concentrate type, Vape type, Strain type, Infused, Terpenes.
    - Name, strain or brand.

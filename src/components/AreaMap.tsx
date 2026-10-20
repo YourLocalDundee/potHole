@@ -7,7 +7,7 @@ import type { Map as MlMap, GeoJSONSource, Popup } from "maplibre-gl";
 import type { TerraDraw } from "terra-draw";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { api } from "@/lib/api";
-import { areaStats, MAX_DRAWN_AREA_M2, navigateUrl } from "@/lib/place";
+import { areaStats, navigateUrl } from "@/lib/place";
 import type { SearchStore } from "@/lib/search-types";
 
 export type DrawMode = "point" | "polygon" | "freehand" | "select" | "browse";
@@ -50,6 +50,8 @@ interface Props {
   /** Size of the shape being drawn or edited. */
   onDrawing?: (stats: { sqMi: number; radiusMi: number } | null) => void;
   onInvalid?: (reason: string) => void;
+  /** A pin or shape was just finished. */
+  onFinished?: () => void;
   /** Replace the drawn shapes (restoring a link or a saved search). `n` changes to apply it. */
   loadShapes?: { shapes: AreaGeometry[]; n: number } | null;
   previewArea?: GeoJSON.Geometry | null;
@@ -385,17 +387,15 @@ export default function AreaMap(p: Props) {
           void loadCameras(map, live, cameraSeq);
         });
 
-        // Shapes may not cross themselves or be bigger than about 20,000 square miles.
+        // Shapes may not cross themselves. Any size is fine (Joseph, 2026-10-20: "dont limit the search range ... we
+        // should be able to search everywhere that has a saved menu"; it was 20,000 square miles).
         const validate = (feature: Parameters<typeof td.ValidateNotSelfIntersecting>[0], updateType: string) => {
           if (updateType !== "finish" && updateType !== "commit") return { valid: true };
           const crossing = td.ValidateNotSelfIntersecting(feature);
-          if (!crossing.valid) {
-            if (updateType === "finish") live.current.onInvalid?.("That shape crosses itself. Draw it again without crossing lines.");
-            return crossing;
+          if (!crossing.valid && updateType === "finish") {
+            live.current.onInvalid?.("That shape crosses itself. Draw it again without crossing lines.");
           }
-          const size = td.ValidateMaxAreaSquareMeters(feature, MAX_DRAWN_AREA_M2);
-          if (!size.valid && updateType === "finish") live.current.onInvalid?.("That area is too big (over 20,000 square miles).");
-          return size;
+          return crossing;
         };
         const draw = new td.TerraDraw({
           adapter: new TerraDrawMapLibreGLAdapter({ map }),
@@ -426,8 +426,9 @@ export default function AreaMap(p: Props) {
         draw.setMode(live.current.mode === "browse" ? "static" : live.current.mode);
 
         const emitShapes = () => {
+          // Not the shape being drawn, nor Freehand's and Shape's "close here" dot (it counted as a pin).
           const shapes = draw.getSnapshot()
-            .filter((f) => !f.properties.currentlyDrawing)
+            .filter((f) => !f.properties.currentlyDrawing && !f.properties.closingPoint)
             .map((f) => f.geometry)
             .filter((g) => g.type === "Point" || g.type === "Polygon") as AreaGeometry[];
           live.current.onShapes(shapes);
@@ -440,6 +441,9 @@ export default function AreaMap(p: Props) {
           }
           emitShapes();
           live.current.onDrawing?.(areaStats(draw.getSnapshotFeature(id)?.geometry as GeoJSON.Geometry ?? null));
+          // A finished pin or shape stays put: the map goes back to moving only, so the next touch can't start a new
+          // shape over it or move it (Joseph, 2026-10-20). Edit changes it.
+          live.current.onFinished?.();
         });
         let changeTimer: ReturnType<typeof setTimeout> | null = null;
         draw.on("change", (ids, type) => {

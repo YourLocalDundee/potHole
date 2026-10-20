@@ -7,6 +7,10 @@ import {
 } from "@/lib/remote";
 
 const TIMEOUT_MS = 15000;
+// Searches and trips over a big area take minime longer (a whole state about 25 s, 2026-10-20): they get 3 minutes,
+// and running out of time on one isn't minime being down.
+const LONG_TIMEOUT_MS = 180000;
+const LONG = /^\/api\/(search|trip|trip\/stops|v1\/search|offline\/export|stats|price-index|product\/)/;
 const FAILS_TO_SWITCH = 2;
 const STALE_HOURS = 24;
 const CHECK_EVERY_MS = 60000;
@@ -16,7 +20,7 @@ let fails = 0;
 function call(r: RemoteSettings, path: string, init: RequestInit): Promise<Response> {
   const headers = new Headers(init.headers);
   if (r.key.trim()) headers.set("x-pothole-key", r.key.trim());
-  const timeout = AbortSignal.timeout(TIMEOUT_MS);
+  const timeout = AbortSignal.timeout(LONG.test(path) ? LONG_TIMEOUT_MS : TIMEOUT_MS);
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
   return fetch(`${r.url.trim().replace(/\/+$/, "")}${path}`, { ...init, headers, signal });
 }
@@ -80,6 +84,10 @@ export async function viaRemote(path: string, init: RequestInit): Promise<Respon
     return res;
   } catch (e) {
     if (init.signal?.aborted) throw e;
+    if (LONG.test(path) && (e as Error).name === "TimeoutError") {
+      return Response.json({ error: "minime took over 3 minutes on that. Pick a smaller area, or a product type or size." },
+        { status: 504 });
+    }
     failed(`minime can't be reached (${(e as Error).message})`);
     return null;
   }

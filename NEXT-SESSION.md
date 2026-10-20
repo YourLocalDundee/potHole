@@ -33,7 +33,7 @@ built, don't rebuild it). The 2026-10-17 planning brief this file used to hold b
   - **Checks:** random accuracy checks and the price trend, daily.
   - **Weekly loads:** Flock Finder's suspected cameras and WeedBuddy's medians.
   - The Reports screen's numbers are rebuilt every 6 hours.
-- **Apps:** the website installs from Chrome or Edge. **Android app 0.4.8** is in `release/` and at `/downloads/potHole.apk`.
+- **Apps:** the website installs from Chrome or Edge. **Android app 0.4.9** is in `release/` and at `/downloads/potHole.apk`.
   - It uses minime and falls back to its own database.
   - It can keep areas offline: menus and drive times.
   - Each phone or browser has a private profile, so saved searches, alerts, the cart and trips follow it.
@@ -44,7 +44,7 @@ built, don't rebuild it). The 2026-10-17 planning brief this file used to hold b
 
 ## Waiting on Joseph
 
-- Try app 0.4.8 on a real phone, including Dutchie and Jane fetched from the phone itself. He said wait.
+- Try app 0.4.9 on a real phone, including Dutchie and Jane fetched from the phone itself. He said wait.
 - A "minime is down" alert that runs somewhere other than minime (for example healthchecks.io). He said wait.
 - Pull minime's power cord and plug it back in, to confirm the BIOS setting. A UPS and a smart plug: not now (cost).
 

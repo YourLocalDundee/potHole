@@ -83,8 +83,6 @@ export function areaStats(g: GeoJSON.Geometry | null): { sqMi: number; radiusMi:
   return { sqMi, radiusMi: Math.sqrt(sqMi / Math.PI) };
 }
 
-/** Largest area that can be drawn, in square meters (about 20,000 square miles). */
-export const MAX_DRAWN_AREA_M2 = 20000 * SQ_MI;
 
 /** Directions link: opens Google Maps (the maps app on a phone). */
 export function navigateUrl(lat: number, lon: number): string {

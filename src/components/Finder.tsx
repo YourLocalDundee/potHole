@@ -85,7 +85,9 @@ export default function Finder({ load, onSaved }: { load: LoadRequest | null; on
   const [s, setS] = useState<SearchState>(initial ?? INITIAL);
   const set = (patch: Partial<SearchState>) => setS((x) => ({ ...x, ...patch }));
   const [prefs, setPrefs] = useState<Prefs>(() => loadPrefs());
-  const [mode, setMode] = useState<DrawMode>("point");
+  // With an area already there (a link or the last search), the map starts out only moving: nothing changes the area
+  // until Pin, Shape, Freehand or Edit is pressed (Joseph, 2026-10-20).
+  const [mode, setMode] = useState<DrawMode>(() => (initial?.shapes.length ? "browse" : "point"));
   const [multi, setMulti] = useState(false);
   const [signals, setSignals] = useState({ clear: 0, undo: 0, redo: 0 });
   const [history, setHistory] = useState({ undo: false, redo: false });
@@ -233,12 +235,12 @@ export default function Finder({ load, onSaved }: { load: LoadRequest | null; on
     return () => window.removeEventListener("pothole-prefs", onPrefs);
   }, []);
 
-  const runSearch = useCallback(async (next?: SearchState) => {
+  const runSearch = useCallback(async (next?: SearchState): Promise<SearchResult | null> => {
     const st = next ?? stateRef.current;
     if (next) setS(next);
     if (!st.shapes.length) {
       setError("Drop a pin or draw an area on the map first.");
-      return;
+      return null;
     }
     setBusy(true);
     setError(null);
@@ -257,9 +259,12 @@ export default function Finder({ load, onSaved }: { load: LoadRequest | null; on
           // storage unavailable: the search isn't brought back after a restart
         }
       }
-      setMode((m) => (m === "point" ? "browse" : m));
+      // After a search the area stays put while the map is moved; Edit changes it.
+      setMode("browse");
+      return data;
     } catch (e) {
       setError((e as Error).message);
+      return null;
     } finally {
       setBusy(false);
     }
@@ -355,7 +360,7 @@ export default function Finder({ load, onSaved }: { load: LoadRequest | null; on
    * Free text like "concentrate under $10/g" filled into the filters. Only what the text says changes; the picks it
    * doesn't mention stay, so Go with an empty box searches with the filters as they are.
    */
-  function applyQuick(text = quick) {
+  async function applyQuick(text = quick) {
     setAppliedQuick(text);
     const p = parseQuery(text);
     const next: SearchState = {
@@ -370,8 +375,21 @@ export default function Finder({ load, onSaved }: { load: LoadRequest | null; on
       sort: p.sort ?? s.sort,
     };
     setSuggestions([]);
-    if (next.shapes.length) runSearch(next);
-    else {
+    if (next.shapes.length) {
+      const data = await runSearch(next);
+      // Read as filters it found nothing: try the words as a product name instead ("infused sugar cones" took "sugar"
+      // as a concentrate type, though "Sugar Cone" is a strain; 2026-10-20).
+      const guessed = p.productTypes || p.forms || p.strainTypes || p.infused || p.flowerKinds || p.tiers;
+      if (data && data.total.offers === 0 && guessed) {
+        // As a name: package words like "infused" and "THC" are dropped, since listings often leave them out.
+        const loose: SearchState = { ...s, text: text.replace(/\b(?:infused|thc|cbd)\b/gi, " ").replace(/\s+/g, " ").trim() };
+        const probe = await api<SearchResult>("/api/search", { body: toBody(loose, loadPrefs(), 1) }).catch(() => null);
+        if (probe && probe.total.offers > 0) {
+          await runSearch(loose);
+          setNotice(`Nothing matched "${text.trim()}" as filters, so these are products named like it.`);
+        }
+      }
+    } else {
       setS(next);
       setError("Pick where first: search a city, use your location, or drop a pin on the map.");
     }
@@ -558,6 +576,7 @@ export default function Finder({ load, onSaved }: { load: LoadRequest | null; on
             {mode === "polygon" && "Click points, then click the first point to close the shape."}
             {mode === "freehand" && "Click (or press) and move to draw; it closes itself when you come back to the start."}
             {mode === "select" && "Click a shape to drag it, move its corners, or resize it. Delete removes a corner."}
+            {mode === "browse" && s.shapes.length > 0 && "Your area stays put while you move the map. Press Edit to change it."}
             {mode === "browse" && "Click a store pin for its details. Pick Pin, Shape or Freehand to draw an area."}
             {" "}Area: {shapesSummary}.
             {drawing && ` Drawn shape: ${drawing.sqMi < 10 ? drawing.sqMi.toFixed(1) : Math.round(drawing.sqMi).toLocaleString()} sq mi (about ${drawing.radiusMi.toFixed(1)} mi across from the middle).`}
@@ -882,6 +901,7 @@ export default function Finder({ load, onSaved }: { load: LoadRequest | null; on
           onHistory={(undo, redo) => setHistory({ undo, redo })}
           onDrawing={setDrawing}
           onInvalid={setError}
+          onFinished={() => setMode("browse")}
           loadShapes={loadShapes}
           previewArea={showPreview ? preview?.area ?? null : null}
           loadingAreas={loadingAreas}

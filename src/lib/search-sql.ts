@@ -48,6 +48,20 @@ export const AREA_SQL = `
 
 export const SERVICES = ["storefront", "pickup", "delivery"] as const;
 
+// Words that say nothing about which product ("cannabis infused sugar cones").
+const GENERIC_WORDS = new Set(["cannabis", "marijuana", "weed", "marihuana", "product", "products", "dispensary"]);
+
+/**
+ * The name, strain or brand text as words, each matched on its own and in any order, a plural also matching the
+ * singular: "sugar cones" finds "Sugar Cone" (2026-10-20; the whole text used to have to appear as typed).
+ */
+export function textWords(text: string | undefined): string[] {
+  return (text ?? "").toLowerCase().split(/[\s-]+/)
+    .filter((w) => w && !GENERIC_WORDS.has(w))
+    .map((w) => (w.length > 3 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w))
+    .map((w) => w.replace(/[\\%_]/g, (c) => `\\${c}`));
+}
+
 export const ItemFilters = z.object({
   productTypes: z.array(z.string()).optional(),
   sizesG: z.array(z.number().positive()).optional(),
@@ -89,7 +103,7 @@ export function itemWhere(f: ItemFiltersT, args: unknown[]): string[] {
   };
   if (f.productTypes?.length) add(`mi.product_type = ANY(?)`, f.productTypes);
   if (f.sizesG?.length) add(`EXISTS (SELECT 1 FROM unnest(?::numeric[]) s WHERE abs(p.weight_g - s) <= 0.05)`, f.sizesG);
-  if (f.text) add(`(mi.name ILIKE ? OR mi.subtype ILIKE ? OR mi.brand ILIKE ?)`, `%${f.text}%`);
+  for (const w of textWords(f.text)) add(`(mi.name ILIKE ? OR mi.subtype ILIKE ? OR mi.brand ILIKE ?)`, `%${w}%`);
   if (f.brand) add(`mi.brand ILIKE ?`, `%${f.brand}%`);
   if (f.forms?.length) add(`mi.form = ANY(?)`, f.forms);
   if (f.strainTypes?.length) add(`mi.strain_type = ANY(?)`, f.strainTypes);

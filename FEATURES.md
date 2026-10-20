@@ -2,7 +2,7 @@
 
 Open work is at the top. Everything under **Done** is built and checked; don't rebuild it.
 Last checked 2026-10-19 on minime: every API route, every screen in a browser and the background jobs (the "Feature
-scan" under Done). Current app: 0.4.8.
+scan" under Done). Current app: 0.4.9.
 
 ## To do
 
@@ -14,6 +14,11 @@ Nothing Joseph asked for is waiting to be built. What's left waits on him (below
       Joseph, 2026-10-19: wait.
 - [ ] A "minime is down" alert that runs somewhere else (healthchecks.io or similar). Joseph: wait.
 - [ ] The pull-the-plug test of minime's power-on-after-outage BIOS setting (set 2026-10-19).
+
+### Could be next
+
+- Fast searches over very large areas (several states, the whole US): a precomputed search table, so a search
+  doesn't build every price's row each time. Today all of Oklahoma takes about 25 s.
 
 ### Small, not built
 
@@ -33,6 +38,29 @@ Nothing Joseph asked for is waiting to be built. What's left waits on him (below
 - Total THC from THCa: built, but the Weedmaps menus here list only THC and CBD.
 
 ## Done
+
+### Map, search size and the whole-US refresh (2026-10-20)
+- **The area stays put** (Joseph: "lock it to where if i move the map it doesnt erase my selected area ... only edit the
+  map if we hit edit"). A finished pin or shape, and every search, put the map back to moving only: a touch or drag
+  can't start a new shape or move the old one. Edit changes it; Pin, Shape or Freehand draw a new one. Freehand's
+  "close here" dot no longer counts as a pin.
+- **No size cap** ("dont limit the search range ... search everywhere that has a saved menu"; it was 20,000 sq mi).
+  Measured on minime: Oklahoma-wide (366,508 prices) 39 s at first, 23.5 s after the database settings below; a
+  15-mile search 0.6 s. A search that can't finish in 4 minutes (the web server's limit) says to pick a product type,
+  size or smaller area; the whole US with no filters is that big.
+  - **Database settings** for minime's SSD and memory (`ALTER SYSTEM`, kept in the database volume):
+    `work_mem 64MB` (hash joins spilled to disk at 4 MB), `random_page_cost 1.1` (it read whole tables, as on a hard
+    disk), `effective_cache_size 10GB`.
+  - **The phone** gives searches, trips and other long calls 3 minutes (it was 15 s for everything, so a statewide
+    search counted as minime being down and switched the phone to its own data).
+- **Name search by words:** each word of "Name, strain or brand" matches on its own, in any order, plurals too
+  ("sugar cones" finds "Sugar Cone"). When the quick search box's reading finds nothing ("Cannabis-Infused Sugar
+  Cones" read as a sugar concentrate, infused only), it tries the words as a product name, leaving out package words
+  like infused and THC. Jungle Juice's sugar cones (an edible) are on 143 Michigan menus and none in Oklahoma.
+- **Whole-US refresh** ("start the whole us refresh"): every area runs once more and fetches each store fresh, after
+  Oklahoma, Missouri and Michigan's due refreshes and anyone's "Load stores and menus here"
+  (`refresh_areas.pass_requested_at`; the Data screen shows how many are left). Started 2026-10-20 with 212 areas.
+- The accuracy check doesn't count items gone from a menu the store mostly changed since potHole's copy. App 0.4.9.
 
 ### Feature scan (2026-10-19; Joseph: "full scan of features")
 - Every API route was called on minime with a throwaway profile (41 checks, cleaned up after), every screen was clicked
@@ -368,7 +396,7 @@ Nothing Joseph asked for is waiting to be built. What's left waits on him (below
       and Docker Desktop) is retired and was uninstalled from Joseph's PC.
 - [x] Several people on one server (2026-10-17): each phone or browser has a private profile, so saved searches
       and alerts stay separate; Settings > Your profile shares one across devices with a code. No passwords.
-- [x] Android app (`release/potHole-0.4.8.apk`, also downloadable from the website). Since 2026-10-17 it uses potHole on minime
+- [x] Android app (`release/potHole-0.4.9.apk`, also downloadable from the website). Since 2026-10-17 it uses potHole on minime
       (`https://pothole.minijoe.dev`) out of the box, with no key (Joseph: anyone with the app can use it), and falls back to its own database and
       refreshes when minime is down, a call fails twice, the key is refused, or minime's menus are over a day old;
       a yellow line says so. Its own database opens only when needed. "Pretend minime is down" tries it.
