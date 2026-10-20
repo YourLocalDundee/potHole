@@ -5,7 +5,7 @@ import { postJson } from "./http";
 import type { NormalizedItem, NormalizedPrice, SourceStore } from "./types";
 import { fromDutchie } from "../lib/hours";
 import { classifyDeal, type Eligibility } from "../lib/deals";
-import { packSize, productKey, splitName, strainFromName, type BrandFinder } from "../lib/products";
+import { packSize, packTier, productKey, splitName, strainFromName, type BrandFinder } from "../lib/products";
 import {
   DOSE_TYPES, GRAMS_PER_OUNCE, isInfused, pricePer100mg, pricePerGram, productForm, round, weightFromName, weightsConflict,
 } from "../lib/normalize";
@@ -292,9 +292,7 @@ export function normalizeItem(p: Raw, store: Raw, brands?: BrandFinder): Normali
   }).filter((t): t is Tier => t !== null);
 
   const toPrices = (tiers: Tier[]): NormalizedPrice[] => {
-    if (pack && tiers.length === 1 && tiers[0].weightG && Math.abs(tiers[0].weightG - pack.pieceG) < 0.01) {
-      tiers[0] = { ...tiers[0], weightG: pack.totalG, weightSource: `multipack in name (${pack.count} × ${pack.pieceG} g)` };
-    }
+    tiers = packTier(tiers, pack);
     return tiers.map((t, idx) => {
       const flags: string[] = [];
       if (tiers.length === 1 && t.weightG && nameWeight && !pack && t.weightSource !== "parsed from name" &&

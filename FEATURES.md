@@ -61,10 +61,17 @@ existing database, every API route, and the web app in a browser). Updated 2026-
   changes now count as "changed since potHole's copy", and a store with fewer than 20 comparable items isn't scored.
 - **A Weedmaps deal whose text was one deal showed twice** on Store deals; now once.
 - Removed the leftover owner screens' files (Review, Products, Report), unused since 2026-10-19.
-- Seen and left as they are: prices like a "28pk" of joints at $3 each read as $3 for 28 g show at the top of a $/g
-  sort, marked with a data problem (the loosened outlier flag); Dutchie pauses itself for an hour after 3 bot checks,
-  which cuts some Michigan and Missouri runs short (their menus are kept); the map's font server is missing two rare
-  character ranges (404s, nothing visible).
+- Then fixed too (Joseph: "fix the last 3 please"):
+  - **Multipacks priced for one piece:** "Cadillac Rainbow | Infused Joints | 1g each | 28pk" at $3, sold as "1 g", was
+    read as $3 for 28 g ($0.11/g). A multipack that would cost under $0.30 a gram for the whole pack is now one piece's
+    price (`packTier()` in `src/lib/products.ts`, used by all four sources); real packs, like 28 joints for $24.99,
+    stay pack prices. Saved prices were corrected in `db/schema.sql`.
+  - **Dutchie pausing itself:** 7 one-hour pauses in a day at a fixed 4 s between requests. Now a site that answers with
+    a bot check or a rate limit is asked more slowly (the gap doubles with each, up to 8 times, and eases back with each
+    answer that gets through); the hour's pause is the last resort (`src/ingest/http.ts`).
+  - **Map labels:** the map style adds a second line in a place's own script, and the font server has no letters for
+    some (the Osage Nation's, near Miami, OK): blank lines and two font 404s. Labels are in Latin letters only now
+    (`AreaMap.tsx`). App 0.4.7.
 
 ### Price trend (2026-10-19)
 - Joseph picked it from the sample repos' leftovers ("Number three first"). Reports > Price trend: for the whole US or

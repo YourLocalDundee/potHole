@@ -647,3 +647,10 @@ CREATE TABLE IF NOT EXISTS report_cache (
   body     jsonb NOT NULL,
   built_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Multipacks too cheap for the whole pack are one piece's price (packTier() in src/lib/products.ts, 2026-10-19). Prices
+-- saved before then: back to one piece's weight. The next refresh writes them the same way.
+UPDATE prices SET weight_g = (substring(weight_source FROM ' × ([0-9.]+) g\)'))::numeric,
+       price_per_g = price / (substring(weight_source FROM ' × ([0-9.]+) g\)'))::numeric,
+       weight_source = 'one piece of a ' || substring(weight_source FROM '\(([0-9]+) ×') || '-pack (too cheap for the whole pack)'
+ WHERE weight_source LIKE 'multipack in name (%' AND weight_g > 0 AND price / weight_g < 0.3;

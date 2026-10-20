@@ -8,7 +8,7 @@ import type { NormalizedItem, NormalizedPrice, SourceStore } from "./types";
 import { fromJane } from "../lib/hours";
 import { classifyDeal } from "../lib/deals";
 import { toStateCode } from "../lib/states";
-import { packSize, productKey, splitName, strainFromName, type BrandFinder } from "../lib/products";
+import { packSize, packTier, productKey, splitName, strainFromName, type BrandFinder } from "../lib/products";
 import {
   DOSE_TYPES, isInfused, pricePer100mg, pricePerGram, productForm, round, weightFromName, weightsConflict,
 } from "../lib/normalize";
@@ -196,9 +196,7 @@ export function normalizeItem(p: Raw, store: Raw, brands?: BrandFinder): Normali
     const onSale = sale > 0 && sale < price;
     tiers.push({ price: onSale ? sale : price, originalPrice: onSale ? price : null, onSale, label: field === "each" ? p.amount || label : label, weightG: grams, weightSource: source });
   }
-  if (pack && tiers.length === 1 && tiers[0].weightG && Math.abs(tiers[0].weightG - pack.pieceG) < 0.01) {
-    tiers[0] = { ...tiers[0], weightG: pack.totalG, weightSource: `multipack in name (${pack.count} × ${pack.pieceG} g)` };
-  }
+  tiers.splice(0, tiers.length, ...packTier(tiers, pack));
   const prices: NormalizedPrice[] = tiers.map((t, idx) => {
     const flags: string[] = [];
     if (tiers.length === 1 && t.weightG && nameWeight && !pack && t.weightSource !== "parsed from name" &&

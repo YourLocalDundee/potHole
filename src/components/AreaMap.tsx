@@ -228,6 +228,14 @@ export default function AreaMap(p: Props) {
       map.addControl(new maplibregl.NavigationControl(), "top-right");
       map.addControl(new maplibregl.ScaleControl({ unit: "imperial" }), "bottom-left");
       mapRef.current = map;
+      // Labels in Latin letters only. The style adds a second line in a place's own script, and the font server has
+      // no letters for some (the Osage Nation's, near Miami, OK), so those lines were blank and their font files 404s.
+      map.on("style.load", () => {
+        for (const layer of map.getStyle().layers ?? []) {
+          if (layer.type !== "symbol" || !JSON.stringify(layer.layout?.["text-field"] ?? "").includes("name:nonlatin")) continue;
+          map.setLayoutProperty(layer.id, "text-field", ["coalesce", ["get", "name:latin"], ["get", "name_en"], ["get", "name"]]);
+        }
+      });
       // Redraw when the map's box changes size (switching back to the Search screen, phone rotation).
       resizeRef.current = new ResizeObserver(() => map.resize());
       resizeRef.current.observe(box.current);

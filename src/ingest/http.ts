@@ -14,12 +14,22 @@ const DEFAULT_DELAY_MS = 1000;
 const nextSlot = new Map<string, number>();
 const siteOf = (url: string) => new URL(url).hostname.split(".").slice(-2).join(".");
 
+// A site that pushes back (a bot check or a rate limit) is asked more slowly: its gap doubles with each refusal, up to 8
+// times, and eases back toward normal with each answer that gets through (2026-10-19: at a fixed 4 s Dutchie paused
+// itself 7 times in a day, about 7 hours without Dutchie).
+const slowdown = new Map<string, number>();
+const MAX_SLOWDOWN = 8;
+const EASE = 0.97;
+
+/** How many times its normal gap a site is being given now (1 is normal). */
+export const slowdownOf = (site: string) => slowdown.get(site) ?? 1;
+
 /** Waits for the site's turn. The slot is taken before waiting, so callers running at once queue up. */
 async function waitTurn(url: string, delayMs: number) {
   const site = siteOf(url);
   const now = Date.now();
   const at = Math.max(now, (nextSlot.get(site) ?? 0));
-  nextSlot.set(site, at + delayMs);
+  nextSlot.set(site, at + delayMs * slowdownOf(site));
   if (at > now) await sleep(at - now);
 }
 
@@ -53,6 +63,7 @@ function noteRefusal(url: string, why: string) {
   const now = Date.now();
   const recent = [...(refusals.get(site) ?? []), now].filter((t) => now - t < REFUSAL_WINDOW_MS);
   refusals.set(site, recent);
+  slowdown.set(site, Math.min(MAX_SLOWDOWN, slowdownOf(site) * 2));
   if (recent.length >= REFUSALS_TO_PAUSE) {
     pausedUntil.set(site, { until: now + PAUSE_MS, reason: `${recent.length} refusals (${why}) in 10 minutes` });
     refusals.delete(site);
@@ -120,6 +131,10 @@ export async function politeFetch(
       }
       if (res.status === 429) noteRefusal(url, "rate limited");
       else if (WATCHED.has(site) && await isChallenge(res)) noteRefusal(url, "bot check");
+      else if (res.ok && slowdown.has(site)) {
+        const eased = slowdownOf(site) * EASE;
+        if (eased <= 1) slowdown.delete(site); else slowdown.set(site, eased);
+      }
       return res;
     } catch (err) {
       if (attempt >= 4) throw err;

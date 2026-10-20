@@ -54,6 +54,25 @@ export function packSize(name: string): { count: number; pieceG: number; totalG:
   return null;
 }
 
+// Under this a gram, a multipack's price is one piece's, not the pack's (2026-10-19: "Cadillac Rainbow | Infused Joints |
+// 1g each | 28pk" at $3, sold as "1 g", read as $3 for 28 g). The cheapest real packs of joints run about $0.50 a gram.
+const PACK_MIN_PRICE_PER_G = 0.3;
+
+/**
+ * A multipack listed at the size of one piece ("5pk 0.5g" sold as 0.5 g) is usually priced for the pack, so its weight
+ * becomes the pack's. When that would make it implausibly cheap, the price is for one piece and the weight stays.
+ */
+export function packTier<T extends { price: number; weightG: number | null; weightSource: string }>(
+  tiers: T[], pack: { count: number; pieceG: number; totalG: number } | null,
+): T[] {
+  const t = tiers[0];
+  if (!pack || tiers.length !== 1 || !t.weightG || Math.abs(t.weightG - pack.pieceG) >= 0.01) return tiers;
+  if (t.price / pack.totalG < PACK_MIN_PRICE_PER_G) {
+    return [{ ...t, weightSource: `one piece of a ${pack.count}-pack (too cheap for the whole pack)` }];
+  }
+  return [{ ...t, weightG: pack.totalG, weightSource: `multipack in name (${pack.count} × ${pack.pieceG} g)` }];
+}
+
 /** A strain type the product name states outright: "(Sativa)", "Indica Dominant", "- Hybrid". */
 export function strainFromName(name: string): "Indica" | "Sativa" | "Hybrid" | null {
   const found = new Set<string>();

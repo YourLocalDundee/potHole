@@ -7,7 +7,7 @@ import type { NormalizedItem, NormalizedPrice, SourceStore } from "./types";
 import { toStateCode } from "../lib/states";
 import { fromLeafly } from "../lib/hours";
 import { classifyDeal, type Eligibility } from "../lib/deals";
-import { packSize, productKey, splitName, strainFromName, type BrandFinder } from "../lib/products";
+import { packSize, packTier, productKey, splitName, strainFromName, type BrandFinder } from "../lib/products";
 import {
   GRAMS_PER_OUNCE, isInfused, pricePer100mg, pricePerGram, productForm, round, weightFromName, weightsConflict,
 } from "../lib/normalize";
@@ -292,9 +292,7 @@ export function normalizeItem(i: Raw, storeSlug: string, brands?: BrandFinder): 
     });
   }
   // A multipack listed at the size of one piece is priced for the pack.
-  if (pack && tiers.length === 1 && tiers[0].weightG && Math.abs(tiers[0].weightG - pack.pieceG) < 0.01) {
-    tiers[0] = { ...tiers[0], weightG: pack.totalG, weightSource: `multipack in name (${pack.count} × ${pack.pieceG} g)` };
-  }
+  tiers.splice(0, tiers.length, ...packTier(tiers, pack));
   const prices: NormalizedPrice[] = tiers.map((t, idx) => {
     const flags: string[] = [];
     if (
