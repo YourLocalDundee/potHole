@@ -32,8 +32,11 @@ declare global {
 
 const TICK_MS = 15000;
 const HOUSEKEEPING_MS = 5 * 60000;
-// A refresh that failed waits this long before its area is tried again.
+// A refresh that failed waits this long before its area is tried again, doubling with each failure in a row up to
+// MAX_RETRY_MS (2026-10-19: three Leafly areas failing the same way were retried every 5 minutes, 418 times in a day).
 const RETRY_MS = 5 * 60000;
+const MAX_RETRY_MS = 6 * 3600000;
+const failedInARow = new Map<number, number>();
 // The daily menu copies kept (Joseph, 2026-10-17: "keep things 7 Days"; PLAN-SCALE.md 1f).
 const SNAPSHOT_DAYS = 7;
 
@@ -117,6 +120,7 @@ async function refreshArea(state: SchedulerState, id: number, requested: boolean
     });
     await pool.query(`UPDATE refresh_areas SET last_run_at = now(), requested_at = NULL WHERE id = $1`, [id]);
     notBefore.delete(id);
+    failedInARow.delete(id);
     state.lastError = null;
     alerts = alerts.then(checkAlerts).catch(() => undefined);
   } catch (e) {
@@ -130,7 +134,9 @@ async function refreshArea(state: SchedulerState, id: number, requested: boolean
       notBefore.set(id, e.until);
       throw e;
     }
-    notBefore.set(id, Date.now() + RETRY_MS);
+    const n = (failedInARow.get(id) ?? 0) + 1;
+    failedInARow.set(id, n);
+    notBefore.set(id, Date.now() + Math.min(RETRY_MS * 2 ** (n - 1), MAX_RETRY_MS));
     await pool.query(`UPDATE refresh_areas SET requested_at = NULL WHERE id = $1`, [id]).catch(() => undefined);
     throw e;
   }

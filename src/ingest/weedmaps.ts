@@ -117,9 +117,11 @@ export function feedDeals(deal: Raw, now = Date.now()): SourceStore["deals"] {
     .replace(/[\p{Extended_Pictographic}\u{FE0F}\u{200D}]+/gu, "\n")
     .replace(/!{2,}\s*/g, "!\n");
   const seen = new Set([title.toLowerCase()]);
+  // A text that is one deal is already the first row's detail; listing it again showed the deal twice (2026-10-19).
+  const words = (t: string) => t.toLowerCase().replace(/[^a-z0-9$%]+/g, "");
   for (const line of dealsFromText(body)) {
     const key = line.title.toLowerCase();
-    if (seen.has(key)) continue;
+    if (seen.has(key) || (detail && words(line.title) === words(detail))) continue;
     seen.add(key);
     rows.push(withFeed(line, `${base}:${hashId(key)}`));
   }

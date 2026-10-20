@@ -4,6 +4,11 @@
 // flavor or strain.
 import { pool } from "@/lib/db";
 
+// With the whole US loaded (7 million menu items) the look-alike lookups took up to a minute (2026-10-19 feature scan).
+// The name lookup asks the trigram index only for close names (the threshold below, instead of pg_trgm's default 0.3,
+// which matched over 100,000 rows), and the photo lookup starts from the items with that photo.
+const SIMILAR = 0.72;
+
 export async function GET(req: Request, ctx: RouteContext<"/api/product/[id]">) {
   const id = Number((await ctx.params).id);
   if (!Number.isInteger(id)) return Response.json({ error: "bad id" }, { status: 400 });
@@ -35,8 +40,9 @@ export async function GET(req: Request, ctx: RouteContext<"/api/product/[id]">) 
        JOIN prices p ON p.menu_item_id = mi.id AND p.hidden_by_report IS NULL
        LEFT JOIN product_merges pm ON pm.from_key = mi.product_key
       WHERE mi.removed_at IS NULL
-        AND (COALESCE(pm.to_key, mi.product_key) = $1
-             OR ($2::text IS NOT NULL AND mi.catalog_id = $2))
+        -- The key and the keys merged into it, so the product key index is used.
+        AND (mi.product_key = ANY (ARRAY[$1::text] || ARRAY(SELECT from_key FROM product_merges WHERE to_key = $1))
+             OR mi.catalog_id = $2)
       ORDER BY p.weight_g NULLS LAST, p.price`,
     [it.pkey, it.catalog_id],
   );
@@ -44,24 +50,38 @@ export async function GET(req: Request, ctx: RouteContext<"/api/product/[id]">) 
   // Look-alikes that aren't merged yet: a similar key (same type and brand, similar product words),
   // or the same photo. A photo that one store uses for two different products is the brand's
   // generic photo and says nothing. Edibles and drinks with a known dose (the key's last part) must have the same one.
-  const similar = await pool.query(
-    `SELECT DISTINCT ON (mi.product_key) mi.product_key AS key, mi.name, mi.brand, similarity(mi.product_key, $1) AS score,
-            'similar name' AS reason, count(*) OVER (PARTITION BY mi.product_key)::int AS items
-       FROM menu_items mi
-      WHERE mi.removed_at IS NULL AND mi.product_type = $2 AND mi.product_key <> $1
-        AND mi.product_key % $1 AND similarity(mi.product_key, $1) > 0.72
-        AND (split_part(mi.product_key, '|', 4) IN (split_part($1, '|', 4), '') OR split_part($1, '|', 4) = '')
-        AND NOT EXISTS (SELECT 1 FROM product_merges pm WHERE pm.from_key = mi.product_key AND pm.to_key = $1)
-      ORDER BY mi.product_key, score DESC
-      LIMIT 10`,
-    [it.pkey, it.product_type],
-  );
+  const db = await pool.connect();
+  let similar;
+  try {
+    await db.query("BEGIN");
+    await db.query(`SELECT set_config('pg_trgm.similarity_threshold', '${SIMILAR}', true)`);
+    similar = await db.query(
+      `WITH c AS MATERIALIZED (
+         SELECT mi.product_key, mi.name, mi.brand, mi.product_type, mi.removed_at FROM menu_items mi WHERE mi.product_key % $1)
+       SELECT DISTINCT ON (c.product_key) c.product_key AS key, c.name, c.brand, similarity(c.product_key, $1) AS score,
+              'similar name' AS reason, count(*) OVER (PARTITION BY c.product_key)::int AS items
+         FROM c
+        WHERE c.removed_at IS NULL AND c.product_type = $2 AND c.product_key <> $1
+          AND (split_part(c.product_key, '|', 4) IN (split_part($1, '|', 4), '') OR split_part($1, '|', 4) = '')
+          AND NOT EXISTS (SELECT 1 FROM product_merges pm WHERE pm.from_key = c.product_key AND pm.to_key = $1)
+        ORDER BY c.product_key, score DESC
+        LIMIT 10`,
+      [it.pkey, it.product_type],
+    );
+    await db.query("COMMIT");
+  } catch (e) {
+    await db.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    db.release();
+  }
   const samePhoto = it.image_url ? await pool.query(
-    `SELECT DISTINCT ON (mi.product_key) mi.product_key AS key, mi.name, mi.brand, similarity(mi.product_key, $1) AS score,
+    `WITH mi AS MATERIALIZED (SELECT * FROM menu_items WHERE image_url = $2 AND removed_at IS NULL)
+     SELECT DISTINCT ON (mi.product_key) mi.product_key AS key, mi.name, mi.brand, similarity(mi.product_key, $1) AS score,
             'same photo' AS reason, count(*) OVER (PARTITION BY mi.product_key)::int AS items
-       FROM menu_items mi
+       FROM mi
        LEFT JOIN product_merges pm ON pm.from_key = mi.product_key
-      WHERE mi.removed_at IS NULL AND mi.image_url = $2 AND COALESCE(pm.to_key, mi.product_key) <> $1
+      WHERE COALESCE(pm.to_key, mi.product_key) <> $1
         AND ($3::text IS NULL OR mi.catalog_id IS DISTINCT FROM $3)
         AND (split_part(mi.product_key, '|', 4) IN (split_part($1, '|', 4), '') OR split_part($1, '|', 4) = '')
         AND NOT EXISTS (SELECT 1 FROM menu_items g WHERE g.image_url = $2 AND g.removed_at IS NULL

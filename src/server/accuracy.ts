@@ -14,6 +14,9 @@ const STORES_PER_DAY = 10;
 const EVERY_MS = 24 * 3600000;
 /** Mismatches kept per check, for the Data screen. */
 const SAMPLES = 12;
+/** Fewer comparable items than this and the store isn't scored (2026-10-19: a Jane store with 1,011 of 1,024 items
+ * changed since potHole's copy scored 0% on the 13 left). */
+const MIN_COMPARED = 20;
 
 type Raw = Record<string, unknown>;
 
@@ -44,7 +47,7 @@ async function checkStore(r: {
   const fetchedAt = Date.parse(r.menu_fetched_at);
   const theirs = await freshMenu(r.source, r.slug, r.raw);
   let matched = 0, changed = 0;
-  const missing: string[] = [], extra: string[] = [], price: string[] = [];
+  const missing: string[] = [], extra: string[] = [], price: string[] = [], sales: string[] = [];
   const seen = new Set<string>();
   const size = (w: number | null, l: string | null) => (w ? `${w} g` : l ?? "");
   for (const it of theirs) {
@@ -56,7 +59,14 @@ async function checkStore(r: {
       const o = ours.get(key);
       if (later) { changed++; continue; }
       if (!o) { extra.push(`${it.name} ${size(p.weightG, p.label)} $${p.price}`); continue; }
-      if (Math.abs(o.price - p.price) > 0.01 || Math.abs((o.original ?? 0) - (p.originalPrice ?? 0)) > 0.01) {
+      // Same regular price, only the sale differs: a sale started or ended since potHole's copy (stores change them
+      // daily, and Dutchie's specials don't touch the item's update time). The store's change, not potHole's mistake.
+      const regular = (price: number, original: number | null) => (original && original > price ? original : price);
+      const priceDiffers = Math.abs(o.price - p.price) > 0.01 || Math.abs((o.original ?? 0) - (p.originalPrice ?? 0)) > 0.01;
+      if (priceDiffers && Math.abs(regular(o.price, o.original) - regular(p.price, p.originalPrice ?? null)) <= 0.01) {
+        changed++;
+        sales.push(`${it.name} ${size(p.weightG, p.label)}: potHole $${o.price}, ${r.source} $${p.price} (regular $${regular(p.price, p.originalPrice ?? null)})`);
+      } else if (priceDiffers) {
         price.push(`${it.name} ${size(p.weightG, p.label)}: potHole $${o.price}${o.original ? ` (was $${o.original})` : ""}, ` +
           `${r.source} $${p.price}${p.originalPrice ? ` (was $${p.originalPrice})` : ""}`);
       } else matched++;
@@ -64,13 +74,14 @@ async function checkStore(r: {
   }
   for (const [key, o] of ours) if (!seen.has(key)) missing.push(`${o.name} ${size(o.weight, o.label)} $${o.price}`);
   const mismatches = missing.length + extra.length + price.length;
-  const score = matched + mismatches ? Math.round((1000 * matched) / (matched + mismatches)) / 10 : null;
+  const score = matched + mismatches >= MIN_COMPARED ? Math.round((1000 * matched) / (matched + mismatches)) / 10 : null;
   await pool.query(
     `INSERT INTO accuracy_checks (kind, source, store_id, label, matched, missing, extra, price_diff, changed, score, samples)
      VALUES ('store', $1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
     [r.source, r.store_id, `${r.name}${r.state ? `, ${r.state}` : ""}`, matched, missing.length, extra.length, price.length,
      changed, score, JSON.stringify({
        missing: missing.slice(0, SAMPLES), extra: extra.slice(0, SAMPLES), price: price.slice(0, SAMPLES),
+       sales: sales.slice(0, SAMPLES), salesChanged: sales.length,
        menuAgeHours: Math.round((Date.now() - fetchedAt) / 360000) / 10,
      })]);
   return `${r.name} (${r.source}): ${matched} match, ${missing.length} gone, ${extra.length} new, ${price.length} price, ${changed} changed since`;

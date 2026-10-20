@@ -44,6 +44,27 @@ existing database, every API route, and the web app in a browser). Updated 2026-
 
 ## Done
 
+### Feature scan (2026-10-19; Joseph: "full scan of features")
+- Every API route was called on minime with a throwaway profile (41 checks, cleaned up after), every screen was clicked
+  through in headless Edge (search from a shared link, map, M/R rows, sorting, product page, Store deals, Add to trip,
+  cart, Plan route, Saved, Trips, Alerts, Reports, Data, Settings; no page errors), and the background jobs were checked.
+  All pass after these fixes:
+- **Product page took 11 to 64 s** (the look-alike name and photo lookups over 7 million menu items): 0.5 to 1 s now,
+  same results (`src/app/api/product/[id]/route.ts`).
+- **Leafly's state pages stop at 300 stores** (page 11 is a 404), so New Jersey, Minnesota and Vermont failed every run,
+  retried every 5 minutes: 418 failed runs in a day. Now it stops at Leafly's last page, and a state over the cap gets the
+  rest from Leafly's town pages (`listStoresInState`, `townStores`, `leaflyByTown` in `src/ingest/run.ts`).
+- **A failing area waited only 5 minutes** before trying again; now 5, 10, 20 minutes and so on up to 6 hours.
+- **Accuracy scores:** a sale that started or ended after potHole's copy counted as a wrong price (Dutchie's specials
+  don't change an item's update time), and a store with almost everything changed scored 0% on the few items left. Sale
+  changes now count as "changed since potHole's copy", and a store with fewer than 20 comparable items isn't scored.
+- **A Weedmaps deal whose text was one deal showed twice** on Store deals; now once.
+- Removed the leftover owner screens' files (Review, Products, Report), unused since 2026-10-19.
+- Seen and left as they are: prices like a "28pk" of joints at $3 each read as $3 for 28 g show at the top of a $/g
+  sort, marked with a data problem (the loosened outlier flag); Dutchie pauses itself for an hour after 3 bot checks,
+  which cuts some Michigan and Missouri runs short (their menus are kept); the map's font server is missing two rare
+  character ranges (404s, nothing visible).
+
 ### Price trend (2026-10-19)
 - Joseph picked it from the sample repos' leftovers ("Number three first"). Reports > Price trend: for the whole US or
   one state, whether the same items' prices went up or down each day, by category (Flower, Vapes, Pre-rolls,

@@ -21,10 +21,12 @@ function nextData(html: string): Raw | null {
 }
 
 /** Stores on one Leafly city page, e.g. ("oklahoma", "miami", 1). */
-export async function cityPage(stateSlug: string, town: string, page: number): Promise<{ stores: Raw[]; maxMiles: number }> {
+export async function cityPage(stateSlug: string, town: string, page: number):
+  Promise<{ stores: Raw[]; maxMiles: number; total: number | null }> {
   const url = `https://www.leafly.com/dispensaries/${stateSlug}${town ? `/${town}` : ""}${page > 1 ? `?page=${page}` : ""}`;
   const d = nextData(await getText(url));
-  const data = d?.props?.pageProps?.storeLocatorResults?.data ?? {};
+  const results = d?.props?.pageProps?.storeLocatorResults ?? {};
+  const data = results.data ?? {};
   // Sponsored and spotlight results are paid placements; they're tagged, never ranked higher.
   const stores: Raw[] = [
     ...(data.organicStores ?? []),
@@ -32,33 +34,68 @@ export async function cityPage(stateSlug: string, town: string, page: number): P
     ...(data.spotlightStores ?? []).map((s: Raw) => ({ ...s, _placement: "spotlight" })),
   ];
   const maxMiles = Math.max(0, ...stores.map((s) => s.distanceMi ?? 0));
-  return { stores, maxMiles };
+  const total = results.metadata?.pagination?.totalCount ?? results.metadata?.totalCount ?? null;
+  return { stores, maxMiles, total: typeof total === "number" ? total : null };
 }
+
+/** Leafly's listings stop at 300 stores (10 pages of 30; page 11 is a 404), seen 2026-10-19. */
+export const LISTING_CAP = 300;
+const PER_PAGE = 30;
+const past404 = (e: unknown, page: number) => page > 1 && /^404 /.test((e as Error).message);
 
 /** Walks a city's pages until results get farther than `radiusMiles`. */
 export async function listStoresNearTown(stateSlug: string, town: string, radiusMiles = 40, maxPages = 5): Promise<Raw[]> {
+  return (await townStores(stateSlug, town, radiusMiles, maxPages)).stores;
+}
+
+/** A town's pages, and how far they reached (Infinity when the list ended first). */
+export async function townStores(stateSlug: string, town: string, radiusMiles = 40, maxPages = 5):
+  Promise<{ stores: Raw[]; reachMiles: number }> {
   const out: Raw[] = [];
+  let reach = 0;
   for (let page = 1; page <= maxPages; page++) {
-    const { stores, maxMiles } = await cityPage(stateSlug, town, page);
-    out.push(...stores);
-    if (stores.length < 30 || maxMiles > radiusMiles) break;
+    let r;
+    try {
+      r = await cityPage(stateSlug, town, page);
+    } catch (e) {
+      if (past404(e, page)) return { stores: out, reachMiles: reach };
+      throw e;
+    }
+    out.push(...r.stores);
+    reach = r.maxMiles;
+    if (r.stores.length < PER_PAGE || (r.total !== null && page * PER_PAGE >= r.total)) {
+      return { stores: out, reachMiles: r.total !== null && r.total >= LISTING_CAP ? reach : Infinity };
+    }
+    if (r.maxMiles > radiusMiles) break;
   }
-  return out;
+  return { stores: out, reachMiles: reach };
 }
 
 /**
- * Every store on a state's Leafly page (`/dispensaries/oklahoma?page=N`, 30 a page, nearest the middle of the state
- * first), for a whole-state area without a town list. Oklahoma: 1,113 stores on 38 pages (2026-10-18).
+ * The stores on a state's Leafly page (`/dispensaries/oklahoma?page=N`, 30 a page, nearest the middle of the state
+ * first), for a whole-state area without a town list. Oklahoma: 1,113 stores on 38 pages (2026-10-18); since about
+ * 2026-10-19 Leafly stops at 300, so a bigger state is `capped` and its town pages fill in the rest.
  */
-export async function listStoresInState(stateSlug: string, log?: (l: string) => void, maxPages = 200): Promise<Raw[]> {
+export async function listStoresInState(stateSlug: string, log?: (l: string) => void, maxPages = 200):
+  Promise<{ stores: Raw[]; capped: boolean }> {
   const out: Raw[] = [];
+  let total: number | null = null;
   for (let page = 1; page <= maxPages; page++) {
-    const { stores } = await cityPage(stateSlug, "", page);
-    out.push(...stores);
+    let r;
+    try {
+      r = await cityPage(stateSlug, "", page);
+    } catch (e) {
+      // Past the last page Leafly answers 404 (it used to keep paging).
+      if (past404(e, page)) break;
+      throw e;
+    }
+    out.push(...r.stores);
+    total = r.total ?? total;
     if (page % 10 === 0) log?.(`leafly: ${stateSlug} page ${page}, ${out.length} stores so far`);
-    if (stores.length < 30) break;
+    if (r.stores.length < PER_PAGE || (total !== null && page * PER_PAGE >= total)) break;
   }
-  return out;
+  // At the cap the page stopped short: the rest of the state comes from its town pages (run.ts).
+  return { stores: out, capped: total !== null && total >= LISTING_CAP };
 }
 
 // Leafly's paid listing tiers. "info" is the free one.

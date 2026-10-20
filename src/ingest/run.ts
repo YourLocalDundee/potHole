@@ -344,6 +344,41 @@ async function ingestWeedmaps(
   }
 }
 
+/**
+ * Leafly's state page stops at 300 stores, the ones nearest the middle of the state (2026-10-19). The rest come from its
+ * town pages: each town where potHole has stores (from any source or the state's license list), biggest first, unless
+ * a town page fetched already reached it. A town Leafly doesn't know (404) is skipped.
+ */
+async function leaflyByTown(stateSlug: string, seen: Map<string, unknown>, say: (l: string) => void, box: ReturnType<typeof parseBbox> | null) {
+  const { rows: towns } = await pool.query<{ city: string; lat: number; lon: number; n: number }>(
+    `SELECT st.city, avg(ST_Y(st.geom))::float8 AS lat, avg(ST_X(st.geom))::float8 AS lon, count(*)::int AS n
+       FROM stores st JOIN states s ON s.stusps = st.state
+      WHERE lower(replace(s.name, ' ', '-')) = $1 AND st.city IS NOT NULL AND st.geom IS NOT NULL
+        AND ($2::float8 IS NULL OR ST_Intersects(st.geom, ST_MakeEnvelope($3, $2, $5, $4, 4326)))
+      GROUP BY st.city ORDER BY n DESC LIMIT 400`,
+    [stateSlug, box?.minLat ?? null, box?.minLon ?? null, box?.maxLat ?? null, box?.maxLon ?? null]);
+  const miles = (a: { lat: number; lon: number }, b: { lat: number; lon: number }) =>
+    69 * Math.hypot(a.lat - b.lat, (a.lon - b.lon) * Math.cos((a.lat * Math.PI) / 180));
+  const reached: { lat: number; lon: number; miles: number }[] = [];
+  let pages = 0, unknown = 0;
+  const before = seen.size;
+  for (const t of towns) {
+    if (reached.some((c) => miles(c, t) < c.miles * 0.8)) continue;
+    const slug = t.city.toLowerCase().replace(/[.'’]/g, "").trim().replace(/\s+/g, "-");
+    try {
+      const { stores, reachMiles } = await leafly.townStores(stateSlug, slug, 25, 3);
+      pages++;
+      for (const s of stores as { id: number }[]) seen.set(String(s.id), s);
+      reached.push({ lat: t.lat, lon: t.lon, miles: reachMiles });
+    } catch (e) {
+      if (/^404 /.test((e as Error).message)) { unknown++; continue; }
+      throw e;
+    }
+  }
+  say(`leafly: ${stateSlug} is over Leafly's 300-store page; ${pages} town pages added ${seen.size - before} stores ` +
+    `(${unknown} towns not on Leafly)`);
+}
+
 async function ingestLeafly(
   opts: IngestOptions, ctx: { knownArea: boolean }, sum: IngestSummary,
   failures: { store: string; error: string }[], say: (l: string) => void, progress: () => Promise<unknown>,
@@ -366,8 +401,10 @@ async function ingestLeafly(
   // sources everywhere).
   if (!towns.length) {
     for (const st of states) {
-      for (const s of await leafly.listStoresInState(st, say) as { id: number }[]) seen.set(String(s.id), s);
+      const { stores, capped } = await leafly.listStoresInState(st, say);
+      for (const s of stores as { id: number }[]) seen.set(String(s.id), s);
       say(`leafly: ${seen.size} stores on ${states.join(", ")} pages so far`);
+      if (capped) await leaflyByTown(st, seen, say, opts.args.bbox ? parseBbox(opts.args.bbox) : null);
     }
   }
   for (const town of towns) {

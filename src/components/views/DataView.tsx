@@ -250,7 +250,7 @@ export default function DataView() {
 interface Check {
   id: number; checked_at: string; kind: string; source: string; label: string; matched: number; missing: number;
   extra: number; price_diff: number; changed: number; score: number | null;
-  samples: { missing?: string[]; extra?: string[]; price?: string[]; menuAgeHours?: number };
+  samples: { missing?: string[]; extra?: string[]; price?: string[]; sales?: string[]; salesChanged?: number; menuAgeHours?: number };
 }
 interface Score { source: string; kind: string; checks: number; score: number; missing: number; extra: number; price_diff: number }
 
@@ -289,9 +289,11 @@ function AccuracyChecks() {
             {data.checks.map((c) => (
               <li key={c.id}>
                 {dateTime(c.checked_at)} · {c.label} ({SOURCE_LABELS[c.source] ?? c.source}{c.kind === "town" ? " store list" : ""}):{" "}
-                <b>{c.score ?? "?"}%</b> · {c.matched} match
+                <b>{c.score === null ? "not scored" : `${c.score}%`}</b> · {c.matched} match
                 {c.price_diff ? `, ${c.price_diff} price` : ""}{c.missing ? `, ${c.missing} gone` : ""}{c.extra ? `, ${c.extra} not in potHole` : ""}
                 {c.changed ? `, ${c.changed} changed since potHole's copy` : ""}
+                {c.samples.salesChanged ? ` (${c.samples.salesChanged} of them sales that started or ended)` : ""}
+                {c.score === null && c.kind === "store" ? " (too few items left to compare)" : ""}
                 {c.samples.menuAgeHours !== undefined ? ` · potHole's copy was ${c.samples.menuAgeHours} h old` : ""}
                 {[...(c.samples.price ?? []), ...(c.samples.missing ?? []).map((m) => `gone: ${m}`),
                   ...(c.samples.extra ?? []).map((m) => `not in potHole: ${m}`)].length > 0 && (
