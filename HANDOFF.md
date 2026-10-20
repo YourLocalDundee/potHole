@@ -380,7 +380,8 @@ Step one of PLAN-NO-NODE.md's order: the server as it is (Next.js on Node), move
     Tested 2026-10-17: a hand-run Jane refresh was followed by a 15.2 MB backup. The 03:30 cron job was removed;
     `~/docker/pothole/backup.sh` is still there for a backup by hand.
   - **Copy off minime:** `deploy/pc/pull-backup.ps1`, run by the Windows task "potHole backup copy" every 30
-    minutes (no end date; it runs a missed check when the PC is back on; hidden window). It copies minime's newest
+    minutes (no end date; it runs a missed check when the PC is back on). It starts through `conhost.exe --headless`, since PowerShell's
+    hidden window still flashed a terminal on screen every 30 minutes (Joseph noticed it, 2026-10-19). It copies minime's newest
     dump to `D:\Backups\potHole` only when it's newer than what's there. So a new backup arrives
     within half an hour, and a failed copy is tried again every 30 minutes. It keeps 7 and logs to `pull.log`.
     It uses Windows' own ssh/scp with Joseph's key. Moved off the desktop (OneDrive) on 2026-10-19: "put them in my

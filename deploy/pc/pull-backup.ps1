@@ -3,6 +3,7 @@
 # Scheduler runs this every 30 minutes: it copies only when minime has a newer backup than the folder, so a new one
 # arrives within half an hour, and a copy that fails (PC off, minime unreachable) is tried again every 30 minutes
 # until it works. Keeps the last 7 (a week). Log: pull.log in the same folder.
+# The task starts it with `conhost.exe --headless powershell.exe ... -File <this>` so no window flashes on screen.
 #   Run by hand:  powershell -ExecutionPolicy Bypass -File D:\Projects\potHole\deploy\pc\pull-backup.ps1
 $ErrorActionPreference = "Stop"
 $Host_ = "joe@10.10.10.10"
