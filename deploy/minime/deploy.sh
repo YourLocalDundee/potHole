@@ -15,7 +15,7 @@ cd "$(dirname "$0")/../.."
 echo "Building on minime..."
 tar --exclude=./node_modules --exclude=./.next --exclude=./.cache --exclude=./release --exclude=./desktop/dist \
     --exclude=./desktop/app/node_modules --exclude=./mobile/node_modules --exclude=./mobile/android     --exclude=./mobile/dist --exclude=./mobile/dist-web --exclude=./valhalla --exclude=./testdata \
-    --exclude=./research --exclude=./.env --exclude=./tsconfig.tsbuildinfo -czf - . \
+    --exclude=./research --exclude=./.env --exclude=./tsconfig.tsbuildinfo --exclude=./.git -czf - . \
   | ssh "$HOST" 'docker build -q -f deploy/bun/Dockerfile -t pothole-server:latest -'
 scp -q deploy/minime/docker-compose.yml "$HOST:docker/pothole/docker-compose.yml"
 
