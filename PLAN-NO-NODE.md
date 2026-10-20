@@ -1,6 +1,7 @@
 # Planning brief: potHole without an always-on Node server on the desktop
 
-Written 2026-10-17 for a planning session (Claude cowork). Nothing here is decided. Joseph asked:
+Written 2026-10-17 for a planning session (Claude cowork). Since decided and built: potHole runs on minime on Bun, and
+the phone's backup mode is done (see "Phone backup"). The rest is the original brief. Joseph asked:
 "can we find a way to plan how to get this running without node since its cpu hungry running always on
 desktop?" The plan should answer that and go back to Joseph for a decision before anything is built.
 
@@ -173,7 +174,8 @@ containers (`docker stats`). The numbers decide between option 4 (one busy part)
 ## Phone backup (Joseph, 2026-10-17)
 
 Built 2026-10-17 (app 0.2.0): items 1 (switching, with `/api/health`), 2 (the database opens only when needed) and
-8 (the pretend switch). Not built yet: 3 (downloaded areas), 4 (tests on both databases), 6 (cart and trips
+8 (the pretend switch). Built since: 6 (the cart, 2026-10-17; trips, 2026-10-18), and 3, 4 and 7 (downloaded areas,
+tests on both databases, routes with no internet; 2026-10-19, app 0.4.5). Was not built yet: 3, 4, 6 (cart and trips
 sync) and 7 (routes on the phone). Item 5: Jane answered curl and Dutchie answered Perl from minime; neither has
 been tried from a real phone.
 

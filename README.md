@@ -2,66 +2,50 @@
 
 Compares dispensary menu prices inside an area you pick on a map, with a travel distance and a state lock.
 
-There are three ways to run it:
+potHole runs on minime (a home server) at **https://pothole.minijoe.dev**. Use it two ways:
 
-- **Android app.** Works on its own, over Wi-Fi or mobile data. It keeps its own database on the phone
-  and pulls menus straight from the sources, so it doesn't need your computer.
-- **Windows app.** The same screens on your PC, with its own database (in Docker).
-- **From source,** for development.
+- **Android app.** Gets everything from minime over Wi-Fi or mobile data. When minime can't be reached, it uses
+  its own database and fetches menus itself, and it can keep areas on the phone for trips with no signal.
+- **In a browser,** or installed from Chrome or Edge as its own app window.
 
-The phone and the PC don't share data: each has its own menus, saved searches and settings.
+Anyone with the app or the address can use it: no account, no key. Each phone or browser has its own private
+profile for saved searches, alerts, the cart and trips.
 
-The [user guide](#user-guide) below explains every screen.
+The [user guide](#user-guide) below explains every screen. How it's built and run: [From source](#from-source),
+[On minime](#on-minime-home-server), and `HANDOFF.md`.
 
 ## Android app
 
-Install `release/potHole-0.3.3.apk` on the phone (or open `https://pothole.minijoe.dev` on the phone and use
-**Settings > Get the app**) (about 29 MB). Allow installing from your file manager
-or browser when Android asks. It installs over the earlier potHole app and keeps its data.
+Install `release/potHole-0.4.7.apk`, or open `https://pothole.minijoe.dev` on the phone and use **Settings > Get
+the app** (about 29 MB). Allow installing from your browser or file manager when Android asks. It installs over an
+earlier potHole app and keeps its data.
 
-**That's all.** Anyone who installs the app can use it: it gets menus, searches and trips from potHole on minime
-(`https://pothole.minijoe.dev`) over Wi-Fi or mobile data, with no key or sign-in. When minime can't be reached,
-or its menus are more than a day old, a yellow line at the top says the phone is using its own data, and it
-refreshes menus itself until minime is back. **Settings > Server > Pretend minime is down** tries that before a
-trip. The **Owner key** there is only for the server owner (removing refresh areas, server-wide settings).
-The same address works in a browser.
+That's all: it uses minime right away.
 
-**On its own (no server set):**
+- **When minime is down:** if minime can't be reached, or its menus are more than a day old, a yellow line at the
+  top says the phone is using its own data. Then it refreshes menus itself until minime is back.
+- **Trying it out:** **Settings > Server > Pretend minime is down** tries that mode before a trip.
+- **Keep this area offline,** under the results after a search (up to 100 stores), stores that area's menus,
+  deals and drive times on the phone. Searches and trips there then work with no internet. **Settings > Offline
+  areas** lists them, with **Update**, **Check against minime** and **Remove**.
 
-1. Open potHole. The first start takes about 10 seconds while it sets up its database.
-2. Press **Set up data**, then **Load them** to download the US state outlines (once, about 9 MB). The
-   "stay inside state" lock needs them.
-3. Go to **Search**, type a city or ZIP (or press **Use my location**), and press **Search**. An area with
-   no stores yet shows **Load stores and menus here**. Press it, wait about a minute for every 10 stores,
-   then search again.
+How the phone gets things when it's on its own:
 
-How the phone app works:
-
-- **Menus** come from Weedmaps, fetched by the phone with the honest User-Agent
-  `potHole/0.1 (personal price comparison)`, along with Weedmaps' deals feed. Leafly adds stores, hours and
-  deals, and menus for stores that have none on Weedmaps (not yet tried from a phone).
-- **Drive times, drive-time areas and trip routes** come from the public Valhalla server run by
-  FOSSGIS e.V. for OpenStreetMap (`valhalla1.openstreetmap.de`). Your search area and the stores' locations
-  are sent there. It's free and has fair-use limits, so potHole only asks when you search or plan a trip.
+- **Menus:** from Dutchie, Weedmaps, Jane and Leafly, fetched by the phone with the honest User-Agent
+  `potHole/0.1 (personal price comparison)`.
+- **Drive times and routes:** from the kept areas' drive times, else the public Valhalla server (FOSSGIS e.V.).
 - **Maps** come from OpenFreeMap, and **place search** from Photon (komoot) and Zippopotam.us.
-- **Mobile data.** Loading and refreshing menus uses mobile data when you're not on Wi-Fi. Searching
-  uses the menus already on the phone.
-- **Storage.** About 130 MB with one area of 11 stores loaded. It grows with every area you load.
-- **Refreshes** happen only while the app is open; Android pauses it in the background. Each area
-  refreshes once a day when it's due.
-- **Not in the phone app:** Share and CSV export. The report photo opens the gallery, not the camera.
+- **Mobile data:** loading menus uses mobile data when you're not on Wi-Fi.
+- **Refreshes** run only while the app is open.
 
 ## On a computer
 
-Open `https://pothole.minijoe.dev` in Chrome or Edge and choose **Install potHole**: the install icon in the
-address bar, or **Settings > Get the app**. It opens in its own window from the Start menu or the desktop, and
-gets everything from minime, so nothing runs in the background on the computer. Anyone can use it; nothing to
-sign in to.
+Open `https://pothole.minijoe.dev` in Chrome or Edge and choose **Install potHole**: the install icon in the address
+bar, or **Settings > Get the app**. It opens in its own window and gets everything from minime, so nothing runs in
+the background on the computer.
 
-Each phone or browser keeps its own saved searches and alerts. To have yours on another device, copy the code
-in **Settings > Your profile** and enter it there.
-
-The old Windows app (`release/potHole-Setup-0.1.0.exe`, its own server and Docker Desktop) is retired.
+To have your saved searches, cart and trips on another device, copy the code in **Settings > Your profile** and enter
+it there with **Use this code here**.
 
 ## User guide
 
@@ -69,102 +53,116 @@ The old Windows app (`release/potHole-Setup-0.1.0.exe`, its own server and Docke
 
 | Screen | What it's for |
 |---|---|
-| **Search** | Pick an area and what you want, compare prices, plan a shopping trip |
+| **Search** | Pick an area and what you want, compare prices and store deals, add items to a trip |
 | **Saved** | Searches you saved, their alerts, and the daily or weekly digest |
+| **Trips** | Finished trips: what each cost, what you paid, what you saved, receipt photos, totals by month |
 | **Alerts** | Price alerts from your saved searches |
-| **Reports** | Typical prices by state and city, price changes by weekday, store changes, state programs |
-| **Review** | Price reports you filed: accept, reject or reopen them |
-| **Products** | Listings merged as the same product, and merging more |
-| **Data** | The areas kept up to date, refreshing them, and a report for every refresh |
-| **Settings** | Which price counts, your discounts, deals you qualify for, tax rates, the refresh schedule |
+| **Reports** | The price trend, potHole's prices against WeedBuddy's, typical prices by state and city, price changes by weekday, store changes, state programs |
+| **Data** | What's loaded and kept fresh, the refreshes running and waiting, their reports, and the accuracy checks |
+| **Settings** | Which price counts, deals you qualify for, your discounts, your profile, getting the app, and (in the phone app) the server and offline areas |
 
 On a phone the screen names scroll sideways in the top bar.
 
 ### Find the cheapest price near you
 
-1. **Where.** Type a city, address or ZIP and pick it from the list, or press **Use my location**. You can
-   also mark the map yourself:
+1. **Where.** Type a city, address or ZIP and pick it from the list, or press **Use my location**. You can also mark
+   the map yourself:
    - **Pin** drops a point.
    - **Shape** draws an area corner by corner; tap the first corner to close it.
-   - **Freehand** draws with your finger or mouse; the shape closes when you come back to the start.
-   - **Edit** moves a shape or its corners. **Look** lets you tap store pins.
+   - **Freehand** draws with your finger or mouse.
+   - **Edit** moves a shape or its corners.
 
-   **Undo**, **Redo** and **Clear** work while drawing and after. Turn on **Several areas** to search
-   more than one place at once.
-2. **How far.** Pick **Miles** (a straight-line distance from your pin or shape), **Drive minutes** (the
-   area you can drive to in that time), or **Nearest stores** (the closest N stores, however far). A dashed
-   outline on the map shows the area, with its size and how many stores are in it.
-3. **Stay inside state.** Pick your state to search only stores in it. Use this when you're traveling and
-   must buy in-state. The search area is cut at the state line, and trips that cross it are flagged.
-4. **Buying as.** **Medical card holder** shows items listed for medical patients; **Recreational** shows
-   recreational items.
-5. **What.** Type what you want in the top box, like `live rosin 1g under 30`, `sativa eighth over 25% thc`
-   or `concentrate under $10/g`, and press **Go**: the filters fill themselves in. Or set the filters by
-   hand:
-   - **Products:** type, size, concentrate or vape type, and strain type.
-   - **Infused flower and pre-rolls:** show all, only infused, or hide infused.
-   - **Name, strain or brand.**
-   - **Max price, Max $/gram, Min THC %.**
-   - **On sale only, Open now,** and **Hide prices with data problems.**
+   **Undo**, **Redo** and **Clear** work while drawing and after. Tick **Several areas** to search more than one
+   place at once.
+2. **How far.** Pick one:
+   - **Miles:** a straight-line distance from your pin or shape.
+   - **Drive minutes:** the area you can drive to in that time.
+   - **Nearest stores:** the closest N stores, however far.
 
-   The number next to a choice is how many prices it has in the area.
-6. Press **Search**.
+   The map shows the area, with its size and how many stores are in it.
+3. **Stay inside state.** Pick your state to search only stores in it. Use this when you're traveling and must buy
+   in-state. The area is cut at the state line, and the map outlines that state in green and dims the rest.
+4. **Show street cameras and plate readers on the map** (optional):
+   - mapped cameras from OpenStreetMap, with plate readers in red;
+   - Flock Finder's *suspected* spots in orange (guesses from WiFi sightings);
+   - with a planned trip, the cameras along its route.
+
+   **Add or fix it on OpenStreetMap** reports one.
+5. **Buying as.**
+   - **Medical card holder** shows medical items and recreational ones too (marked R).
+   - **Recreational (no card)** shows recreational items only.
+6. **What.** Type what you want in the top box and press **Go**, and the filters fill themselves in. For example:
+   `live rosin 1g under 30`, `sativa eighth over 25% thc`, `concentrate under $10/g`, `no shake`, or `top shelf`.
+   Or set them by hand under **Products**. Each fold says how many of its filters are set:
+   - Product type, Size, Flower kind, Shelf, Concentrate type, Vape type, Strain type, Infused, Terpenes.
+   - Name, strain or brand.
+   - Price and THC.
+
+   **Size** also shows the state's purchase limits. The number next to a choice is how many prices it has in the
+   area.
+7. Press **Search**.
 
 **Brands, stores and deals** narrows the results:
-
 - Tap a brand or store to show only that one, or **×** to hide it.
-- **Store offers** keeps only stores with storefront, pickup or delivery.
-- **Deals** keeps only BOGO, bundle, % off, $ off, loyalty or sale deals.
+- **Store offers** keeps stores with storefront, pickup or delivery.
+- **Deals** keeps items on a BOGO, bundle, % off, $ off, loyalty or sale deal.
 
-**Sorting and price** sets the sort order: price per gram, price, price after tax, price per 100 mg THC,
-best deal, distance, drive time, or price then distance. **Show each product once** groups the same product
-across stores. **Drive minutes to each store** adds drive times.
+**Sorting and price** sets the sort order. **Show each product once** groups the same product across stores, and
+**Drive minutes to each store** adds drive times. You can also sort by tapping a column header; tap again to
+reverse it.
 
 ### Read the results
 
-Each row is one product at one size at one store.
+Each row is one product at one size at one store. Rows are tinted by who can buy them: **M** medical, **R**
+recreational.
 
-- **Store:** whether it's open now (on a computer, hover for the week's hours), medical or recreational,
-  and **navigate**, which opens Google Maps directions. *Paid listing* means the store pays the source for placement; it
-  doesn't change potHole's ranking.
-- **Price:** the price that counts. By default that's the sale price, minus your discounts and deals you
-  qualify for, or a newer price someone reported. *menu* is the listed price; *was* is the price before a
-  sale.
-- **$/g and $/100 mg THC:** what the price comes to per gram and per 100 mg of THC. *Typical* is the area's
-  median for that type and size.
-- **After tax:** the price with the tax rates from Settings.
-- **Deal:** a score from 0 to 100 for how good the price is, with the main reason under it (cheaper than
-  typical, on sale, lowest in N days, and so on). On a computer, hover for every reason.
-- **Source:** which app the price came from and how old it is. *Trust* is how far to believe it; below
-  70% it's shown in red. On a computer, hover over it for the reasons. **check it** opens the item on the source's menu.
-- **Notes:** data problems, such as a price far off the median or a size that doesn't match the name.
-- **Report:** tell potHole a price is wrong (see [Report a wrong price](#report-a-wrong-price)).
+- **Store:** open now (hover for the week's hours), distance or drive time, and **navigate** (Google Maps
+  directions). *Paid listing* means the store pays the app for placement; potHole's order ignores it.
+- **Size:** with "3 left" or "sold out" when the store shows stock (Dutchie). A size over the state's purchase limit
+  is marked.
+- **Price:** the price that counts. By default that's the sale price, minus your discounts and deals you qualify for.
+  *was* is the price before a sale.
+- **$/g and $/100 mg THC:** what the price comes to per gram and per 100 mg of THC.
+- **After tax:** an estimate with the store's state and local taxes.
+- **vs. nearby:** how far under or over the typical price nearby, as a percent. Hover for the reasons.
+- **Source:** which app the price came from and how old it is. *Trust* is how far to believe it; under 70% it's red.
+  **check it** opens the item on the source's menu.
+- **Notes:** data problems, such as a price far off the typical one or a size that doesn't match the name. **Hide
+  prices with data problems** (under Price and THC) leaves them out.
 
-On the map, store pins are colored green to red by each store's cheapest match. Tap a pin to show only that
-store, hide it, or list its items.
+On the map, store pins are colored green to red by each store's cheapest match. Tap a pin for the store's hours and
+deals, with **Its prices**, **Only this store** and **Hide store**.
+
+**Store deals** (next to **Products** above the results) lists every deal the stores in the area offer: bundles,
+BOGO, % or $ off, loyalty, and deals for veterans, seniors or first-time patients. You can search the list, filter it
+by kind, and see which deals end today or soon.
 
 Tap a product's name for its **product page**:
-
 - every store's price for the same product, at any size;
-- its price history at this store;
-- **Might be the same product:** listings that look like it, from a similar name or the same photo. Press
-  **Merge** if one is the same product, so their prices are compared together. Merges are listed (and can
-  be undone) on the **Products** screen.
+- its price history at that store;
+- listings that might be the same product.
 
 ### Plan a shopping trip
 
-Under the results, **Shopping list trip** finds the cheapest way to buy a list:
+1. Press **Add to trip** on a result, or on a store's price on a product page. **Add the cheapest** and **Add the
+   closest** there let potHole pick the store. The cart lists items by store with a total, and warns when the trip
+   goes over the state's purchase limits.
+2. Pick a **Start**: the center of the search area, **Use my location**, or **Pick on map**.
+3. Press **Plan route**.
+   - The stops come in the fastest order, with what to buy at each.
+   - You get the drive time and miles, and when to leave so every store is open. If today doesn't fit, it tries
+     tomorrow.
+   - With a state locked, a route that leaves the state is flagged.
+4. On the way:
+   - Tick items off as you buy them.
+   - **navigate** opens a stop in Maps, and **Open the whole trip in Maps** opens the route.
+   - **Re-plan from here** plans the stops left from where you are.
+5. The **bill** shows each store's subtotal, estimated tax and total, what the sales took off, and how far under the
+   typical prices the trip is. Fill in **Paid** with each receipt's total.
+6. **Finish trip and save the bill** keeps it on the **Trips** screen. Add a receipt photo there; on the phone it opens
+   the camera.
 
-1. Add each item: type, size, and optionally a concentrate or vape type and a name, strain or brand.
-2. Pick a **Start**: **Use my location**, **Pick on map**, or the center of the search area.
-3. Set **Most stores to visit**, **Minutes inside each store**, and when you'll leave (blank means now).
-4. Press **Plan trip**.
-
-Each option shows its total cost, the stops in the fastest order, the drive time and miles, and when to
-leave so you reach every store while it's open with your shopping done before it closes. If nothing fits
-today it tries tomorrow. It also shows how much it saves against the best single store. **navigate** opens
-one stop in Google Maps; **Open the whole trip in Maps** opens the route. Prices with data problems are
-left out of trips. With a state locked, routes that leave the state are flagged and listed last.
+The cart and your trips follow your profile to your other devices.
 
 ### Save a search and get alerts
 
@@ -172,110 +170,91 @@ left out of trips. With a state locked, routes that leave the state are flagged 
 2. On the **Saved** screen, choose **Alert me when**:
    - the lowest price is new;
    - the price drops by a percentage you set;
-   - something new matches (a brand or strain shows up);
+   - something new matches;
    - the cheapest store changes.
-3. Alerts are checked after every refresh, or press **Check alerts now**. They show on the **Alerts**
-   screen and as a number on its tab. The Windows app also shows a Windows notification.
+3. Alerts are checked after refreshes, or press **Check alerts now**. They show on the **Alerts** screen and as a
+   number on its tab.
 
-**Run** puts a saved search back on the Search screen and runs it. **Today's digest** and
-**This week's digest** list each saved search's best deals now and its alerts from the day or week.
+**Run** puts a saved search back on the Search screen and runs it. **Today's digest** and **This week's digest** list
+each saved search's best deals and its alerts.
 
-### Report a wrong price
+### Reports
 
-Press **Report** on a row and pick what's wrong:
+- **Price trend:** whether the same items' prices are going up or down, by category, for the whole US or one state.
+  The chart starts at 100, so 102 means 2% higher. New stores being loaded don't move it.
+- **Median eighth against WeedBuddy:** potHole's typical eighth next to WeedBuddy's published one, for the states and
+  cities WeedBuddy covers. It's a check on potHole's prices.
+- **Median price per gram** by state and city, **price changes by weekday**, **store openings and closings**, and
+  **state programs**.
 
-- you saw a different price;
-- the price or the size is wrong;
-- it's not in stock;
-- something else.
+### What's loaded (Data screen)
 
-You can add the price you saw, a note and a shelf or receipt photo. Reports are listed on the **Review**
-screen:
+- **Areas kept up to date:**
+  - each area's source, how often it refreshes, when it last did, and when it will next;
+  - **Refresh now** queues one;
+  - what's running and waiting, with the time left.
+- **Load stores and menus here,** on the Search screen, loads an area that has nothing yet from all four apps:
+  Dutchie, Weedmaps, Jane and Leafly. The map shows it while it loads.
+- **Refresh runs:** every refresh, with how many stores worked. **Report** shows its log and failures. *Kept last
+  menu* means the app didn't answer, so the store's previous menu was kept.
+- **Accuracy checks:** each day, potHole fetches 10 random stores' menus fresh and compares them with what it shows.
+  It also checks one random town's store list. A score per app, and what didn't match.
 
-- **A price you saw** counts right away: it's used as that item's price for 14 days, or until the
-  store's menu price changes. **Reject** it if it was a mistake.
-- **Other reports** wait for you. **Accept** hides that price while the store's menu still shows it.
-- **Reopen** undoes a decision.
-
-### Keep menus up to date (Data screen)
-
-- **Getting started** shows until menus are loaded.
-- **Areas kept up to date** lists each area with how often it refreshes, when it last did, and when it will
-  next. **Refresh now** refreshes one right away (one refresh runs at a time). The checkbox turns its
-  schedule off, and **Remove** drops it.
-- **Add an area** takes a Weedmaps box (`minLat,minLon,maxLat,maxLon`) or Leafly towns. Usually it's
-  easier to search a place and press **Load stores and menus here** on the Search screen.
-- **Refresh runs** lists every refresh with how many stores worked. **Report** shows its log and any
-  failures. *Kept last menu* means the source didn't answer, so the store's previous menu was kept.
+minime keeps Oklahoma, Missouri and Michigan fresh every 12 hours. Other states refresh weekly while someone is
+searching them, and every two weeks otherwise.
 
 ### Settings
 
-- **Which price counts:** best (sale price, minus your discounts and deals you qualify for), the menu
-  price, or the regular price ignoring sales.
-- **Deals I qualify for:** veterans and military, seniors, first-time patients, industry workers,
-  students, medical card holders. Store deals for these groups come off the price when ranking.
-- **My discounts:** a patient-card, loyalty or employee discount, at one store, for one brand, or
-  everywhere.
-- **Tax rates:** state, county, city and cannabis taxes used for **After tax**. Oklahoma's state sales
-  tax and 7% medical excise are filled in.
-- **Menu refresh:** turn the daily refresh off, or spread each refresh's stores over more minutes.
+- **Which price counts:** best (sale price, minus your discounts and deals you qualify for), the menu price, or the
+  regular price ignoring sales.
+- **Deals I qualify for:** veterans and military, seniors, first-time patients, industry workers, students, medical
+  card holders. Those deals come off the price when ranking.
+- **My discounts:** a patient-card, loyalty or employee discount, at one store, for one brand, or everywhere.
+- **Your profile:** the code that puts your saved searches, cart and trips on another device.
+- **Get the app** (on a computer), and in the phone app **Server** and **Offline areas**.
 
-Price choices and discounts are kept on each device. Tax rates and the refresh schedule are kept in that
-device's database.
+These choices are kept on each device.
 
 ### When you travel
 
 1. On the Search screen, find where you are (**Use my location**) or where you're going.
 2. Set **Stay inside state** to that state.
-3. Press **Search**. If no stores are loaded there yet, press **Load stores and menus here**, wait, and
-   search again.
-4. Use **Drive minutes** or **Nearest stores** to keep it close, and **Plan trip** to see when to leave.
-
-The phone app does all of this over mobile data. The Windows app's drive times only cover the state its
-road map is for. Change it with **potHole → Road map for drive times**.
+3. Press **Search**. If no stores are loaded there yet, press **Load stores and menus here**, wait, and search again.
+4. Use **Drive minutes** or **Nearest stores** to keep it close, and plan the trip from the cart.
+5. Going somewhere with no signal: press **Keep this area offline** first (phone app).
 
 ### Troubleshooting
 
-- **"No stores are loaded in this area yet."** Press **Load stores and menus here**, or add the area on
-  the Data screen.
-- **"A refresh is already running."** Only one refresh runs at a time. Wait for it, and watch it on the
-  Data screen.
-- **No drive times, or "Can't reach the routing server".**
-  - Phone: needs an internet connection. Try again in a minute; the public server limits how often it
-    answers.
-  - Windows app: the road map may still be building (about 10 minutes after the first start), or the
-    place is outside the state its map is for.
-- **A store's menu is old.**
-  - Check the store's row on the Data screen's **Report**.
-  - *Kept last menu* means the source didn't answer.
-  - Some stores aren't on Weedmaps at all; HANDOFF.md lists the ones near Miami, OK.
-- **The phone app restarts after being in the background.** Android closes apps that use a lot of memory
-  while they're out of sight, and potHole's database is large. It comes back to your last search. A
-  refresh that was running is marked failed and runs again a few minutes after you reopen the app.
-- **The Windows app won't start.** Docker Desktop must be installed. **Logs** on the loading screen opens
-  the log folder.
+- **"No stores are loaded in this area yet."** Press **Load stores and menus here**, and watch it on the Search screen
+  or the Data screen.
+- **No drive times, or "Can't reach the routing server."** minime's routing server and the public one were both out of
+  reach. Try again in a minute. In a kept offline area, the phone uses its own drive times.
+- **A store's menu is old.** Check its refresh on the Data screen. *Kept last menu* means the app didn't answer, and
+  some stores are on no app at all (they come from the state's license list, without a menu).
+- **The phone app restarts after being in the background.** Android closes apps that use a lot of memory while they're
+  out of sight. potHole comes back to your last search.
 
 ## From source
 
-Needs Node 22+ and Docker Desktop.
+Needs Node 22+ and Docker Desktop (for a local Postgres and Valhalla).
 
 ```powershell
 copy .env.example .env
 docker compose up -d          # Postgres + PostGIS on 5432, Valhalla routing on 8002
 npm install
-npm run migrate               # brings an existing database up to date (safe to run any time)
+npm run migrate               # brings a database up to date (safe to run any time)
 npm run load-states           # state outlines, run once
 npm run ingest -- weedmaps --bbox 36.0,-96.6,37.1,-94.4
 npm run ingest -- leafly --state oklahoma --towns miami,grove,vinita,nowata,bartlesville
-npm run ingest -- dutchie --bbox 36.0,-96.6,37.1,-94.4    # Dutchie stores, specials, menus (needs curl)
-npm run ingest -- jane --bbox 36.7738,-93.8364,37.6442,-92.7482   # Jane stores, specials, menus (needs curl)
-npm run ingest -- websites --bbox 36.0,-96.6,37.1,-94.4   # what store websites run on; Dutchie-run menus
+npm run ingest -- dutchie --bbox 36.0,-96.6,37.1,-94.4    # Dutchie stores, specials, menus (needs curl or Perl)
+npm run ingest -- jane --bbox 36.7738,-93.8364,37.6442,-92.7482   # Jane stores, specials, menus
+npm run ingest -- websites --bbox 36.0,-96.6,37.1,-94.4   # store websites: Dutchie links, Sweed and Shopify menus
 npm run ingest -- omma --state oklahoma   # checks the license numbers potHole has in OMMA Verify
 # A whole state (any state): its bounding box, kept to the state's outline with --in-state.
 npm run ingest -- weedmaps --bbox 41.6961,-90.4181,48.2388,-82.4135 --in-state MI
 npm run ingest -- dutchie --bbox 35.9957,-95.7747,40.6136,-89.0988 --in-state MO
-npm run ingest -- leafly --state new-mexico --in-state NM   # Leafly's state page lists every store; no towns needed
-npm run ingest -- registry --in-state MO   # the state's own license list (MO, MI, OK so far)
+npm run ingest -- leafly --state new-mexico --in-state NM   # Leafly's state page, plus its town pages past 300 stores
+npm run ingest -- registry --in-state MO   # the state's own license list (MO, MI, OK, NY, CT, MA, WA, CA)
 npm run dev                   # http://127.0.0.1:3000 (this machine only; other devices use npm run lan)
 npm run lan                   # optional: lets a phone's browser reach this server (prints its address and key)
 ```
@@ -283,97 +262,106 @@ npm run lan                   # optional: lets a phone's browser reach this serv
 The first time the `valhalla` container starts, it builds its road map from the `.osm.pbf` files in
 `valhalla/custom_files` (Oklahoma's, `oklahoma-latest.osm.pbf`, to start), which takes a few minutes for one state.
 To add states, download each state's `.osm.pbf` from https://download.geofabrik.de/north-america/us.html into the
-same folder, next to the ones already there (it builds from all of them, so trips can cross state lines), delete
-`valhalla/custom_files/valhalla_tiles.tar` so the map is built again, and run `docker compose restart valhalla`. For
-the whole country use `us-latest.osm.pbf` alone (about 12 GB, and 4 to 5 hours and 8 GB of memory to build; minime's
-build is described in HANDOFF.md, "Valhalla on minime"). `docker compose logs -f valhalla` shows the build. A state
-missing from the local map falls back to the public routing server (`VALHALLA_FALLBACK_URL`).
+same folder, delete `valhalla/custom_files/valhalla_tiles.tar` so the map is built again, and run
+`docker compose restart valhalla`. For the whole country use `us-latest.osm.pbf` alone (about 12 GB, 4 to 5 hours and
+8 GB of memory to build; minime's build is in HANDOFF.md, "Valhalla on minime"). A place missing from the local map
+falls back to the public routing server (`VALHALLA_FALLBACK_URL`).
 
 `--bbox` is `minLat,minLon,maxLat,maxLon`. Other ingest options:
 
 - `--area file.geojson` keeps only stores inside that file's polygons.
 - `--no-menus` loads stores without menus.
 - `--cache-hours 6` reuses source responses fetched in the last 6 hours.
-- `--no-schedule` leaves the area out of the daily refresh.
+- `--no-schedule` leaves the area out of the scheduled refreshes.
 
-Every area you ingest is refreshed daily while the server runs. Set `POTHOLE_SCHEDULER=off` to turn that
-off.
+Every area you ingest is refreshed on a schedule while the server runs. Set `POTHOLE_SCHEDULER=off` to turn that off.
 
 Other commands:
 
 | Command | What it does |
 |---|---|
+| `npm run typecheck`, `npm run lint` | Type check and lint |
 | `npm run eval-matching` | Store matching against the hand-checked test list (precision and recall; `-- --sweep` tries other thresholds) |
 | `npm run rekey` | Recomputes product keys after changing how they're made, without fetching menus again |
 | `npm run explain-search -- '<search json>' [--plan]` | Times a search step by step, optionally with the database's query plan |
 | `npm run icons` | Redraws the app icons |
-| `npm run build:desktop` | Builds the Windows installer into `release/` (`-- --no-pack` stages it; `npm run desktop` then runs it unpacked) |
-| `cd mobile && npm install && npm run apk` | Builds the signed Android APK into `release/` (needs JDK 21 and the Android SDK, platform 36) |
+| `cd mobile && npm install && npm run apk` | Builds the signed Android APK into `release/` and `public/downloads/` (needs JDK 21 and the Android SDK, platform 36) |
+| `cd mobile && npm run build:web` | Builds the web page the Bun server serves (`mobile/dist-web`) |
 | `cd mobile && npx vite` | Runs the phone app in a browser for development, with its own database. `window.potholeApi(path, init)` calls its API from devtools |
 
-The APK build makes a signing key the first time (`mobile/pothole-release.jks`, password in
-`mobile/keystore.properties`). Both are kept out of git. Back them up: Android only installs an update
-signed with the same key.
+The APK is signed with `mobile/pothole-release.jks` (password in `mobile/keystore.properties`). Both are kept out of
+git, with a copy on minime's SECRETS thumb drive (`minime-secrets/pothole/`): Android only installs an update signed
+with the same key.
 
-**Scripts and agents** can call `GET /api/v1/search?lat=36.87&lon=-94.88&miles=15&q=...` on the Windows app
-or a source server. It takes `fields=` and `format=json|jsonl|csv`, and returns errors as JSON with a code.
-The file's comments list every parameter.
+**Scripts and agents** can call `GET /api/v1/search?lat=36.87&lon=-94.88&miles=15&q=...`. It takes `fields=` and
+`format=json|jsonl|csv`, and returns errors as JSON with a code. The file's comments list every parameter.
+
+The old Windows app (`desktop/app/`, `npm run build:desktop`, `release/potHole-Setup-0.1.0.exe`) is retired.
 
 ## On minime (home server)
 
-`deploy/minime/` runs potHole's server and database in Docker on a Linux machine. Only the gateway port
-(8380) is reachable. With `POTHOLE_OPEN=1` (minime) anyone can use it without the access key, except for the
-owner's changes; without it, every request needs the key. `deploy/minime/valhalla-compose.yml` is minime's
-own routing server; the public one is the backup.
+`deploy/minime/` runs potHole in Docker on minime: Postgres 18 with PostGIS, and the Bun server (`deploy/bun/`) as two
+containers, `pothole-server-1` (web) and `pothole-worker-1` (refreshes, backups, accuracy checks, the price trend).
+Only the gateway port (8380) is reachable, behind Caddy at `https://pothole.minijoe.dev`.
+`deploy/minime/valhalla-compose.yml` is minime's own whole-US routing server; the public one is the backup.
 
 ```bash
-docker build -f deploy/bun/Dockerfile -t pothole-server .         # from the project folder (or deploy/minime/deploy.sh)
-cd deploy/minime && cp .env.example .env                           # fill in the two secrets
-docker compose up -d
+bash deploy/minime/deploy.sh          # from the PC: builds on minime, restarts the server, then the worker
+bash deploy/minime/deploy.sh --web    # the server only
 ```
 
-The server there is Bun (`deploy/bun/server.ts`), not Next: it answers the same `src/app/api` routes and serves
-the web page built with `cd mobile && npm run build:web`. `npm run dev` (Next) is still the way to work on it.
+The full deploy waits up to 15 minutes for running refreshes before it restarts the worker.
 
-On minime it's `https://pothole.minijoe.dev` through Caddy. The owner opens it once with `?key=<access key>`
-to be remembered for the owner-only changes.
+- **Open to everyone:** `POTHOLE_OPEN=1` lets anyone in without the access key, except for the owner's changes
+  (`OWNER_ONLY` in `src/lan/proxy.ts`). Only scripts with the key reach those; the app has no owner screens.
+- **The Bun server** answers the same `src/app/api` routes as `npm run dev` (Next), and serves the web page built
+  with `cd mobile && npm run build:web`.
+- **Backups:**
+  - every 24 hours, into `/srv/media/backups/pothole` on minime (7 kept);
+  - `deploy/pc/pull-backup.ps1` copies the newest to `D:\Backups\potHole` on the PC every 6 hours.
 
 ## Layout
 
-- `db/schema.sql`: the tables.
-  - It runs automatically the first time the database container starts.
-  - `npm run migrate` and the Windows app run it on every start.
-  - The phone app runs it when it changes.
+- `db/schema.sql`: the tables. Every server start runs it, and so does the phone app when it changes; it's safe to
+  run again.
 - `src/ingest/`:
-  - one adapter per source;
+  - one adapter per source: `dutchie.ts`, `weedmaps.ts`, `jane.ts`, `leafly.ts`, `websites.ts`, `registry.ts`,
+    `omma.ts`;
   - `save.ts`: store matching, menus, price history, snapshots, events and price flags;
   - `run.ts`: one ingest run and its report;
-  - `http.ts`: polite fetching; `http-cache.ts`: the response cache.
-  - `websites.ts`: what a store's own website runs on, and reading Dutchie storefront products from it.
-  - Dutchie requests go through curl (`curlFetch` in `src/lib/net.ts`): Dutchie answers curl and refuses
-    Node's fetch. curl comes with Windows 10 and later and with Linux.
+  - `http.ts`: polite fetching (pace per site, slowing down and resting when a site refuses); `http-cache.ts`: the
+    response cache.
 - `src/lib/`:
   - `normalize.ts`: sizes, price per gram, price per 100 mg THC, address matching;
   - `products.ts`: product keys, name splitting, multipacks;
   - `deals.ts`: deal types;
-  - `net.ts`: requests to other sites.
-- `src/server/search.ts`: the search (area, stores, prices, typical prices, deal scores, facets). Next to it
-  are `alerts.ts`, `scheduler.ts` and `setup.ts`.
-- `src/app/api/`: the API routes. `src/proxy.ts` keeps other websites from changing data.
-- `src/lib/trip.ts`: store-set and route-order logic. `src/lib/hours.ts`: store hours and time zones.
-  `src/lib/valhalla.ts`: drive times, drive-time areas and routes.
-- `src/components/`: the screens, shared by the web page, the Windows app and the Android app.
-- `src/lan/proxy.ts`: the gateway a phone's browser connects through (it checks the access key).
-- `desktop/app/`: the Windows app (Electron).
+  - `limits.ts`: state purchase limits;
+  - `bill.ts`: the trip's bill;
+  - `trip.ts`: store sets and route order;
+  - `hours.ts`: store hours and time zones;
+  - `valhalla.ts`: drive times, drive-time areas and routes;
+  - `net.ts`: requests to other sites (Node's fetch, then curl or Perl for sites that refuse it).
+- `src/server/`:
+  - `search.ts`: the search;
+  - `scheduler.ts`: refreshes;
+  - jobs: `accuracy.ts`, `price-index.ts`, `suspected-cameras.ts`;
+  - also `alerts.ts`, `cameras.ts`, `tax.ts`, `offline-routing.ts`, `report-cache.ts`.
+- `src/app/api/`: the API routes.
+- `src/components/`: the screens, shared by the web page and the Android app.
+- `src/lan/proxy.ts`: the gateway (access key, owner-only changes, request limits).
+- `deploy/`:
+  - `bun/`: the server image;
+  - `minime/`: compose files, deploy and Postgres upgrade scripts;
+  - `pc/`: the backup copy.
 - `mobile/`: the Android app (Capacitor).
   - `mobile/src/server/` holds the phone's stand-ins for the server pieces: the database (PGlite, which is
-    PostgreSQL with PostGIS compiled to WebAssembly, running in a worker), the API router, and requests
-    through Android's HTTP client.
+    PostgreSQL with PostGIS compiled to WebAssembly, running in a worker), the API router, and requests through
+    Android's HTTP client.
   - `mobile/vite.config.ts` swaps them in.
+- `research/repo-features/`: notes on 69 sample repos (`D:\Projects\sampleRepos`).
 
 ## Test data
 
-`testdata/out/` holds the hand-checked test lists for the Miami, OK tests: stores, every menu price,
-concentrates at 1/7/14/28 g, and the two test areas. `testdata/raw/` is the raw source responses
-they were built from, and the Python scripts next to them rebuild the lists. `npm run eval-matching` checks
-store matching against `testdata/out/stores.csv`.
+`testdata/out/` holds the hand-checked test lists for the Miami, OK tests: stores, every menu price, concentrates at
+1/7/14/28 g, and the two test areas. `testdata/raw/` is the raw source responses they were built from, and the Python
+scripts next to them rebuild the lists. `npm run eval-matching` checks store matching against `testdata/out/stores.csv`.

@@ -1,7 +1,7 @@
 "use client";
 
-// Settings > Server, in the phone app: where potHole on minime is, the owner key (optional), and the switch that
-// tries the phone's own mode (src/lib/remote.ts).
+// Settings > Server, in the phone app: where potHole on minime is, and the switch that tries the phone's own mode
+// (src/lib/remote.ts). No owner key here since 2026-10-19 (no owner tools in the app).
 import { useState, useSyncExternalStore } from "react";
 import { getRemoteStatus, loadRemote, onRemoteStatus, saveRemote, type RemoteSettings as Settings } from "@/lib/remote";
 import { ago } from "./ui";

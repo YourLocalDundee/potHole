@@ -1,38 +1,28 @@
 # Features
 
 Open work is at the top. Everything under **Done** is built and checked; don't rebuild it.
-Last checked against the code on 2026-10-15 (type check, lint, production build, schema on a fresh and an
-existing database, every API route, and the web app in a browser). Updated 2026-10-17 for minime hosting.
+Last checked 2026-10-19 on minime: every API route, every screen in a browser and the background jobs (the "Feature
+scan" under Done). Current app: 0.4.7.
 
 ## To do
 
-### Bugs (confirmed on 2026-10-15)
+Nothing Joseph asked for is waiting to be built. What's left waits on him (below and NEXT-SESSION.md).
 
+### Needs Joseph
 
-### Planned (asked for on 2026-10-15, late)
+- [ ] Dutchie and Jane on the phone: built, not tried from the phone app on a real phone (Android's own HTTP client).
+      Joseph, 2026-10-19: wait.
+- [ ] A "minime is down" alert that runs somewhere else (healthchecks.io or similar). Joseph: wait.
+- [ ] The pull-the-plug test of minime's power-on-after-outage BIOS setting (set 2026-10-19).
 
-- [x] **Road maps for every state.** Done on minime 2026-10-17: whole-US Valhalla tiles, so drive times,
-      drive-time areas and trips work in every state and across state lines (HANDOFF.md "Valhalla on minime").
-      The phone uses minime, or the public server on its own.
-- [x] **Sort by clicking a column header** (built 2026-10-17, app 0.3.5): Store, Distance, Product, Size, Price, $/g,
-      $/100 mg THC, After tax, THC, Deal and Source. Click once for low to high, again for high to low, with an arrow on
-      the active column (Deal starts with the best). The server sorts (`sort` plus `sortDesc`; `desc=1` in
-      `/api/v1/search`), so it covers every match, not just the rows shown. Product sorts alphabetically, ignoring
-      punctuation. THC mixes percent and mg (edibles), so with every type ticked edibles come first high to low.
+### Small, not built
 
-### Docs
+- At most 3 waiting areas per profile (PLAN-SCALE.md 1e): refresh areas don't record a profile.
 
+### Not wanted (Joseph)
 
-### Needs Joseph's decision
-
-- [ ] Dutchie on the phone: built, but not tried from the phone app (Android's own HTTP client). Joseph,
-      2026-10-16: test it on a real phone together with Jane. On the PC it goes through curl.
-- [ ] Jane on the phone: built (Done), not tried from the phone app yet. Joseph, 2026-10-16: try it once from
-      the phone app on a real phone, together with Dutchie.
-
-### Not started
-
-- CannMenus: skipped (needs a paid key; Joseph, 2026-10-18: "skip").
+- CannMenus (paid key; 2026-10-18: "skip"). Owner tools in the app, price reports from strangers, product merging
+  ("buggy"), budgets on trips, Weedmaps delivery-only services, routing that keeps trips inside the state (2026-10-19).
 
 ### Not possible with the current sources
 
@@ -330,8 +320,9 @@ existing database, every API route, and the web app in a browser). Updated 2026-
 - [x] Source, fetch time and "check it yourself" link on every price; trust score per price
 - [x] Outlier, impossible THC, THC bunching, low-THC flower, multipack and fake-sale ("was" price) flags
 - [x] Strain type from the name first, then the genetics tag (Weedmaps' category is never used)
-- [x] Report this price, user-reported prices with photos, review queue
-- [x] Product keys, name splitting, look-alike product merging (Products screen)
+- [x] Product keys, name splitting; "Might be the same product" on a product page
+- Price reports with photos, their review queue and product merging are built but have no screens since 2026-10-19
+  (Joseph: no owner tools; no stranger reports yet; merging shelved). The server keeps them behind the owner key.
 
 ### Keeping data fresh
 - [x] **Built to scale, step 1 of `PLAN-SCALE.md` (2026-10-17, live on minime):**
@@ -351,7 +342,7 @@ existing database, every API route, and the web app in a browser). Updated 2026-
       areas go first) instead of an error ("A refresh is already running"), and the search screen shows progress
       ("Loading: Weedmaps, 125 of 136 stores · 2 of your areas still to load") until they're done. The Bun
       server marks a refresh cut off by a restart as failed, so it doesn't stay "running".
-- [x] Scheduled refresh while the server or Windows app runs, spread over 30 minutes, run reports
+- [x] Scheduled refreshes in minime's worker, spread over 30 minutes, run reports
 - [x] Never save a partial menu; keep the last good menu when a refresh is short, empty or blocked
 - [x] Price history rows only on change; removed items marked, not deleted; daily menu snapshots
 - [x] Response cache with an expiry (`--cache-hours`); "last refreshed N hours ago" on the page
@@ -367,8 +358,8 @@ existing database, every API route, and the web app in a browser). Updated 2026-
 
 ### Alerts and reports
 - [x] Saved-search alerts (new low, drop, new match, cheapest store changes); daily and weekly digest
-- [x] Telegram bot for alerts and searches (not tested against Telegram; see the bug above)
-- [x] Median price by state and city, day-of-week patterns, state programs (as of mid-2025)
+- [x] Median price by state and city, day-of-week patterns, state programs (as of mid-2025), the price trend
+      (2026-10-19). The Telegram bot was removed (2026-10-15).
 - [x] `/api/v1/search` for scripts (fields, JSON lines, CSV, JSON errors)
 
 ### Apps
@@ -377,12 +368,12 @@ existing database, every API route, and the web app in a browser). Updated 2026-
       and Docker Desktop) is retired and was uninstalled from Joseph's PC.
 - [x] Several people on one server (2026-10-17): each phone or browser has a private profile, so saved searches
       and alerts stay separate; Settings > Your profile shares one across devices with a code. No passwords.
-- [x] Android app (`release/potHole-0.3.3.apk`, also downloadable from the website). Since 2026-10-17 it uses potHole on minime
+- [x] Android app (`release/potHole-0.4.7.apk`, also downloadable from the website). Since 2026-10-17 it uses potHole on minime
       (`https://pothole.minijoe.dev`) out of the box, with no key (Joseph: anyone with the app can use it), and falls back to its own database and
       refreshes when minime is down, a call fails twice, the key is refused, or minime's menus are over a day old;
       a yellow line says so. Its own database opens only when needed. "Pretend minime is down" tries it.
       Tested on the emulator: a cleared install searched minime's menus right away (Miami, OK: 21 stores);
-      pretend down. Not tried on a real phone yet.
+      pretend down. Not tried on a real phone yet. Since 0.4.5 it can keep areas offline (menus and drive times).
 
 ## Library and tool capabilities
 
@@ -390,7 +381,7 @@ existing database, every API route, and the web app in a browser). Updated 2026-
 |---|---|---|
 | terra-draw | Point, polygon and freehand drawing, validation, editing, undo/redo, smoothing | Yes |
 | PostGIS | Buffer, union, state intersection, `ST_Covers`, `ST_MakeValid`, nearest stores, route-in-state check; `pg_trgm` for look-alike products | Yes |
-| Valhalla | Isochrones, matrix, routes | Yes (drive-time areas, drive minutes, trips; one state's map) |
+| Valhalla | Isochrones, matrix, routes | Yes (drive-time areas, drive minutes, trips; the whole US on minime) |
 | Turf | Buffer, intersect, kinks, clustering in the browser | No (terra-draw, PostGIS and MapLibre cover it) |
 | Leaflet.draw, Leaflet.FreeDraw, Leaflet.buffer | Drawing ideas only (Leaflet plugins; potHole uses MapLibre) | No |
 | openrouteservice | Isochrones, matrix, avoid polygons | No (Valhalla does it) |

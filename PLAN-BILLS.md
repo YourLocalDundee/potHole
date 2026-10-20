@@ -24,7 +24,7 @@ keep any of that yet.
 3. **A budget** for the trip, if you want one: what's left as you add items, and a warning when the cart goes over.
 4. **Trip history:** "Finish trip" saves the bill to your profile, so it follows you to other devices like the cart does.
    A History list shows each trip's date, stores, planned, paid and saved, with totals by month.
-5. **Receipt photo** (later, with the camera feature already on the list): attach a photo of each store's receipt to its
+5. **Receipt photo** (built 2026-10-18, the phone's camera or a file): attach a photo of each store's receipt to its
    line in the history.
 
 ## How it'd be built

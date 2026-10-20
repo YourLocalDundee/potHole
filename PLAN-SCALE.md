@@ -1,6 +1,7 @@
 # Plan: build to scale, then the whole US, sizes, accuracy checks
 
-Written 2026-10-17 from the "To plan" items in `NEXT-SESSION.md` and Joseph's answers that evening. Steps are in
+Written 2026-10-17 from the "To plan" items in `NEXT-SESSION.md` and Joseph's answers that evening. All steps are built
+(2026-10-17 to 19) except "3 areas waiting at once per profile" (step 1e). Steps are in
 build order. Each step ends with how it's checked on minime before going live (`deploy/minime/deploy.sh`).
 
 ## Joseph's answers (2026-10-17)

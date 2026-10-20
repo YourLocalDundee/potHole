@@ -2,7 +2,7 @@
 
 The order to work in. Each step points at the matching item in `FEATURES.md` ("To do") where there is one.
 Work top to bottom; a step marked **Joseph decides** waits for his answer before anything is built.
-Started 2026-10-15.
+Started 2026-10-15. Every step Joseph asked for is done (2026-10-19); what's left waits on him (NEXT-SESSION.md).
 
 ## Step 1. Decisions (Joseph decides)
 
@@ -33,14 +33,13 @@ Every "blocked" result so far came from a cloud datacenter. Nothing has been tri
 - [x] Weedmaps deals feed (`/discovery/v1/deals`): FEATURES.md "Weedmaps' own deals aren't pulled".
 - [x] Leafly menus, if step 2 shows they load from home. Done 2026-10-16 through Leafly's JSON API.
 - [x] Store-website menus built on Dutchie, and Dutchie itself (Joseph, 2026-10-16: "do the whole thing").
-      Done 2026-10-16: Dutchie by area through curl, and the "websites" refresh (FEATURES.md). Shopify, Joint
-      Commerce, Sweed and Hytiva menus aren't built (none seen near Miami). Dutchie on the phone gets tested
-      with Jane.
+      Done 2026-10-16: Dutchie by area through curl, and the "websites" refresh (FEATURES.md). Sweed and Shopify
+      menus added 2026-10-18; Joint Commerce is recognized, and Hytiva has no store menus. Dutchie on the phone waits
+      for the real-phone test with Jane.
 - [x] Jane, per step 1. Built 2026-10-17 through curl (Jane's search refuses Node's fetch). Still to do: try it
       once from the phone app on a real phone, with Dutchie.
 - [x] OMMA's licensed-dispensary list as the master store list (built 2026-10-18 with MO, MI and more: PLAN-REGISTRIES.md), so potHole shows which stores have no menu
-      anywhere (FEATURES.md "Not started"). Only in OMMA Verify, one license at a time. Checking the license
-      numbers potHole has is built (2026-10-16); the full list isn't.
+      anywhere. OMMA's full list is read in pieces (Salesforce stops at 2,000 a search); 8 states' lists in all.
 
 ## Step 4. Host on minime (if step 1 says yes)
 
@@ -62,10 +61,9 @@ Then:
 - [x] The desktop is a browser app now: installable from the website; the old Windows app and Docker Desktop
       were removed from Joseph's PC (2026-10-17).
 - [x] Move the server from Next.js on Node to Bun (PLAN-NO-NODE.md, "Joseph's answers"). Done 2026-10-17.
-- [x] Database backup, kept off minime too. On minime since 2026-10-17: first 03:30 every night onto the media
-      drive (a second disk), 14 kept. Changed the same day (Joseph): a backup after each full 12-hour refresh, tried
-      again every 30 minutes if it fails. Off minime: the PC copies the newest one to the desktop ("potHole
-      backups", 14 kept), checking every 30 minutes (HANDOFF.md "Server on minime").
+- [x] Database backup, kept off minime too. Every 24 hours since 2026-10-18 (running refreshes finish first, new ones
+      wait), onto minime's media drive, 7 kept. Off minime: the PC copies the newest one to `D:\Backups\potHole`
+      (7 kept), checking every 6 hours (HANDOFF.md "Server on minime").
 - [ ] Down alert that runs somewhere other than minime (healthchecks.io or Uptime Kuma elsewhere).
 - [ ] Joseph's hardware side: BIOS power-on after power loss (set 2026-10-19), Docker restart policies (set), UPS and smart plug (not now).
 
@@ -75,14 +73,14 @@ Then:
       "Send to phone" then sends the cart.
 
 - [x] Phone app talks to the minime server, keeping its standalone mode as the fallback when minime is down
-      (app 0.2.x, 2026-10-17). Still to do: downloaded areas for that fallback (PLAN-NO-NODE.md "Phone backup").
+      (app 0.2.x, 2026-10-17). Areas kept offline for that fallback: built 2026-10-19 (app 0.4.5).
 - [x] "Send to phone": done another way (2026-10-17). The cart is saved under the profile, so a phone set to the
       computer's profile code (Settings > Your profile) has the same cart. Was: the desktop shows a QR code (and
       can send a link) carrying the shopping list, area, state lock, start point and the chosen stores and items. Stores and items go by their Weedmaps/Leafly
       ids, because each database numbers them differently. The phone opens it through its `pothole://` link.
-- [~] With minime hosting: saved lists and trips show up on both, like continuing in a browser. Saved searches
+- [x] With minime hosting: saved lists and trips show up on both, like continuing in a browser. Saved searches
       do, per profile, with the profile code on the second device (2026-10-17), and so does the cart. A planned
-      route isn't saved (it's re-planned from the cart).
+      route isn't saved (it's re-planned from the cart); finished trips and their bills are (2026-10-18).
 - [x] On the phone: a checklist per stop, "navigate to next stop", "re-plan from here" (2026-10-17; in the cart's
       planned route, on the website too).
 
@@ -95,17 +93,10 @@ Then:
 
 ## Step 7. Accuracy and polish
 
-- Collapsible groups inside Products (FEATURES.md "Planned").
+- [x] Collapsible groups inside Products, column-header sorting, the flower kind and shelf filters (2026-10-17 and 18).
+- [x] The bug list: shake and ground flower, "no shake", the deal type filter, trip planner speed, snapshot pruning
+      (2026-10-17 and 18).
+- [x] Random accuracy checks, refresh progress, state purchase limits, the whole US (PLAN-SCALE.md, 2026-10-17 to 18).
+- [x] Feature scan of everything on minime, and its fixes (2026-10-19; FEATURES.md "Feature scan").
 
-- Column-header sorting, the flower kind filter and the store tier filter (FEATURES.md "Planned").
-
-The rest of the FEATURES.md bug list, in this order (deal weekdays, deal noise and size parsing fixed 2026-10-17):
-- shake and ground flower in searches (the flower kind filter covers it);
-- "no shake" search;
-- deal type filter;
-- trip planner speed (only the old /api/trip API now);
-- snapshot pruning.
-
-Next: `NEXT-SESSION.md` (Joseph's 2026-10-17 evening requests and the plan brief for the next session).
-
-Then the "Needs Joseph's decision" items and the docs items.
+Next: `NEXT-SESSION.md` (where things stand, and what waits on Joseph).

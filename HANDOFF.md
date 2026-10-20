@@ -2,7 +2,8 @@
 
 What a new session needs to pick up potHole without redoing work. Open work is the "To do" list in
 `FEATURES.md`. This file holds the state of Joseph's machine, the rules, and what was learned about the
-sources. Last updated 2026-10-16.
+sources. Last updated 2026-10-20. The older sections below are kept as they were written; where something changed
+later, the later section says so.
 
 ## Rules from Joseph
 
@@ -213,7 +214,7 @@ npm run ingest -- weedmaps --bbox 36.7738,-93.8364,37.6442,-92.7482   # Springfi
   The debug APK (`android\gradlew assembleDebug`) allows WebView devtools:
   `adb forward tcp:9224 localabstract:webview_devtools_remote_<pid>`.
 
-## Hosting on minime (being considered, 2026-10-15)
+## Hosting on minime (considered 2026-10-15; decided and running since 2026-10-17, see "Server on minime")
 
 - Why: the standalone phone database grows with every area (about 150 MB for the 3 test areas; the app
   already used about 700 MB of memory on the emulator), so Joseph is weighing running potHole's server,
@@ -371,8 +372,9 @@ Step one of PLAN-NO-NODE.md's order: the server as it is (Next.js on Node), move
     cut off, and their areas stay queued. Tiers: the `refresh_schedule` view in `db/schema.sql`, `coreStates` setting
     (`PUT /api/settings`, owner key). Request limits: `LIMITS` in `src/lan/proxy.ts` (IP from Caddy's
     X-Forwarded-For). Search cache: `src/server/search-cache.ts` (`x-pothole-cache: hit` header).
-  - **Backups (Joseph, 2026-10-17: "every 12 hours, after the refresh is completed in full ... retry every 30
-    minutes ... then go back to the preset 12-hour schedule"):** `deploy/bun/backup.ts`, in the Bun server. Every
+  - **Backups (first setup, 2026-10-17; every 24 hours since 2026-10-18, see "Joseph's decisions (2026-10-18)"; Joseph,
+    2026-10-17: "every 12 hours, after the refresh is completed in full ... retry every 30 minutes ... then go back to
+    the preset 12-hour schedule"):** `deploy/bun/backup.ts`, in the Bun server. Every
     5 minutes it checks: no refresh running, none due, and one finished since the last backup. Then the round is
     complete, and it runs `pg_dump -Fc` (postgresql-client 18 in the image; the database is 16) into
     `/srv/media/backups/pothole` (mounted at `/backups`; `POTHOLE_BACKUP_DIR`). A failure is tried again every 30
