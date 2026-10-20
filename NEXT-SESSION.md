@@ -6,6 +6,9 @@ built, don't rebuild it). The 2026-10-17 planning brief this file used to hold b
 
 ## Running
 
+- **Whole-US refresh** started 2026-10-20 (212 areas; the Data screen shows how many are left). It runs after the three
+  core states' due refreshes; Dutchie makes it take a few days.
+
 - **potHole on minime** at `https://pothole.minijoe.dev`, open to anyone with the app (no key, no accounts).
   - Bun server (`deploy/bun/`) in two containers: `pothole-server-1` (web) and `pothole-worker-1` (refreshes, backups,
     checks).
@@ -42,11 +45,19 @@ built, don't rebuild it). The 2026-10-17 planning brief this file used to hold b
 - **minime's hardware:** a Trycoo mini PC; the board reports PELADN WI-6, with AMI BIOS 100D_T. It's set to power on
   after an outage, and runs kernel 7.0.0-38.
 
-## Waiting on Joseph
+## Waiting on Joseph (his calls)
 
-- Try app 0.4.9 on a real phone, including Dutchie and Jane fetched from the phone itself. He said wait.
+Things only he can do:
+- Install app 0.4.9 on his phone (Settings > Get the app, or `/downloads/potHole.apk`).
+- Try it there: a freehand area then moving the map, a statewide search, and searching with "Pretend minime is down"
+  (Dutchie and Jane fetched from the phone itself). He said wait on the phone test.
+- Pull minime's power cord and plug it back in, to confirm the BIOS setting.
+
+Decisions for him:
+- Build fast searches over very large areas (a precomputed search table; FEATURES.md "Could be next")? Oklahoma-wide
+  takes about 25 s today, and the whole US with no filters is too big to finish.
 - A "minime is down" alert that runs somewhere other than minime (for example healthchecks.io). He said wait.
-- Pull minime's power cord and plug it back in, to confirm the BIOS setting. A UPS and a smart plug: not now (cost).
+- A UPS and a smart plug for minime: not now (cost).
 
 ## Not wanted (don't build or re-ask)
 

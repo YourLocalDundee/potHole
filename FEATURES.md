@@ -15,7 +15,7 @@ Nothing Joseph asked for is waiting to be built. What's left waits on him (below
 - [ ] A "minime is down" alert that runs somewhere else (healthchecks.io or similar). Joseph: wait.
 - [ ] The pull-the-plug test of minime's power-on-after-outage BIOS setting (set 2026-10-19).
 
-### Could be next
+### Could be next (Joseph decides)
 
 - Fast searches over very large areas (several states, the whole US): a precomputed search table, so a search
   doesn't build every price's row each time. Today all of Oklahoma takes about 25 s.
