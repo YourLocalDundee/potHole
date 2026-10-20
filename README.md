@@ -16,7 +16,7 @@ The [user guide](#user-guide) below explains every screen. How it's built and ru
 
 ## Android app
 
-Install `release/potHole-0.4.7.apk`, or open `https://pothole.minijoe.dev` on the phone and use **Settings > Get
+Install `release/potHole-0.4.8.apk`, or open `https://pothole.minijoe.dev` on the phone and use **Settings > Get
 the app** (about 29 MB). Allow installing from your browser or file manager when Android asks. It installs over an
 earlier potHole app and keeps its data.
 

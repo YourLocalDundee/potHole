@@ -654,3 +654,8 @@ UPDATE prices SET weight_g = (substring(weight_source FROM ' × ([0-9.]+) g\)'))
        price_per_g = price / (substring(weight_source FROM ' × ([0-9.]+) g\)'))::numeric,
        weight_source = 'one piece of a ' || substring(weight_source FROM '\(([0-9]+) ×') || '-pack (too cheap for the whole pack)'
  WHERE weight_source LIKE 'multipack in name (%' AND weight_g > 0 AND price / weight_g < 0.3;
+
+-- A whole-US refresh (Joseph, 2026-10-20: "start the whole us refresh"): every area marked runs once more, fetching each
+-- store fresh even if a scheduled pass got it this week. It runs after Joseph's states' due refreshes and after anyone's
+-- "Load stores and menus here", so neither waits days behind it (src/server/scheduler.ts). Cleared as each area finishes.
+ALTER TABLE refresh_areas ADD COLUMN IF NOT EXISTS pass_requested_at timestamptz;

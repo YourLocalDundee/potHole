@@ -38,6 +38,8 @@ interface Status {
   scheduler: { started: boolean; running: string | null; lastError: string | null; held?: string | null };
   /** Sources resting after their site refused potHole (PLAN-SCALE.md 2e). */
   pauses?: { source: string; until: string; reason: string }[];
+  /** A whole-US refresh under way: how many areas are left. */
+  wholeUsPass?: { left: number; started: string } | null;
   stats: { stores: number; items: number; newest_menu: string | null; oldest_menu: string | null };
 }
 
@@ -149,6 +151,12 @@ export default function DataView() {
         </p>
       )}
       {st?.scheduler.held && <p className={styles.notice}>{st.scheduler.held}.</p>}
+      {st?.wholeUsPass && (
+        <p className={styles.notice}>
+          Whole-US refresh since {dateTime(st.wholeUsPass.started)}: {st.wholeUsPass.left} area
+          {st.wholeUsPass.left === 1 ? "" : "s"} left. Oklahoma, Missouri and Michigan keep their 12-hour refreshes first.
+        </p>
+      )}
       {st?.pauses?.map((p) => (
         <p key={p.source} className={styles.error}>
           {p.source} is paused until {dateTime(p.until)} because its site started refusing potHole ({p.reason}). Its areas

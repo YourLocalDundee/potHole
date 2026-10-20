@@ -73,7 +73,10 @@ async function checkStore(r: {
     }
   }
   for (const [key, o] of ours) if (!seen.has(key)) missing.push(`${o.name} ${size(o.weight, o.label)} $${o.price}`);
-  const mismatches = missing.length + extra.length + price.length;
+  // A store that changed most of its menu since potHole's copy also took items off in that time, so items gone from it
+  // are its change too (2026-10-20: a Jane store with all 358 items changed scored 0% on 25 sold-out ones).
+  const mostlyChanged = changed > 0.5 * seen.size;
+  const mismatches = (mostlyChanged ? 0 : missing.length) + extra.length + price.length;
   const score = matched + mismatches >= MIN_COMPARED ? Math.round((1000 * matched) / (matched + mismatches)) / 10 : null;
   await pool.query(
     `INSERT INTO accuracy_checks (kind, source, store_id, label, matched, missing, extra, price_diff, changed, score, samples)
@@ -81,7 +84,7 @@ async function checkStore(r: {
     [r.source, r.store_id, `${r.name}${r.state ? `, ${r.state}` : ""}`, matched, missing.length, extra.length, price.length,
      changed, score, JSON.stringify({
        missing: missing.slice(0, SAMPLES), extra: extra.slice(0, SAMPLES), price: price.slice(0, SAMPLES),
-       sales: sales.slice(0, SAMPLES), salesChanged: sales.length,
+       sales: sales.slice(0, SAMPLES), salesChanged: sales.length, mostlyChanged,
        menuAgeHours: Math.round((Date.now() - fetchedAt) / 360000) / 10,
      })]);
   return `${r.name} (${r.source}): ${matched} match, ${missing.length} gone, ${extra.length} new, ${price.length} price, ${changed} changed since`;

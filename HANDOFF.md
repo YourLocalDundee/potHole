@@ -158,7 +158,7 @@ random accuracy checks, refresh progress) and what's waiting on him.
   - One `vmmem` (586 MB, no command line) is still running. It isn't potHole's or Docker's and was left alone.
 - **Desktop use:** `https://pothole.minijoe.dev` in Chrome or Edge, installed as an app (manifest since
   2026-10-17; Settings > Get the app).
-- **Release files** (`release/`): `potHole-0.4.7.apk` is current (feature scan fixes; 2026-10-19) (also served at
+- **Release files** (`release/`): `potHole-0.4.8.apk` is current (whole-US refresh on the Data screen; 2026-10-20) (also served at
   `https://pothole.minijoe.dev/downloads/potHole.apk`); older APKs and the 0.1.0 installer are still there.
   APKs are signed with `mobile/pothole-release.jks`.
 - **Android tools.** The SDK is at `C:\Android\sdk`. The emulator `pothole_test` (shut down) has app 0.2.1

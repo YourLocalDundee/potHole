@@ -33,8 +33,11 @@ export async function GET() {
             (SELECT min(menu_fetched_at) FROM store_sources WHERE menu_fetched_at IS NOT NULL) AS oldest_menu`,
   );
   const pauses = await pool.query(`SELECT source, until, reason FROM source_pauses WHERE until > now() ORDER BY until`);
+  const pass = await pool.query<{ left: number; started: string | null }>(
+    `SELECT count(*)::int AS left, min(pass_requested_at) AS started FROM refresh_areas WHERE pass_requested_at IS NOT NULL`);
   return Response.json({
     areas: areas.rows, runs: runs.rows, scheduler: await schedulerStatus(), stats: stats.rows[0], pauses: pauses.rows,
+    wholeUsPass: pass.rows[0].left ? pass.rows[0] : null,
   });
 }
 

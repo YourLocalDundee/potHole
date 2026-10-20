@@ -2,7 +2,7 @@
 
 Open work is at the top. Everything under **Done** is built and checked; don't rebuild it.
 Last checked 2026-10-19 on minime: every API route, every screen in a browser and the background jobs (the "Feature
-scan" under Done). Current app: 0.4.7.
+scan" under Done). Current app: 0.4.8.
 
 ## To do
 
@@ -368,7 +368,7 @@ Nothing Joseph asked for is waiting to be built. What's left waits on him (below
       and Docker Desktop) is retired and was uninstalled from Joseph's PC.
 - [x] Several people on one server (2026-10-17): each phone or browser has a private profile, so saved searches
       and alerts stay separate; Settings > Your profile shares one across devices with a code. No passwords.
-- [x] Android app (`release/potHole-0.4.7.apk`, also downloadable from the website). Since 2026-10-17 it uses potHole on minime
+- [x] Android app (`release/potHole-0.4.8.apk`, also downloadable from the website). Since 2026-10-17 it uses potHole on minime
       (`https://pothole.minijoe.dev`) out of the box, with no key (Joseph: anyone with the app can use it), and falls back to its own database and
       refreshes when minime is down, a call fails twice, the key is refused, or minime's menus are over a day old;
       a yellow line says so. Its own database opens only when needed. "Pretend minime is down" tries it.

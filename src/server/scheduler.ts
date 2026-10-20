@@ -103,8 +103,11 @@ export async function schedulerStatus(): Promise<{
 }
 
 async function refreshArea(state: SchedulerState, id: number, requested: boolean) {
-  const { rows } = await pool.query<{ source: IngestSource; args: IngestArgs; last_run_at: string | null; hours: number }>(
-    `SELECT a.source, a.args, a.last_run_at, s.hours::float8 AS hours
+  const { rows } = await pool.query<{
+    source: IngestSource; args: IngestArgs; last_run_at: string | null; hours: number; pass_hours: number | null;
+  }>(
+    `SELECT a.source, a.args, a.last_run_at, s.hours::float8 AS hours,
+            extract(epoch FROM now() - a.pass_requested_at)::float8 / 3600 AS pass_hours
        FROM refresh_areas a JOIN refresh_schedule s ON s.id = a.id WHERE a.id = $1`, [id]);
   const area = rows[0];
   if (!area) return; // removed meanwhile
@@ -113,12 +116,16 @@ async function refreshArea(state: SchedulerState, id: number, requested: boolean
     await runIngest({
       source: area.source, args: area.args, trigger: requested ? "manual" : "schedule",
       // An area's first load, or one somebody is waiting for, isn't spread out.
-      spreadMinutes: !requested && area.last_run_at ? settings.spreadMinutes : 0,
+      spreadMinutes: !requested && area.pass_hours === null && area.last_run_at ? settings.spreadMinutes : 0,
       // Stores another area (or this one, cut off) already got are skipped: on a scheduled pass, those got within this
-      // area's own interval less an hour; when someone asked for the refresh, only those got in the last hour.
-      skipGotWithinHours: requested ? 1 : Math.max(1, area.hours - 1),
+      // area's own interval less an hour; when someone asked for the refresh, only those got in the last hour; in a
+      // whole-US refresh, only those got since it started.
+      skipGotWithinHours: requested ? 1
+        : area.pass_hours !== null ? Math.max(1 / 60, area.pass_hours)
+        : Math.max(1, area.hours - 1),
     });
-    await pool.query(`UPDATE refresh_areas SET last_run_at = now(), requested_at = NULL WHERE id = $1`, [id]);
+    await pool.query(
+      `UPDATE refresh_areas SET last_run_at = now(), requested_at = NULL, pass_requested_at = NULL WHERE id = $1`, [id]);
     notBefore.delete(id);
     failedInARow.delete(id);
     state.lastError = null;
@@ -171,7 +178,8 @@ async function tick(state: SchedulerState) {
     `SELECT a.id, a.source, a.requested_at IS NOT NULL AS requested
        FROM refresh_areas a JOIN refresh_schedule s ON s.id = a.id
       WHERE (a.requested_at IS NOT NULL
-             OR ($1 AND a.enabled AND (a.last_run_at IS NULL OR a.last_run_at < now() - s.hours * interval '1 hour')))
+             OR ($1 AND a.enabled AND (a.last_run_at IS NULL OR a.last_run_at < now() - s.hours * interval '1 hour'
+                                      OR a.pass_requested_at IS NOT NULL)))
         -- "Load stores and menus here" asks for Dutchie, Weedmaps, Jane, then Leafly: an area waits for the same place's earlier ones.
         -- A source resting after refusals (2e) waits.
         AND NOT EXISTS (SELECT 1 FROM source_pauses p WHERE p.source = a.source AND p.until > now())
@@ -180,7 +188,7 @@ async function tick(state: SchedulerState) {
                            AND (a.requested_at IS NULL OR b.requested_at < a.requested_at))
       -- Asked for first, then Joseph's states (so loading the rest of the US doesn't hold up their 12-hour refreshes),
       -- then due areas in a state someone is searching now ("it needs to refresh when they actually get on it"), then
-      -- the longest waiting.
+      -- the longest waiting. A whole-US refresh's areas count as due, so they come after those.
       ORDER BY a.requested_at NULLS LAST, s.core DESC, s.recent DESC, a.last_run_at NULLS FIRST`,
     [settings.scheduleEnabled],
   );
