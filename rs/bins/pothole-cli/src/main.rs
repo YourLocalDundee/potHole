@@ -26,6 +26,7 @@ async fn main() {
         ["dump", source, dir] => dump(source, dir),
         ["check-flags", st, at, dir] => check_flags(st, at, dir),
         ["accuracy", dir] => accuracy(dir).await,
+        ["cameras", what, dir] => cameras(what, dir).await,
         ["refresh", source @ ("dutchie" | "weedmaps" | "jane" | "websites" | "leafly" | "registry"), area, dir, rest @ ..] => {
             refresh(source, area, dir, rest).await
         }
@@ -44,6 +45,23 @@ async fn accuracy(dir: &str) {
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     let log = |l: &str| println!("{l}");
     store::accuracy::run_checks(&net, &store, model::Time(at), &log).await.expect("checks");
+}
+
+/// A state's camera squares (`cameras OK DIR`), or the Flock Finder snapshot (`cameras suspected DIR`).
+async fn cameras(what: &str, dir: &str) {
+    let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
+    let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");
+    let net = Net::new().expect("clients");
+    let at = model::Time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64);
+    let t = std::time::Instant::now();
+    if what == "suspected" {
+        println!("{}", store::cameras::load_suspected(&net, &store, at).await.expect("load"));
+    } else {
+        let st = model::State::parse(what).expect("a state code or suspected");
+        let l = store::cameras::load_state(&net, &store, st, at).await.expect("load");
+        println!("{st}: {} of {} squares fetched ({} cameras), {} failed", l.fetched, l.squares, l.cameras, l.failed);
+    }
+    println!("in {:.0} s", t.elapsed().as_secs_f64());
 }
 
 /// Each state's license list as the Rust reader gives it, for the live check against scripts/parity-registry.ts.

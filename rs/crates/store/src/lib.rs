@@ -18,12 +18,15 @@
 //! - `areas`: refresh area id (u32) to `model::RefreshArea`. `runs`: run id (u32) to `model::Run`. `pauses`: source
 //!   code to `model::Pause`. `state_use`: state code to when someone last searched it (i64 ms).
 //! - `accuracy`: check time (i64, sign flipped) + a counter to `model::AccuracyCheck`.
+//! - `camera_cells`: the 0.25° square (lat and lon square, i16 each, sign bit flipped) to its OpenStreetMap cameras
+//!   (`model::CameraCell`). `suspected_cameras`: the square + the network id to `model::SuspectedCamera`.
 //! - `strings`: string id (u32) to the text; `string_ids`: the text's xxh3-128 hash to its id.
 //! - `meta`: the format version and the id counters.
 //!
 //! One writer owns all writes (`Writer`); readers open their own read transactions. Both read through `View`.
 
 pub mod accuracy;
+pub mod cameras;
 pub mod copy;
 pub mod flags;
 pub mod migrate;
@@ -93,12 +96,14 @@ pub struct Dbs {
     pauses: Db,
     state_use: Db,
     accuracy: Db,
+    camera_cells: Db,
+    suspected_cameras: Db,
     strings: Db,
     string_ids: Db,
     meta: Db,
 }
 
-const DB_COUNT: u32 = 25;
+const DB_COUNT: u32 = 27;
 
 pub struct Store {
     env: Env,
@@ -166,6 +171,21 @@ fn cell_key(cell: (i16, i16)) -> [u8; 4] {
     let a = ((cell.0 as u16) ^ 0x8000).to_be_bytes();
     let b = ((cell.1 as u16) ^ 0x8000).to_be_bytes();
     [a[0], a[1], b[0], b[1]]
+}
+
+/// Camera squares are 0.25° a side (`CELL` in `src/server/cameras.ts`).
+pub const CAMERA_CELL: f64 = 0.25;
+
+/// The camera square a point is in: its south-west corner in quarter degrees.
+pub fn camera_cell(lat: f64, lon: f64) -> (i16, i16) {
+    ((lat / CAMERA_CELL).floor() as i16, (lon / CAMERA_CELL).floor() as i16)
+}
+
+/// The camera squares a box [west, south, east, north] touches, a row of squares at a time.
+fn camera_rows(w: f64, s: f64, e: f64, n: f64) -> impl Iterator<Item = (i16, i16, i16)> {
+    let (s0, w0) = camera_cell(s, w);
+    let (n0, e0) = camera_cell(n, e);
+    (s0..=n0).map(move |lat| (lat, w0, e0))
 }
 
 fn city_key(state: Option<State>, city: &str) -> Vec<u8> {
@@ -263,6 +283,8 @@ impl Store {
             pauses: db("pauses")?,
             state_use: db("state_use")?,
             accuracy: db("accuracy")?,
+            camera_cells: db("camera_cells")?,
+            suspected_cameras: db("suspected_cameras")?,
             strings: db("strings")?,
             string_ids: db("string_ids")?,
             meta: db("meta")?,
@@ -592,6 +614,52 @@ pub trait View {
         Ok(self.dbs().state_use.get(self.txn(), &[st.code()])?.map(|b| Time(i64::from_be_bytes(b.try_into().unwrap_or([0; 8])))))
     }
 
+    /// A camera square's mapped cameras, with when they were fetched.
+    fn camera_cell(&self, cell: (i16, i16)) -> Result<Option<model::CameraCell>> {
+        self.dbs().camera_cells.get(self.txn(), &cell_key(cell))?.map(decode).transpose()
+    }
+
+    /// Mapped cameras inside a box, from squares fetched since `since`; and how many of the box's squares weren't.
+    fn cameras_in(&self, w: f64, s: f64, e: f64, n: f64, since: Time) -> Result<(Vec<model::Camera>, usize)> {
+        let (mut out, mut missing) = (Vec::new(), 0);
+        for (lat, w0, e0) in camera_rows(w, s, e, n) {
+            for lon in w0..=e0 {
+                match self.camera_cell((lat, lon))? {
+                    Some(c) if c.fetched_at >= since => {
+                        out.extend(c.cameras.into_iter().filter(|c| c.lat >= s && c.lat <= n && c.lon >= w && c.lon <= e));
+                    }
+                    _ => missing += 1,
+                }
+            }
+        }
+        Ok((out, missing))
+    }
+
+    /// Suspected cameras inside a box.
+    fn suspected_in(&self, w: f64, s: f64, e: f64, n: f64) -> Result<Vec<model::SuspectedCamera>> {
+        let mut out = Vec::new();
+        for (lat, w0, e0) in camera_rows(w, s, e, n) {
+            for lon in w0..=e0 {
+                for kv in self.dbs().suspected_cameras.prefix_iter(self.txn(), &cell_key((lat, lon)))? {
+                    let c: model::SuspectedCamera = decode(kv?.1)?;
+                    if c.lat >= s && c.lat <= n && c.lon >= w && c.lon <= e {
+                        out.push(c);
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn suspected_count(&self) -> Result<u64> {
+        Ok(self.dbs().suspected_cameras.len(self.txn())?)
+    }
+
+    /// A text setting kept in `meta`.
+    fn meta_text(&self, name: &str) -> Result<Option<String>> {
+        Ok(self.dbs().meta.get(self.txn(), name.as_bytes())?.map(|b| String::from_utf8_lossy(b).into_owned()))
+    }
+
     /// A state's outline.
     fn outline(&self, state: State) -> Result<Option<model::Outline>> {
         self.dbs().outlines.get(self.txn(), &[state.code()])?.map(decode).transpose()
@@ -863,6 +931,27 @@ impl Writer<'_> {
             self.dbs.snapshots.delete(&mut self.txn, k)?;
         }
         Ok(old.len())
+    }
+
+    pub fn put_camera_cell(&mut self, cell: (i16, i16), c: &model::CameraCell) -> Result<()> {
+        self.dbs.camera_cells.put(&mut self.txn, &cell_key(cell), &encode(c)?)?;
+        Ok(())
+    }
+
+    /// Replaces every suspected camera with these, each with its network id's text.
+    pub fn replace_suspected(&mut self, cams: &[(String, model::SuspectedCamera)]) -> Result<()> {
+        self.dbs.suspected_cameras.clear(&mut self.txn)?;
+        for (id, c) in cams {
+            let k = [&cell_key(camera_cell(c.lat, c.lon))[..], id.as_bytes()].concat();
+            self.dbs.suspected_cameras.put(&mut self.txn, &k, &encode(c)?)?;
+        }
+        Ok(())
+    }
+
+    /// Keeps a text setting in `meta` (not the format version or the counters).
+    pub fn put_meta_text(&mut self, name: &str, value: &str) -> Result<()> {
+        self.dbs.meta.put(&mut self.txn, name.as_bytes(), value.as_bytes())?;
+        Ok(())
     }
 
     pub fn put_outline(&mut self, state: State, o: &model::Outline) -> Result<()> {

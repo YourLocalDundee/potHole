@@ -1,5 +1,5 @@
 //! minime service: the refresh schedule (`src/server/scheduler.ts`), with the price flags after each refresh, the daily
-//! backups and the daily accuracy checks. The camera loads are still to come (PLAN-REWRITE.md milestone 6).
+//! backups, the daily accuracy checks and the camera loads (PLAN-REWRITE.md milestone 6).
 //!
 //! Settings from the environment:
 //! - `POTHOLE_LMDB`: the store's folder (default /data/lmdb).
@@ -33,6 +33,9 @@ const BACKUPS_KEPT: usize = 14;
 /// The first accuracy checks wait this long after a start, then run a day after the last ones (`src/server/accuracy.ts`).
 const ACCURACY_FIRST: Duration = Duration::from_secs(3600);
 const ACCURACY_EVERY_MS: i64 = 24 * 3_600_000;
+/// The camera loads start this long after a start (as the suspected cameras' load today), then look daily.
+const CAMERAS_FIRST: Duration = Duration::from_secs(10 * 60);
+const CAMERAS_EVERY: Duration = Duration::from_secs(24 * 3600);
 
 fn now() -> Time {
     Time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64)
@@ -80,6 +83,7 @@ async fn main() {
     // Trying it on a few areas (POTHOLE_AREAS) or with the schedule off: no checks against live menus elsewhere.
     if app.schedule_on && app.only.is_none() {
         tokio::spawn(accuracy(app.clone()));
+        tokio::spawn(cameras(app.clone()));
     }
     eprintln!("fetcherd: store {dir}, {} at once, schedule {}", app.parallel, if app.schedule_on { "on" } else { "off" });
     loop {
@@ -292,6 +296,42 @@ async fn accuracy(app: Arc<App>) {
             Err(err) => eprintln!("fetcherd: accuracy checks: {err}"),
         }
         tokio::time::sleep(HOUSEKEEPING).await;
+    }
+}
+
+/// The camera loads, once a day: a new Flock Finder snapshot when the last look is a week old, then each state with
+/// stores (Joseph's first) gets its week-old OpenStreetMap squares fetched again.
+async fn cameras(app: Arc<App>) {
+    tokio::time::sleep(CAMERAS_FIRST).await;
+    loop {
+        if app.store.read().and_then(|r| store::cameras::suspected_due(&r, now())).unwrap_or(false) {
+            match store::cameras::load_suspected(&app.net, &app.store, now()).await {
+                Ok(line) => eprintln!("fetcherd: {line}"),
+                Err(err) => eprintln!("fetcherd: suspected cameras: {err}"),
+            }
+        }
+        let states: Vec<model::State> = match app.store.read() {
+            Ok(r) => {
+                let mut v: Vec<model::State> = model::State::all().filter(|st| r.stores_in(*st).is_ok_and(|s| !s.is_empty())).collect();
+                v.sort_by_key(|st| !schedule::CORE_STATES.contains(&st.usps()));
+                v
+            }
+            Err(err) => {
+                eprintln!("fetcherd: cameras: {err}");
+                vec![]
+            }
+        };
+        for st in states {
+            match store::cameras::load_state(&app.net, &app.store, st, now()).await {
+                Ok(l) if l.fetched > 0 || l.failed > 0 => eprintln!(
+                    "fetcherd: cameras {st}: {} of {} squares fetched ({} cameras), {} failed",
+                    l.fetched, l.squares, l.cameras, l.failed
+                ),
+                Ok(_) => {}
+                Err(err) => eprintln!("fetcherd: cameras {st}: {err}"),
+            }
+        }
+        tokio::time::sleep(CAMERAS_EVERY).await;
     }
 }
 

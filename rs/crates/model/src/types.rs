@@ -244,6 +244,38 @@ archived! {
         pub samples: StrId,
     }
 
+    /// A street camera mapped in OpenStreetMap (`Camera` in `src/server/cameras.ts`).
+    pub struct Camera {
+        /// The OSM node id.
+        pub id: u64,
+        pub lat: f64,
+        pub lon: f64,
+        /// A license plate reader, else another camera.
+        pub alpr: bool,
+        pub manufacturer: Option<StrId>,
+        pub operator: Option<StrId>,
+        /// Degrees each way it faces (0 = north), when OSM records it.
+        pub directions: Vec<f64>,
+    }
+
+    /// `camera_cells`: one 0.25° square's mapped cameras, kept a week.
+    pub struct CameraCell {
+        pub fetched_at: Time,
+        pub cameras: Vec<Camera>,
+    }
+
+    /// `suspected_cameras`: a spot Flock Finder guesses holds a Flock camera, from WiFi sightings in WiGLE.
+    pub struct SuspectedCamera {
+        /// The network's id (a hardware address).
+        pub id: StrId,
+        pub lat: f64,
+        pub lon: f64,
+        /// "ssid_correlated" or "oui_only".
+        pub confidence: StrId,
+        pub ssid: Option<StrId>,
+        pub last_seen: Option<Time>,
+    }
+
     /// `source_pauses`: a source resting after its site refused potHole.
     pub struct Pause {
         pub until: Time,
