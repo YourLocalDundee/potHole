@@ -7,6 +7,7 @@
 //!                                              (BBOX is minLat,minLon,maxLat,maxLon, as `npm run ingest` takes it)
 
 use net::{Body, Net};
+use store::View;
 use serde_json::json;
 use std::io::Write;
 use std::time::Duration;

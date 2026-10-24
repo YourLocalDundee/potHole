@@ -1,0 +1,619 @@
+//! Writes what the sources hand on into the store and merges the same storefront across sources (`src/ingest/save.ts`).
+
+use crate::{Result, View, Writer};
+use model::{
+    Bits, Deal, DealKind, Eligibility, Form, Item, License, NameParts, Potency, PotencyUnit, Price, PricePoint, ProductType,
+    Service, Source, State, Store as StoreRow, StoreSource, StrainSource, StrainType, Terpene, Time, Weekdays,
+};
+use normalize::js::string_of;
+use normalize::stores::{core_name, normalize_address, phone_digits, similarity, street_number};
+use serde_json::Value;
+use sources::{NormalizedItem, SourceDeal, SourceStore};
+
+/// When two sources disagree, the store's main details come from the higher one. The state's license list comes last:
+/// its map positions are geocoded street addresses, the apps' are the stores' own.
+pub const SOURCE_PRIORITY: [Source; 6] =
+    [Source::Weedmaps, Source::Dutchie, Source::Jane, Source::Leafly, Source::Website, Source::Registry];
+
+/// One menu per store: the first source in this order that has one, so a store isn't listed twice. Dutchie first
+/// (Joseph, 2026-10-16): it hides sold-out sizes and shows stock.
+pub const MENU_PRIORITY: [Source; 5] = [Source::Dutchie, Source::Weedmaps, Source::Jane, Source::Website, Source::Leafly];
+
+pub fn source_name(s: Source) -> &'static str {
+    match s {
+        Source::Weedmaps => "Weedmaps",
+        Source::Dutchie => "Dutchie",
+        Source::Jane => "Jane",
+        Source::Leafly => "Leafly",
+        Source::Website => "the store's website",
+        Source::Registry => "the state's license list",
+    }
+}
+
+/// A candidate store is the same storefront when its score reaches this.
+pub const MATCH_THRESHOLD: f64 = 0.5;
+/// A store missing from this many refreshes of its area in a row counts as closed.
+pub const MISSING_RUNS_FOR_CLOSED: u32 = 2;
+
+/// A stored store a listing might be.
+#[derive(Clone, Debug)]
+pub struct Candidate {
+    pub id: u32,
+    pub name: String,
+    pub address: Option<String>,
+    pub city: Option<String>,
+    pub phone: Option<String>,
+    pub miles: f64,
+    pub sources: Vec<Source>,
+}
+
+/// The listing's fields that matching reads.
+pub struct Listing<'a> {
+    pub source: Source,
+    pub name: &'a str,
+    pub address: Option<&'a str>,
+    pub city: Option<&'a str>,
+    pub phone: Option<&'a str>,
+}
+
+/// "Suite 4", "Ste. B", "#12", "Unit 3" -> "4", "b", "12", "3".
+fn unit_of(a: Option<&str>) -> Option<String> {
+    normalize::js_re!(r"(?:\bsuite|\bste\.?|\bunit|\bapt\.?|\bbldg\.?|#)\s*([a-z0-9-]+)\b", "i")
+        .captures(a.unwrap_or(""))
+        .map(|m| m[1].to_lowercase())
+}
+
+/// How likely a listing and a stored store are the same storefront, from 0 to about 1, with the reasons. Phone, street
+/// number, street name, store name, distance and city each add or take away points (the way record-linkage tools like
+/// Splink weigh evidence), instead of one pass/fail rule.
+pub fn match_score(s: &Listing, c: &Candidate) -> (f64, Vec<String>) {
+    if c.sources.contains(&s.source) {
+        return (0.0, vec!["already has a listing from this source".into()]);
+    }
+    let mut score = 0.0;
+    let mut why = Vec::new();
+    if let (Some(p1), Some(p2)) = (phone_digits(s.phone), phone_digits(c.phone.as_deref())) {
+        if p1 == p2 {
+            score += 0.45;
+            why.push("same phone".into());
+        } else {
+            score -= 0.05;
+        }
+    }
+    let (n1, n2) = (street_number(s.address), street_number(c.address.as_deref()));
+    if let (Some(a), Some(b)) = (&n1, &n2) {
+        if a == b {
+            score += 0.2;
+            why.push("same street number".into());
+        } else {
+            score -= 0.3;
+            why.push("different street number".into());
+        }
+    }
+    let street = similarity(&normalize_address(s.address), &normalize_address(c.address.as_deref()));
+    score += 0.2 * street;
+    if street > 0.6 {
+        why.push(format!("address {}% alike", normalize::js::round(street * 100.0)));
+    }
+    let name = similarity(&core_name(s.name, s.city), &core_name(&c.name, c.city.as_deref()));
+    score += 0.2 * name;
+    if name > 0.6 {
+        why.push(format!("name {}% alike", normalize::js::round(name * 100.0)));
+    }
+    let city = s.city.unwrap_or("");
+    let same_city = !normalize::js::trim(city).is_empty() && city.to_lowercase() == c.city.as_deref().unwrap_or("").to_lowercase();
+    if same_city {
+        score += 0.05;
+    }
+    // The same street address in the same city outweighs map pins, which are often wrong.
+    let same_address = n1.is_some() && n1 == n2 && street > 0.8 && same_city;
+    if same_address {
+        score += 0.15;
+        why.push("same address".into());
+    }
+    // Two suites at one street address are two stores.
+    if let (Some(u1), Some(u2)) = (unit_of(s.address), unit_of(c.address.as_deref()))
+        && u1 != u2
+    {
+        score -= 0.4;
+        why.push(format!("suite {u1} vs {u2}"));
+    }
+    if c.miles < 0.1 {
+        score += 0.15;
+    } else if c.miles < 0.5 {
+        score += 0.1;
+    } else if c.miles < 1.0 {
+        score += 0.05;
+    } else if c.miles > 3.0 && !same_address {
+        score -= 0.2;
+        why.push(format!("{:.1} mi apart", c.miles));
+    }
+    (normalize::js::round(score * 1000.0) / 1000.0, why)
+}
+
+fn text(v: &Value) -> Option<String> {
+    (!v.is_null()).then(|| string_of(Some(v)))
+}
+
+fn number(v: &Value) -> Option<f64> {
+    v.as_f64()
+}
+
+/// Matches a listing against nearby stored stores: the best candidate at or above the threshold.
+pub fn find_match(w: &Writer, s: &SourceStore, source: Source) -> Result<Option<(Candidate, f64, Vec<String>)>> {
+    let (Some(lat), Some(lon)) = (number(&s.lat), number(&s.lon)) else { return Ok(None) };
+    let name = text(&s.name).unwrap_or_default();
+    let (address, city, phone) = (text(&s.address), text(&s.city), text(&s.phone));
+    let listing = Listing { source, name: &name, address: address.as_deref(), city: city.as_deref(), phone: phone.as_deref() };
+    let state = s.state.as_deref().and_then(State::parse);
+    let mut best: Option<(Candidate, f64, Vec<String>)> = None;
+    for (id, miles) in w.candidates(lat, lon, city.as_deref().unwrap_or(""), state, phone_digits(phone.as_deref()).as_deref())? {
+        let Some(st) = w.store(id)? else { continue };
+        let c = Candidate {
+            id,
+            name: w.text(st.name)?.unwrap_or_default(),
+            address: w.opt_text(st.address)?,
+            city: w.opt_text(st.city)?,
+            phone: w.opt_text(st.phone)?,
+            miles,
+            sources: w.sources_of(id)?.iter().map(|(_, l)| l.source).collect(),
+        };
+        let (score, why) = match_score(&listing, &c);
+        if score >= MATCH_THRESHOLD && best.as_ref().is_none_or(|b| score > b.1) {
+            best = Some((c, score, why));
+        }
+    }
+    Ok(best)
+}
+
+/// The listing's services as bits; None when the source says nothing.
+fn services(v: &Value) -> Option<Bits> {
+    v.as_array().map(|list| Bits::of(list.iter().filter_map(|s| s.as_str()).filter_map(Service::from_text)))
+}
+
+/// `timezone` with the old names the sources still send made current.
+fn zone(v: &Value) -> Option<String> {
+    text(v).map(|z| normalize::hours::canonical_zone(&z).to_owned())
+}
+
+/// Writes a listing, matched to its store (or a new one), with the store's details refreshed from its sources and the
+/// listing's deals saved. `known_area`: this source has refreshed the area before, so a new listing is a new store.
+pub fn upsert_source_store(w: &mut Writer, s: &SourceStore, source: Source, known_area: bool, now: Time) -> Result<u32> {
+    let sid = s.source_store_id.as_str();
+    let name = text(&s.name).unwrap_or_default();
+    let before = w.store_source(source, sid)?;
+    let store_id = match &before {
+        Some(b) => {
+            let old_name = w.opt_text(b.name)?;
+            if old_name.as_deref().is_some_and(|n| n != name) {
+                let detail = format!("{} name changed from \"{}\" to \"{name}\"", source.text(), old_name.unwrap());
+                w.add_event(b.store_id, now, Some(source), "renamed", &detail)?;
+            }
+            let (old_lic, new_lic) = (w.opt_text(b.license_number)?, text(&s.license_number));
+            if let (Some(o), Some(n)) = (&old_lic, &new_lic)
+                && o != n
+            {
+                let detail = format!("license number changed from {o} to {n} (often a new owner)");
+                w.add_event(b.store_id, now, Some(source), "license_changed", &detail)?;
+            }
+            if b.missing_count >= MISSING_RUNS_FOR_CLOSED {
+                w.add_event(b.store_id, now, Some(source), "reopened", &format!("listed on {} again", source.text()))?;
+            }
+            b.store_id
+        }
+        None => match find_match(w, s, source)? {
+            Some((c, _, _)) => {
+                if similarity(&core_name(&c.name, c.city.as_deref()), &core_name(&name, text(&s.city).as_deref())) < 0.6 {
+                    w.add_flag(c.id, &format!("listed as \"{}\" and as \"{name}\" ({})", c.name, source.text()))?;
+                }
+                if c.miles > 0.5 {
+                    w.add_flag(c.id, &format!("{} map pin is {:.1} mi from the other source's pin", source.text(), c.miles))?;
+                }
+                c.id
+            }
+            None => {
+                let id = w.new_store_id();
+                let row = StoreRow {
+                    id,
+                    name: w.string(&name)?,
+                    address: w.opt_string(text(&s.address).as_deref())?,
+                    city: w.opt_string(text(&s.city).as_deref())?,
+                    state: s.state.as_deref().and_then(State::parse),
+                    zip: w.opt_string(text(&s.zip).as_deref())?,
+                    phone: w.opt_string(text(&s.phone).as_deref())?,
+                    lat_e6: model::e6(number(&s.lat).unwrap_or(0.0)),
+                    lon_e6: model::e6(number(&s.lon).unwrap_or(0.0)),
+                    hours: None,
+                    timezone: None,
+                    license: None,
+                    license_number: None,
+                    services: None,
+                    created_at: now,
+                    updated_at: now,
+                };
+                w.put_store(&row)?;
+                if known_area {
+                    w.add_event(id, now, Some(source), "opened", &format!("new {} listing: {name}", source.text()))?;
+                }
+                id
+            }
+        },
+    };
+
+    // COALESCE(new, old) for the fields a source sometimes leaves out.
+    let keep = |new: Option<model::StrId>, old: Option<model::StrId>| new.or(old);
+    let b = before.as_ref();
+    let listing = StoreSource {
+        store_id,
+        source,
+        slug: w.opt_string(text(&s.slug).as_deref())?,
+        name: w.opt_string(Some(&name))?,
+        address: w.opt_string(text(&s.address).as_deref())?,
+        city: w.opt_string(text(&s.city).as_deref())?,
+        state: w.opt_string(s.state.as_deref())?,
+        zip: w.opt_string(text(&s.zip).as_deref())?,
+        phone: w.opt_string(text(&s.phone).as_deref())?,
+        lat: number(&s.lat),
+        lon: number(&s.lon),
+        hours: s.hours.clone().or_else(|| b.and_then(|b| b.hours.clone())),
+        timezone: { let z = w.opt_string(zone(&s.timezone).as_deref())?; keep(z, b.and_then(|b| b.timezone)) },
+        license: text(&s.license_type).as_deref().and_then(License::from_text).or(b.and_then(|b| b.license)),
+        license_number: { let l = w.opt_string(text(&s.license_number).as_deref())?; keep(l, b.and_then(|b| b.license_number)) },
+        services: services(&s.services).or(b.and_then(|b| b.services)),
+        website: { let site = w.opt_string(text(&s.website).as_deref())?; keep(site, b.and_then(|b| b.website)) },
+        menu_url: w.opt_string(text(&s.menu_url).as_deref())?,
+        has_menu: s.has_menu,
+        taxes_included_flag: s.taxes_included_flag.as_bool().or(b.and_then(|b| b.taxes_included_flag)),
+        says_out_the_door: s.says_out_the_door.or(b.and_then(|b| b.says_out_the_door)),
+        paid_placement: w.opt_string(s.paid_placement.as_deref())?,
+        menu_status: b.and_then(|b| b.menu_status),
+        menu_note: b.and_then(|b| b.menu_note),
+        fetched_at: now,
+        menu_fetched_at: b.and_then(|b| b.menu_fetched_at),
+        last_seen_at: Some(now),
+        got_at: b.and_then(|b| b.got_at),
+        missing_count: 0,
+    };
+    w.put_store_source(sid, &listing)?;
+    refresh_store(w, store_id, now)?;
+    save_deals(w, store_id, source, s, now)?;
+    Ok(store_id)
+}
+
+/// The store's main details follow the highest-priority source that lists it; hours, time zone, license and services
+/// the first source in that order that has them.
+pub fn refresh_store(w: &mut Writer, store_id: u32, now: Time) -> Result<()> {
+    let Some(mut st) = w.store(store_id)? else { return Ok(()) };
+    let mut listings: Vec<StoreSource> = w.sources_of(store_id)?.into_iter().map(|(_, l)| l).collect();
+    listings.sort_by_key(|l| SOURCE_PRIORITY.iter().position(|s| *s == l.source));
+    if let Some(top) = listings.first() {
+        st.name = top.name.unwrap_or(st.name);
+        st.address = top.address;
+        st.city = top.city;
+        st.state = w.opt_text(top.state)?.as_deref().and_then(State::parse);
+        st.zip = top.zip;
+        st.phone = top.phone;
+        if let (Some(lat), Some(lon)) = (top.lat, top.lon) {
+            st.lat_e6 = model::e6(lat);
+            st.lon_e6 = model::e6(lon);
+        }
+        st.updated_at = now;
+    }
+    st.hours = listings.iter().find_map(|l| l.hours.clone());
+    st.timezone = listings.iter().find_map(|l| l.timezone);
+    st.license = listings.iter().find_map(|l| l.license);
+    st.license_number = listings.iter().find_map(|l| l.license_number);
+    st.services = listings.iter().find_map(|l| l.services);
+    w.put_store(&st)
+}
+
+/// Replaces this source's deals for the store with the ones in the listing. Deals whose id starts with the listing's
+/// `keepDealsPrefix` stay (their feed failed).
+fn save_deals(w: &mut Writer, store_id: u32, source: Source, s: &SourceStore, now: Time) -> Result<()> {
+    let keep = s.keep_deals_prefix.clone().flatten();
+    for (id, _) in w.deals_of(store_id, source)? {
+        if !s.deals.iter().any(|d| d.source_deal_id == id) && keep.as_deref().is_none_or(|k| !id.starts_with(k)) {
+            w.delete_deal(store_id, source, &id)?;
+        }
+    }
+    for d in &s.deals {
+        let deal = to_deal(w, store_id, d, now)?;
+        w.put_deal(source, &d.source_deal_id, &deal)?;
+    }
+    Ok(())
+}
+
+fn to_deal(w: &mut Writer, store_id: u32, d: &SourceDeal, now: Time) -> Result<Deal> {
+    Ok(Deal {
+        store_id,
+        title: w.string(&d.title)?,
+        kind: d.kind.and_then(DealKind::from_text),
+        pct: d.pct,
+        amount: d.amount,
+        eligibility: Bits::of(d.eligibility.iter().filter_map(|e| Eligibility::from_text(e))),
+        weekdays: Weekdays::of(d.weekdays.iter().copied()),
+        ends_at: d.ends_at.as_deref().and_then(parse_time),
+        discount_label: w.opt_string(d.discount_label.as_deref())?,
+        detail: w.opt_string(d.detail.clone().flatten().as_deref())?,
+        fetched_at: now,
+    })
+}
+
+/// An ISO time as the sources and the TypeScript write it ("2026-11-01T23:59:00.000Z").
+pub fn parse_time(s: &str) -> Option<Time> {
+    s.parse::<jiff::Timestamp>().ok().map(|t| Time(t.as_millisecond()))
+}
+
+/// After a full listing of an area: listings this source had there before but not this time get their missing count
+/// raised, and a "closed" event when it reaches `MISSING_RUNS_FOR_CLOSED`. Returns how many closed.
+pub fn mark_missing(w: &mut Writer, source: Source, seen: &[String], bbox: &sources::Bbox, now: Time) -> Result<u32> {
+    let mut closed = 0;
+    for (sid, mut l) in w.listings_of(source)? {
+        let inside = l.lat.zip(l.lon).is_some_and(|(lat, lon)| {
+            lat >= bbox.min_lat && lat <= bbox.max_lat && lon >= bbox.min_lon && lon <= bbox.max_lon
+        });
+        if !inside || seen.contains(&sid) {
+            continue;
+        }
+        l.missing_count += 1;
+        w.put_store_source(&sid, &l)?;
+        if l.missing_count == MISSING_RUNS_FOR_CLOSED {
+            let name = w.opt_text(l.name)?.unwrap_or_default();
+            let detail = format!("{name} missing from the last {MISSING_RUNS_FOR_CLOSED} {} refreshes", source.text());
+            w.add_event(l.store_id, now, Some(source), "closed", &detail)?;
+            closed += 1;
+        }
+    }
+    Ok(closed)
+}
+
+/// A refresh that comes back with less than this share of the stored menu is kept back while the stored menu is still
+/// recent (a throttled or partial answer is the usual cause).
+const KEEP_IF_BELOW: f64 = 0.5;
+const KEEP_WHILE_YOUNGER_THAN_HOURS: f64 = 48.0;
+
+pub enum MenuResult {
+    Ok(Vec<NormalizedItem>),
+    Failed(String),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Saved {
+    Fresh(usize),
+    Kept(String, usize),
+    None(String),
+}
+
+/// Saves a menu refresh, or keeps the last good menu when the refresh failed, came back empty, or shrank to under half
+/// while the stored menu is less than 48 hours old.
+pub fn save_menu(w: &mut Writer, store_id: u32, source: Source, sid: &str, result: &MenuResult, now: Time) -> Result<Saved> {
+    let stored = w.items_of_source(store_id, source)?.iter().filter(|(_, i)| i.removed_at.is_none()).count();
+    let mut listing = w.store_source(source, sid)?;
+    let age_h = listing.as_ref().and_then(|l| l.menu_fetched_at).map(|t| (now.0 - t.0) as f64 / 3_600_000.0);
+    let keep_reason = match result {
+        MenuResult::Failed(e) => Some(format!("refresh failed: {e}")),
+        MenuResult::Ok(items) if items.is_empty() && stored > 0 => Some("refresh came back empty".into()),
+        MenuResult::Ok(items)
+            if stored > 0 && (items.len() as f64) < stored as f64 * KEEP_IF_BELOW && age_h.is_some_and(|a| a < KEEP_WHILE_YOUNGER_THAN_HOURS) =>
+        {
+            Some(format!("refresh had {} items, stored menu has {stored}", items.len()))
+        }
+        _ => None,
+    };
+    if let Some(reason) = keep_reason {
+        if let Some(l) = listing.as_mut() {
+            l.menu_status = Some(w.string("kept")?);
+            l.menu_note = Some(w.string(&reason)?);
+            w.put_store_source(sid, l)?;
+        }
+        return Ok(if stored > 0 { Saved::Kept(format!("kept last menu ({reason})"), stored) } else { Saved::None(format!("no menu ({reason})")) });
+    }
+    let MenuResult::Ok(items) = result else { return Ok(Saved::None("no menu".into())) };
+    replace_menu(w, store_id, source, items, now)?;
+    if let Some(l) = listing.as_mut() {
+        l.menu_status = Some(w.string("fresh")?);
+        l.menu_note = None;
+        l.menu_fetched_at = Some(now);
+        w.put_store_source(sid, l)?;
+    }
+    Ok(Saved::Fresh(items.len()))
+}
+
+/// Takes down one source's menu for a store without a new one (its items are marked removed), and notes why on that
+/// source's listings, e.g. the menu is stale or another source's menu is used instead.
+pub fn drop_menu(w: &mut Writer, store_id: u32, source: Source, status: &str, note: &str, now: Time) -> Result<()> {
+    replace_menu(w, store_id, source, &[], now)?;
+    for (sid, mut l) in w.sources_of(store_id)? {
+        if l.source == source {
+            l.menu_status = Some(w.string(status)?);
+            l.menu_note = Some(w.string(note)?);
+            w.put_store_source(&sid, &l)?;
+        }
+    }
+    Ok(())
+}
+
+/// The higher-priority source (`MENU_PRIORITY`) that already has a menu for the store.
+pub fn menu_from_higher(w: &impl View, store_id: u32, source: Source) -> Result<Option<Source>> {
+    let at = MENU_PRIORITY.iter().position(|s| *s == source).unwrap_or(MENU_PRIORITY.len());
+    for higher in &MENU_PRIORITY[..at] {
+        if w.items_of_source(store_id, *higher)?.iter().any(|(_, i)| i.removed_at.is_none()) {
+            return Ok(Some(*higher));
+        }
+    }
+    Ok(None)
+}
+
+/// After a fresh menu from `source`: takes down the store's menus from lower-priority sources.
+pub fn drop_lower_menus(w: &mut Writer, store_id: u32, source: Source, now: Time) -> Result<()> {
+    let at = MENU_PRIORITY.iter().position(|s| *s == source).map_or(MENU_PRIORITY.len(), |i| i + 1);
+    for lower in &MENU_PRIORITY[at..] {
+        if w.items_of_source(store_id, *lower)?.iter().any(|(_, i)| i.removed_at.is_none()) {
+            drop_menu(w, store_id, *lower, "elsewhere", &format!("menu taken from {}", source_name(source)), now)?;
+        }
+    }
+    Ok(())
+}
+
+/// Replaces one source's menu for a store with a fresh one. Items no longer on the menu are marked removed (not
+/// deleted), a price's history gets a row when it changes, and the day's menu snapshot is saved.
+pub fn replace_menu(w: &mut Writer, store_id: u32, source: Source, items: &[NormalizedItem], now: Time) -> Result<()> {
+    // One per source item id (a source occasionally repeats an item across pages): the last one, in the first's place.
+    let mut unique: Vec<&NormalizedItem> = Vec::new();
+    for it in items {
+        match unique.iter().position(|u| u.source_item_id == it.source_item_id) {
+            Some(i) => unique[i] = it,
+            None => unique.push(it),
+        }
+    }
+    for (key, mut it) in w.items_of_source(store_id, source)? {
+        let sid = crate::item_key_parts(&key).map(|p| p.2).unwrap_or_default();
+        if it.removed_at.is_none() && !unique.iter().any(|u| u.source_item_id == sid) {
+            it.removed_at = Some(now);
+            w.put_item(&sid, &it)?;
+        }
+    }
+    if unique.is_empty() {
+        return Ok(());
+    }
+    for it in &unique {
+        let old = match w.item_key_of(source, &it.source_item_id)? {
+            Some(k) => w.item(&k)?,
+            None => None,
+        };
+        let row = to_item(w, store_id, source, it, old.as_ref(), now)?;
+        let key = w.put_item(&it.source_item_id, &row)?;
+        w.delete_prices(&key)?;
+        for p in &it.prices {
+            let price = to_price(w, p)?;
+            w.put_price(&key, &price)?;
+            // Price history: a new row only when a size's price differs from the last one seen.
+            let last = w.last_history(&key, price.tier)?;
+            let same = last.is_some_and(|l| {
+                l.price == price.price && l.original_price == price.original_price && l.on_sale == price.on_sale && l.weight_g == price.weight_g
+            });
+            if !same {
+                let point = PricePoint { observed_at: now, price: price.price, original_price: price.original_price, on_sale: price.on_sale, weight_g: price.weight_g };
+                w.put_history(&key, price.tier, &point)?;
+            }
+        }
+    }
+    // The day's snapshot of the whole menu (the last refresh of the day wins), as the TypeScript writes it.
+    let snapshot: Vec<Value> = unique
+        .iter()
+        .map(|it| {
+            serde_json::json!([it.source_item_id, it.name, it.brand, it.product_type,
+                it.prices.iter().map(|p| serde_json::json!([p.weight_g, p.price, p.original_price])).collect::<Vec<_>>()])
+        })
+        .collect();
+    w.put_snapshot(store_id, source, now.0.div_euclid(86_400_000) as i32, &Value::Array(snapshot).to_string())?;
+    Ok(())
+}
+
+fn to_item(w: &mut Writer, store_id: u32, source: Source, it: &NormalizedItem, old: Option<&Item>, now: Time) -> Result<Item> {
+    let potency = |v: Option<f64>, unit: Option<&str>| v.map(|value| Potency { value, unit: unit.and_then(PotencyUnit::from_text) });
+    let parts = &it.name_parts;
+    let name_parts = NameParts {
+        brand: w.opt_string(parts.brand.as_deref())?,
+        product: w.string(&parts.product)?,
+        category: w.opt_string(parts.category.as_deref())?,
+        weight_g: parts.weight_g,
+        pack_count: parts.pack_count,
+        confidence: match parts.confidence {
+            "high" => 3,
+            "medium" => 2,
+            _ => 1,
+        },
+    };
+    let terpenes = match &it.terpenes {
+        Some(list) => {
+            let mut out = Vec::new();
+            for t in list {
+                out.push(Terpene { name: w.string(&t.name)?, value: t.value.as_f64(), unit: w.opt_string(text(&t.unit).as_deref())? });
+            }
+            Some(out)
+        }
+        None => None,
+    };
+    Ok(Item {
+        id: match old {
+            Some(o) => o.id,
+            None => w.new_item_id(),
+        },
+        store_id,
+        source,
+        name: w.string(&it.name)?,
+        brand: w.opt_string(it.brand.as_deref())?,
+        product_type: ProductType::from_text(&it.product_type),
+        subtype: w.opt_string(it.subtype.as_deref())?,
+        strain: it.strain_type.and_then(StrainType::from_text),
+        strain_source: it.strain_source.and_then(StrainSource::from_text),
+        form: it.form.and_then(Form::from_text),
+        infused: it.infused,
+        thc: potency(it.thc, it.thc_unit.as_deref()),
+        thc_mg: it.thc_mg,
+        thca: it.thca,
+        cbd: potency(it.cbd, it.cbd_unit.as_deref()),
+        license: it.license_type.as_deref().and_then(License::from_text),
+        product_key: Some(w.string(&it.product_key)?),
+        catalog_id: w.opt_string(it.catalog_id.as_deref())?,
+        item_url: w.opt_string(it.item_url.as_deref())?,
+        image_url: w.opt_string(it.image_url.as_deref())?,
+        name_parts: Some(name_parts),
+        terpenes,
+        deal_title: w.opt_string(it.deal_title.as_deref())?,
+        pack_count: it.pack_count,
+        source_updated_at: it.source_updated_at.as_str().and_then(parse_time),
+        first_seen_at: old.map_or(Some(now), |o| o.first_seen_at),
+        fetched_at: now,
+        removed_at: None,
+    })
+}
+
+fn to_price(w: &mut Writer, p: &sources::NormalizedPrice) -> Result<Price> {
+    let mut flags = Vec::new();
+    for f in &p.flags {
+        flags.push(w.string(f)?);
+    }
+    Ok(Price {
+        tier: p.tier as u8,
+        price: p.price,
+        original_price: p.original_price,
+        on_sale: p.on_sale,
+        label: w.opt_string(text(&p.label).as_deref())?,
+        weight_g: p.weight_g,
+        weight_source: w.opt_string((!p.weight_source.is_empty()).then_some(p.weight_source.as_str()))?,
+        price_per_g: p.price_per_g,
+        price_per_100mg_thc: p.price_per100mg_thc,
+        flags,
+        // potHole's own checks are worked out across a whole state after a refresh (`flag_prices`).
+        auto_flags: Vec::new(),
+        stock: p.stock.flatten().map(|n| n.max(0) as u32),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate(name: &str, address: &str, city: &str, phone: Option<&str>, miles: f64) -> Candidate {
+        Candidate { id: 1, name: name.into(), address: Some(address.into()), city: Some(city.into()), phone: phone.map(Into::into), miles, sources: vec![Source::Weedmaps] }
+    }
+
+    #[test]
+    fn scores_like_the_typescript() {
+        let l = Listing { source: Source::Dutchie, name: "Green Leaf - Miami", address: Some("123 N Main St"), city: Some("Miami"), phone: Some("(918) 555-0101") };
+        // Same phone, number, street, city, pin: a sure match.
+        let (s, why) = match_score(&l, &candidate("Green Leaf Dispensary", "123 North Main Street", "Miami", Some("918-555-0101"), 0.05));
+        assert!(s > 1.0, "{s} {why:?}");
+        assert!(why.contains(&"same phone".to_string()) && why.contains(&"same address".to_string()));
+        // Another suite at the same address is another store.
+        let l2 = Listing { address: Some("123 N Main St Suite 4"), ..l };
+        let (s2, why2) = match_score(&l2, &candidate("Other Shop", "123 N Main St Suite 9", "Miami", None, 0.05));
+        assert!(s2 < MATCH_THRESHOLD, "{s2} {why2:?}");
+        // A source never matches a store it already lists.
+        let mut c = candidate("Green Leaf", "123 N Main St", "Miami", None, 0.0);
+        c.sources.push(Source::Dutchie);
+        assert_eq!(match_score(&l, &c).0, 0.0);
+    }
+}

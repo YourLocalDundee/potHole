@@ -189,6 +189,13 @@ archived! {
         pub weight_g: Option<f64>,
     }
 
+    /// `store_events`: something that happened to a store (opened, renamed, closed, license changed, reopened).
+    pub struct Event {
+        pub source: Option<Source>,
+        pub kind: StrId,
+        pub detail: StrId,
+    }
+
     /// `store_deals`: one deal a store runs.
     pub struct Deal {
         pub store_id: u32,

@@ -3,7 +3,7 @@
 //! A value with no code yet (a new product type, say) is counted and kept back, never guessed.
 
 use crate::copy::{self, Table};
-use crate::{Store, Writer};
+use crate::{Store, View, Writer};
 use model::{
     Bits, DealKind, Deal, Eligibility, Form, Item, License, NameParts, Potency, PotencyUnit, Price, PricePoint, ProductType,
     Service, Source, State, StoreSource, StrainSource, StrainType, Terpene, Time, WeekHours, Weekdays, e6,

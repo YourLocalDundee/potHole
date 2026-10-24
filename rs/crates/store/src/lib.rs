@@ -2,27 +2,33 @@
 //! out so the reads `packd` needs are range scans, values as rkyv bytes of the `model` types.
 //!
 //! Keys (numbers big-endian, so they sort):
-//! - `stores`: store id (u32). `stores_by_state`: state code (u8) + store id, empty value.
-//! - `store_sources`: source (u8) + the source's store id.
+//! - `stores`: store id (u32). Indexes, empty values: `stores_by_state` state code (u8) + store id; `stores_by_cell` the
+//!   0.02° grid cell (lat and lon cell, i16 each, sign bit flipped) + store id; `stores_by_city` state code + the city
+//!   in lower case + 0 + store id; `stores_by_phone` the phone's last ten digits + 0 + store id. Those three find the
+//!   stores a new listing might be (`save::find_match`, as today's PostGIS query does).
+//! - `store_sources`: source (u8) + the source's store id. `store_sources_by_store`: store id + source + that id.
 //! - `items`: the item key, store id (u32) + source (u8) + the source's item id (u16 length, then the bytes).
 //!   `items_by_source`: source (u8) + the source's item id, giving the item key.
 //! - `prices`: item key + tier (u8). `price_history`: item key + tier + observed time (i64, sign bit flipped).
 //! - `deals`: store id + source + the source's deal id.
+//! - `flags`: store id + the flag's text, empty value. `events`: store id + time + a counter.
+//! - `snapshots`: store id + source + day (days since 1970, i32 sign-flipped): the day's whole menu, as JSON.
 //! - `strings`: string id (u32) to the text; `string_ids`: the text's xxh3-128 hash to its id.
-//! - `meta`: the format version and counters.
+//! - `meta`: the format version and the id counters.
 //!
-//! One writer owns all writes (`Writer`); readers open their own read transactions.
+//! One writer owns all writes (`Writer`); readers open their own read transactions. Both read through `View`.
 
 pub mod copy;
 pub mod migrate;
+pub mod save;
 
 use heed::types::Bytes;
 use heed::{Database, Env, EnvOpenOptions, RoTxn, RwTxn, WithTls};
-use model::{Deal, Item, Price, PricePoint, Source, State, Store as StoreRow, StoreSource, StrId, Time};
+use model::{Deal, Event, Item, Price, PricePoint, Source, State, Store as StoreRow, StoreSource, StrId, Time};
 use rkyv::rancor::Error as RkyvError;
 use std::path::Path;
 
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 #[derive(Debug)]
 pub enum Error {
@@ -55,21 +61,28 @@ pub type Result<T> = std::result::Result<T, Error>;
 type Db = Database<Bytes, Bytes>;
 
 #[derive(Clone, Copy)]
-struct Dbs {
+pub struct Dbs {
     stores: Db,
     stores_by_state: Db,
+    stores_by_cell: Db,
+    stores_by_city: Db,
+    stores_by_phone: Db,
     store_sources: Db,
+    store_sources_by_store: Db,
     items: Db,
     items_by_source: Db,
     prices: Db,
     price_history: Db,
     deals: Db,
+    flags: Db,
+    events: Db,
+    snapshots: Db,
     strings: Db,
     string_ids: Db,
     meta: Db,
 }
 
-const DB_COUNT: u32 = 11;
+const DB_COUNT: u32 = 18;
 
 pub struct Store {
     env: Env,
@@ -95,6 +108,14 @@ pub fn item_key(store_id: u32, source: Source, source_item_id: &str) -> Result<V
     Ok(k)
 }
 
+/// The store id and source an item key starts with, and the source's item id.
+pub fn item_key_parts(k: &[u8]) -> Option<(u32, Source, String)> {
+    let store = u32::from_be_bytes(k.get(0..4)?.try_into().ok()?);
+    let source = Source::from_code(*k.get(4)?)?;
+    let len = u16::from_be_bytes(k.get(5..7)?.try_into().ok()?) as usize;
+    Some((store, source, String::from_utf8_lossy(k.get(7..7 + len)?).into_owned()))
+}
+
 fn source_key(source: Source, id: &str) -> Result<Vec<u8>> {
     too_long(id)?;
     let mut k = vec![source.code()];
@@ -116,6 +137,49 @@ fn history_key(item: &[u8], tier: u8, at: Time) -> Vec<u8> {
     let mut k = price_key(item, tier);
     k.extend_from_slice(&time_bytes(at));
     k
+}
+
+/// The grid is 0.02° a cell: about 1.4 miles north to south.
+const CELL_E6: i32 = 20_000;
+
+fn cell_of(lat_e6: i32, lon_e6: i32) -> (i16, i16) {
+    (lat_e6.div_euclid(CELL_E6) as i16, lon_e6.div_euclid(CELL_E6) as i16)
+}
+
+fn cell_key(cell: (i16, i16)) -> [u8; 4] {
+    let a = ((cell.0 as u16) ^ 0x8000).to_be_bytes();
+    let b = ((cell.1 as u16) ^ 0x8000).to_be_bytes();
+    [a[0], a[1], b[0], b[1]]
+}
+
+fn city_key(state: Option<State>, city: &str) -> Vec<u8> {
+    let mut k = vec![state.map_or(0, State::code)];
+    k.extend_from_slice(city.to_lowercase().as_bytes());
+    k.push(0);
+    k
+}
+
+/// `right(regexp_replace(phone, '\D', '', 'g'), 10)`: the last ten digits, or all of them when there are fewer.
+pub fn phone_tail(phone: &str) -> String {
+    let digits: Vec<char> = phone.chars().filter(char::is_ascii_digit).collect();
+    digits[digits.len().saturating_sub(10)..].iter().collect()
+}
+
+fn phone_key(digits: &str) -> Vec<u8> {
+    let mut k = digits.as_bytes().to_vec();
+    k.push(0);
+    k
+}
+
+fn id_at_end(k: &[u8]) -> u32 {
+    u32::from_be_bytes(k[k.len() - 4..].try_into().unwrap())
+}
+
+/// Miles between two points on the WGS 84 ellipsoid, as PostGIS measures geography.
+pub fn miles_between(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    use geographiclib_rs::{Geodesic, InverseGeodesic};
+    let m: f64 = Geodesic::wgs84().inverse(lat1, lon1, lat2, lon2);
+    m / 1609.344
 }
 
 // ---- values ----
@@ -158,21 +222,33 @@ impl Store {
         // Safety: LMDB mustn't be opened twice in one process; potHole opens each store once.
         let env = unsafe { EnvOpenOptions::new().map_size(map_bytes).max_dbs(DB_COUNT).open(dir)? };
         let mut wtxn = env.write_txn()?;
+        let mut db = |name: &str| env.create_database::<Bytes, Bytes>(&mut wtxn, Some(name));
         let dbs = Dbs {
-            stores: env.create_database(&mut wtxn, Some("stores"))?,
-            stores_by_state: env.create_database(&mut wtxn, Some("stores_by_state"))?,
-            store_sources: env.create_database(&mut wtxn, Some("store_sources"))?,
-            items: env.create_database(&mut wtxn, Some("items"))?,
-            items_by_source: env.create_database(&mut wtxn, Some("items_by_source"))?,
-            prices: env.create_database(&mut wtxn, Some("prices"))?,
-            price_history: env.create_database(&mut wtxn, Some("price_history"))?,
-            deals: env.create_database(&mut wtxn, Some("deals"))?,
-            strings: env.create_database(&mut wtxn, Some("strings"))?,
-            string_ids: env.create_database(&mut wtxn, Some("string_ids"))?,
-            meta: env.create_database(&mut wtxn, Some("meta"))?,
+            stores: db("stores")?,
+            stores_by_state: db("stores_by_state")?,
+            stores_by_cell: db("stores_by_cell")?,
+            stores_by_city: db("stores_by_city")?,
+            stores_by_phone: db("stores_by_phone")?,
+            store_sources: db("store_sources")?,
+            store_sources_by_store: db("store_sources_by_store")?,
+            items: db("items")?,
+            items_by_source: db("items_by_source")?,
+            prices: db("prices")?,
+            price_history: db("price_history")?,
+            deals: db("deals")?,
+            flags: db("flags")?,
+            events: db("events")?,
+            snapshots: db("snapshots")?,
+            strings: db("strings")?,
+            string_ids: db("string_ids")?,
+            meta: db("meta")?,
         };
-        if dbs.meta.get(&wtxn, b"format_version")?.is_none() {
-            dbs.meta.put(&mut wtxn, b"format_version", &FORMAT_VERSION.to_be_bytes())?;
+        match dbs.meta.get(&wtxn, b"format_version")? {
+            None => dbs.meta.put(&mut wtxn, b"format_version", &FORMAT_VERSION.to_be_bytes())?,
+            Some(v) if v != FORMAT_VERSION.to_be_bytes() => {
+                return Err(Error::Value(format!("store format {v:?}, this build reads {FORMAT_VERSION}; re-import it")));
+            }
+            Some(_) => {}
         }
         wtxn.commit()?;
         Ok(Store { env, dbs })
@@ -185,11 +261,14 @@ impl Store {
     /// A write transaction. Commit it to keep what was written; dropping it throws it away.
     pub fn write(&self) -> Result<Writer<'_>> {
         let txn = self.env.write_txn()?;
-        let next_string = match self.dbs.meta.get(&txn, b"next_string")? {
-            Some(b) => u32::from_be_bytes(b.try_into().map_err(|_| Error::Value("next_string".into()))?),
-            None => 1,
+        let counter = |name: &[u8], first: u64| -> Result<u64> {
+            Ok(match self.dbs.meta.get(&txn, name)? {
+                Some(b) => u64::from_be_bytes(b.try_into().map_err(|_| Error::Value(String::from_utf8_lossy(name).into_owned()))?),
+                None => first,
+            })
         };
-        Ok(Writer { txn, dbs: self.dbs, next_string })
+        let next = [counter(b"next_string", 1)?, counter(b"next_store", 1)?, counter(b"next_item", 1)?, counter(b"next_event", 1)?];
+        Ok(Writer { txn, dbs: self.dbs, next })
     }
 
     /// Writes a compacted copy of the store (`mdb_copy -c`) to `path`, for backups.
@@ -199,17 +278,262 @@ impl Store {
     }
 }
 
+/// The reads, for a read transaction or inside a write.
+pub trait View {
+    fn txn(&self) -> &RoTxn<'_>;
+    fn dbs(&self) -> &Dbs;
+
+    fn counts(&self) -> Result<Counts> {
+        let (t, d) = (self.txn(), self.dbs());
+        Ok(Counts {
+            stores: d.stores.len(t)?,
+            store_sources: d.store_sources.len(t)?,
+            items: d.items.len(t)?,
+            prices: d.prices.len(t)?,
+            price_history: d.price_history.len(t)?,
+            deals: d.deals.len(t)?,
+            strings: d.strings.len(t)?,
+        })
+    }
+
+    fn text(&self, id: StrId) -> Result<Option<String>> {
+        Ok(self.dbs().strings.get(self.txn(), &id.0.to_be_bytes())?.map(|b| String::from_utf8_lossy(b).into_owned()))
+    }
+
+    fn opt_text(&self, id: Option<StrId>) -> Result<Option<String>> {
+        id.map(|i| self.text(i)).transpose().map(Option::flatten)
+    }
+
+    fn store(&self, id: u32) -> Result<Option<StoreRow>> {
+        self.dbs().stores.get(self.txn(), &id.to_be_bytes())?.map(decode).transpose()
+    }
+
+    /// The store ids in a state, in order.
+    fn stores_in(&self, state: State) -> Result<Vec<u32>> {
+        let mut out = Vec::new();
+        for kv in self.dbs().stores_by_state.prefix_iter(self.txn(), &[state.code()])? {
+            out.push(id_at_end(kv?.0));
+        }
+        Ok(out)
+    }
+
+    /// Stores that might be the same storefront as a listing: within a mile, in the same city of the same state, or
+    /// with the same phone (the TypeScript's `findMatch` query). Each with its distance in miles.
+    fn candidates(&self, lat: f64, lon: f64, city: &str, state: Option<State>, phone: Option<&str>) -> Result<Vec<(u32, f64)>> {
+        let (t, d) = (self.txn(), self.dbs());
+        let mut ids = std::collections::BTreeSet::new();
+        let (clat, clon) = cell_of(model::e6(lat), model::e6(lon));
+        // A mile is under one cell north to south, and under three east to west below 64° N.
+        for dlat in -1..=1i16 {
+            for dlon in -3..=3i16 {
+                for kv in d.stores_by_cell.prefix_iter(t, &cell_key((clat + dlat, clon + dlon)))? {
+                    ids.insert(id_at_end(kv?.0));
+                }
+            }
+        }
+        if state.is_some() {
+            for kv in d.stores_by_city.prefix_iter(t, &city_key(state, city))? {
+                ids.insert(id_at_end(kv?.0));
+            }
+        }
+        if let Some(p) = phone {
+            for kv in d.stores_by_phone.prefix_iter(t, &phone_key(p))? {
+                ids.insert(id_at_end(kv?.0));
+            }
+        }
+        let mut out = Vec::new();
+        for id in ids {
+            let Some(s) = self.store(id)? else { continue };
+            let miles = miles_between(lat, lon, f64::from(s.lat_e6) / 1e6, f64::from(s.lon_e6) / 1e6);
+            let same_city = state.is_some() && s.state == state
+                && self.opt_text(s.city)?.is_some_and(|c| c.to_lowercase() == city.to_lowercase());
+            let same_phone = phone.is_some_and(|p| self.opt_text(s.phone).ok().flatten().is_some_and(|q| phone_tail(&q) == p));
+            if miles <= 1.0 || same_city || same_phone {
+                out.push((id, miles));
+            }
+        }
+        out.sort_by(|a, b| a.1.total_cmp(&b.1));
+        Ok(out)
+    }
+
+    fn store_source(&self, source: Source, source_store_id: &str) -> Result<Option<StoreSource>> {
+        self.dbs().store_sources.get(self.txn(), &source_key(source, source_store_id)?)?.map(decode).transpose()
+    }
+
+    /// A store's listings from every source, in source code order, with each one's id at its source.
+    fn sources_of(&self, store_id: u32) -> Result<Vec<(String, StoreSource)>> {
+        let mut out = Vec::new();
+        for kv in self.dbs().store_sources_by_store.prefix_iter(self.txn(), &store_id.to_be_bytes())? {
+            let k = kv?.0;
+            let Some(source) = Source::from_code(k[4]) else { continue };
+            let sid = String::from_utf8_lossy(&k[5..]).into_owned();
+            if let Some(s) = self.store_source(source, &sid)? {
+                out.push((sid, s));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Every listing one source has, with its id there.
+    fn listings_of(&self, source: Source) -> Result<Vec<(String, StoreSource)>> {
+        let mut out = Vec::new();
+        for kv in self.dbs().store_sources.prefix_iter(self.txn(), &[source.code()])? {
+            let (k, v) = kv?;
+            out.push((String::from_utf8_lossy(&k[1..]).into_owned(), decode(v)?));
+        }
+        Ok(out)
+    }
+
+    /// A store's items from every source, with their keys.
+    fn items_of(&self, store_id: u32) -> Result<Vec<(Vec<u8>, Item)>> {
+        self.items_with_prefix(&store_id.to_be_bytes())
+    }
+
+    /// A store's items from one source, with their keys.
+    fn items_of_source(&self, store_id: u32, source: Source) -> Result<Vec<(Vec<u8>, Item)>> {
+        let mut prefix = store_id.to_be_bytes().to_vec();
+        prefix.push(source.code());
+        self.items_with_prefix(&prefix)
+    }
+
+    fn items_with_prefix(&self, prefix: &[u8]) -> Result<Vec<(Vec<u8>, Item)>> {
+        let mut out = Vec::new();
+        for kv in self.dbs().items.prefix_iter(self.txn(), prefix)? {
+            let (k, v) = kv?;
+            out.push((k.to_vec(), decode(v)?));
+        }
+        Ok(out)
+    }
+
+    fn item(&self, key: &[u8]) -> Result<Option<Item>> {
+        self.dbs().items.get(self.txn(), key)?.map(decode).transpose()
+    }
+
+    /// The key of the item a source lists under this id.
+    fn item_key_of(&self, source: Source, source_item_id: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self.dbs().items_by_source.get(self.txn(), &source_key(source, source_item_id)?)?.map(<[u8]>::to_vec))
+    }
+
+    /// An item's prices, by tier.
+    fn prices_of(&self, item: &[u8]) -> Result<Vec<Price>> {
+        let mut out = Vec::new();
+        for kv in self.dbs().prices.prefix_iter(self.txn(), item)? {
+            let (k, v) = kv?;
+            // The prefix would also match another item's longer key; a price key is exactly one byte longer.
+            if k.len() == item.len() + 1 {
+                out.push(decode(v)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// One tier's price history, oldest first.
+    fn history_of(&self, item: &[u8], tier: u8) -> Result<Vec<PricePoint>> {
+        let prefix = price_key(item, tier);
+        let mut out = Vec::new();
+        for kv in self.dbs().price_history.prefix_iter(self.txn(), &prefix)? {
+            let (k, v) = kv?;
+            if k.len() == prefix.len() + 8 {
+                out.push(decode(v)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// One tier's newest price history row.
+    fn last_history(&self, item: &[u8], tier: u8) -> Result<Option<PricePoint>> {
+        let prefix = price_key(item, tier);
+        for kv in self.dbs().price_history.rev_prefix_iter(self.txn(), &prefix)? {
+            let (k, v) = kv?;
+            if k.len() == prefix.len() + 8 {
+                return Ok(Some(decode(v)?));
+            }
+        }
+        Ok(None)
+    }
+
+    /// A store's deals from one source, with each one's id there.
+    fn deals_of(&self, store_id: u32, source: Source) -> Result<Vec<(String, Deal)>> {
+        let mut prefix = store_id.to_be_bytes().to_vec();
+        prefix.push(source.code());
+        let mut out = Vec::new();
+        for kv in self.dbs().deals.prefix_iter(self.txn(), &prefix)? {
+            let (k, v) = kv?;
+            out.push((String::from_utf8_lossy(&k[5..]).into_owned(), decode(v)?));
+        }
+        Ok(out)
+    }
+
+    fn flags_of(&self, store_id: u32) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        for kv in self.dbs().flags.prefix_iter(self.txn(), &store_id.to_be_bytes())? {
+            out.push(String::from_utf8_lossy(&kv?.0[4..]).into_owned());
+        }
+        Ok(out)
+    }
+
+    /// A store's events, oldest first, with their times.
+    fn events_of(&self, store_id: u32) -> Result<Vec<(Time, Event)>> {
+        let mut out = Vec::new();
+        for kv in self.dbs().events.prefix_iter(self.txn(), &store_id.to_be_bytes())? {
+            let (k, v) = kv?;
+            let t = Time((u64::from_be_bytes(k[4..12].try_into().unwrap()) ^ (1 << 63)) as i64);
+            out.push((t, decode(v)?));
+        }
+        Ok(out)
+    }
+
+    /// The day's menu snapshot, as JSON.
+    fn snapshot(&self, store_id: u32, source: Source, day: i32) -> Result<Option<String>> {
+        Ok(self.dbs().snapshots.get(self.txn(), &snapshot_key(store_id, source, day))?.map(|b| String::from_utf8_lossy(b).into_owned()))
+    }
+}
+
+fn snapshot_key(store_id: u32, source: Source, day: i32) -> Vec<u8> {
+    let mut k = store_id.to_be_bytes().to_vec();
+    k.push(source.code());
+    k.extend_from_slice(&((day as u32) ^ (1 << 31)).to_be_bytes());
+    k
+}
+
 pub struct Writer<'e> {
     txn: RwTxn<'e>,
     dbs: Dbs,
-    next_string: u32,
+    /// The next string, store, item and event ids.
+    next: [u64; 4],
+}
+
+impl View for Writer<'_> {
+    fn txn(&self) -> &RoTxn<'_> {
+        &self.txn
+    }
+
+    fn dbs(&self) -> &Dbs {
+        &self.dbs
+    }
 }
 
 impl Writer<'_> {
     pub fn commit(mut self) -> Result<()> {
-        self.dbs.meta.put(&mut self.txn, b"next_string", &self.next_string.to_be_bytes())?;
+        for (name, v) in [&b"next_string"[..], b"next_store", b"next_item", b"next_event"].into_iter().zip(self.next) {
+            self.dbs.meta.put(&mut self.txn, name, &v.to_be_bytes())?;
+        }
         self.txn.commit()?;
         Ok(())
+    }
+
+    /// A new store id, above any written so far.
+    pub fn new_store_id(&mut self) -> u32 {
+        let id = self.next[1];
+        self.next[1] += 1;
+        id as u32
+    }
+
+    /// A new item id (`menu_items.id`), above any written so far.
+    pub fn new_item_id(&mut self) -> u64 {
+        let id = self.next[2];
+        self.next[2] += 1;
+        id
     }
 
     /// The id of a piece of text, adding it the first time it's seen.
@@ -218,8 +542,8 @@ impl Writer<'_> {
         if let Some(id) = self.dbs.string_ids.get(&self.txn, &hash)? {
             return Ok(StrId(u32::from_be_bytes(id.try_into().map_err(|_| Error::Value("string id".into()))?)));
         }
-        let id = self.next_string;
-        self.next_string += 1;
+        let id = self.next[0] as u32;
+        self.next[0] += 1;
         self.dbs.string_ids.put(&mut self.txn, &hash, &id.to_be_bytes())?;
         self.dbs.strings.put(&mut self.txn, &id.to_be_bytes(), text.as_bytes())?;
         Ok(StrId(id))
@@ -229,41 +553,105 @@ impl Writer<'_> {
         text.map(|t| self.string(t)).transpose()
     }
 
+    /// Writes a store and keeps its indexes (state, grid cell, city, phone) in step.
     pub fn put_store(&mut self, s: &StoreRow) -> Result<()> {
         let id = s.id.to_be_bytes();
-        if let Some(old) = self.dbs.stores.get(&self.txn, &id)? {
-            let old: StoreRow = decode(old)?;
-            if let Some(st) = old.state {
-                self.dbs.stores_by_state.delete(&mut self.txn, &[&[st.code()][..], &id].concat())?;
+        if let Some(old) = self.store(s.id)? {
+            for k in self.index_keys(&old)? {
+                k.0.delete(&mut self.txn, &k.1)?;
             }
         }
         self.dbs.stores.put(&mut self.txn, &id, &encode(s)?)?;
-        if let Some(st) = s.state {
-            self.dbs.stores_by_state.put(&mut self.txn, &[&[st.code()][..], &id].concat(), &[])?;
+        for k in self.index_keys(s)? {
+            k.0.put(&mut self.txn, &k.1, &[])?;
+        }
+        // Store ids from the import come from Postgres; new ones continue above them.
+        if u64::from(s.id) >= self.next[1] {
+            self.next[1] = u64::from(s.id) + 1;
         }
         Ok(())
     }
 
+    fn index_keys(&self, s: &StoreRow) -> Result<Vec<(Db, Vec<u8>)>> {
+        let id = s.id.to_be_bytes();
+        let mut keys = vec![(self.dbs.stores_by_cell, [&cell_key(cell_of(s.lat_e6, s.lon_e6))[..], &id].concat())];
+        if let Some(st) = s.state {
+            keys.push((self.dbs.stores_by_state, [&[st.code()][..], &id].concat()));
+        }
+        if let Some(city) = self.opt_text(s.city)? {
+            keys.push((self.dbs.stores_by_city, [city_key(s.state, &city), id.to_vec()].concat()));
+        }
+        if let Some(phone) = self.opt_text(s.phone)? {
+            keys.push((self.dbs.stores_by_phone, [phone_key(&phone_tail(&phone)), id.to_vec()].concat()));
+        }
+        Ok(keys)
+    }
+
+    /// Writes a listing and keeps the store's list of listings in step.
     pub fn put_store_source(&mut self, source_store_id: &str, s: &StoreSource) -> Result<()> {
-        self.dbs.store_sources.put(&mut self.txn, &source_key(s.source, source_store_id)?, &encode(s)?)?;
+        let key = source_key(s.source, source_store_id)?;
+        if let Some(old) = self.store_source(s.source, source_store_id)?
+            && old.store_id != s.store_id
+        {
+            self.dbs.store_sources_by_store.delete(&mut self.txn, &[&old.store_id.to_be_bytes()[..], &key].concat())?;
+        }
+        self.dbs.store_sources.put(&mut self.txn, &key, &encode(s)?)?;
+        self.dbs.store_sources_by_store.put(&mut self.txn, &[&s.store_id.to_be_bytes()[..], &key].concat(), &[])?;
         Ok(())
     }
 
-    /// Writes an item and returns its key, for its prices and history.
+    /// Writes an item and returns its key, for its prices and history. An item that moved to another store (a source
+    /// relisted it) leaves its old key, taking its prices and history along.
     pub fn put_item(&mut self, source_item_id: &str, it: &Item) -> Result<Vec<u8>> {
         let key = item_key(it.store_id, it.source, source_item_id)?;
+        if let Some(old) = self.item_key_of(it.source, source_item_id)?
+            && old != key
+        {
+            self.move_item(&old, &key)?;
+        }
         self.dbs.items.put(&mut self.txn, &key, &encode(it)?)?;
         self.dbs.items_by_source.put(&mut self.txn, &source_key(it.source, source_item_id)?, &key)?;
+        if it.id >= self.next[2] {
+            self.next[2] = it.id + 1;
+        }
         Ok(key)
     }
 
-    /// The key of the item a source lists under this id.
-    pub fn item_key_of(&self, source: Source, source_item_id: &str) -> Result<Option<Vec<u8>>> {
-        Ok(self.dbs.items_by_source.get(&self.txn, &source_key(source, source_item_id)?)?.map(<[u8]>::to_vec))
+    fn move_item(&mut self, old: &[u8], new: &[u8]) -> Result<()> {
+        self.dbs.items.delete(&mut self.txn, old)?;
+        for db in [self.dbs.prices, self.dbs.price_history] {
+            let rows: Vec<(Vec<u8>, Vec<u8>)> = db
+                .prefix_iter(&self.txn, old)?
+                .filter_map(|kv| kv.ok())
+                .filter(|(k, _)| k.len() == old.len() + 1 || k.len() == old.len() + 9)
+                .map(|(k, v)| (k.to_vec(), v.to_vec()))
+                .collect();
+            for (k, v) in rows {
+                db.delete(&mut self.txn, &k)?;
+                db.put(&mut self.txn, &[new, &k[old.len()..]].concat(), &v)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn put_price(&mut self, item: &[u8], p: &Price) -> Result<()> {
         self.dbs.prices.put(&mut self.txn, &price_key(item, p.tier), &encode(p)?)?;
+        Ok(())
+    }
+
+    /// Removes an item's prices (before writing the fresh ones).
+    pub fn delete_prices(&mut self, item: &[u8]) -> Result<()> {
+        let keys: Vec<Vec<u8>> = self
+            .dbs
+            .prices
+            .prefix_iter(&self.txn, item)?
+            .filter_map(|kv| kv.ok())
+            .filter(|(k, _)| k.len() == item.len() + 1)
+            .map(|(k, _)| k.to_vec())
+            .collect();
+        for k in keys {
+            self.dbs.prices.delete(&mut self.txn, &k)?;
+        }
         Ok(())
     }
 
@@ -278,6 +666,34 @@ impl Writer<'_> {
         self.dbs.deals.put(&mut self.txn, &k, &encode(d)?)?;
         Ok(())
     }
+
+    pub fn delete_deal(&mut self, store_id: u32, source: Source, source_deal_id: &str) -> Result<()> {
+        let mut k = store_id.to_be_bytes().to_vec();
+        k.extend(source_key(source, source_deal_id)?);
+        self.dbs.deals.delete(&mut self.txn, &k)?;
+        Ok(())
+    }
+
+    /// Adds a data-problem flag to a store; a flag already there stays once.
+    pub fn add_flag(&mut self, store_id: u32, flag: &str) -> Result<()> {
+        self.dbs.flags.put(&mut self.txn, &[&store_id.to_be_bytes()[..], flag.as_bytes()].concat(), &[])?;
+        Ok(())
+    }
+
+    pub fn add_event(&mut self, store_id: u32, at: Time, source: Option<Source>, kind: &str, detail: &str) -> Result<()> {
+        let seq = self.next[3];
+        self.next[3] += 1;
+        let e = Event { source, kind: self.string(kind)?, detail: self.string(detail)? };
+        let k = [&store_id.to_be_bytes()[..], &time_bytes(at), &seq.to_be_bytes()].concat();
+        self.dbs.events.put(&mut self.txn, &k, &encode(&e)?)?;
+        Ok(())
+    }
+
+    /// The day's menu snapshot, as JSON (the last refresh of the day wins).
+    pub fn put_snapshot(&mut self, store_id: u32, source: Source, day: i32, json: &str) -> Result<()> {
+        self.dbs.snapshots.put(&mut self.txn, &snapshot_key(store_id, source, day), json.as_bytes())?;
+        Ok(())
+    }
 }
 
 pub struct Reader<'e> {
@@ -285,71 +701,13 @@ pub struct Reader<'e> {
     dbs: Dbs,
 }
 
-impl Reader<'_> {
-    pub fn counts(&self) -> Result<Counts> {
-        Ok(Counts {
-            stores: self.dbs.stores.len(&self.txn)?,
-            store_sources: self.dbs.store_sources.len(&self.txn)?,
-            items: self.dbs.items.len(&self.txn)?,
-            prices: self.dbs.prices.len(&self.txn)?,
-            price_history: self.dbs.price_history.len(&self.txn)?,
-            deals: self.dbs.deals.len(&self.txn)?,
-            strings: self.dbs.strings.len(&self.txn)?,
-        })
+impl View for Reader<'_> {
+    fn txn(&self) -> &RoTxn<'_> {
+        &self.txn
     }
 
-    pub fn string(&self, id: StrId) -> Result<Option<String>> {
-        Ok(self.dbs.strings.get(&self.txn, &id.0.to_be_bytes())?.map(|b| String::from_utf8_lossy(b).into_owned()))
-    }
-
-    pub fn store(&self, id: u32) -> Result<Option<StoreRow>> {
-        self.dbs.stores.get(&self.txn, &id.to_be_bytes())?.map(decode).transpose()
-    }
-
-    /// The store ids in a state, in order.
-    pub fn stores_in(&self, state: State) -> Result<Vec<u32>> {
-        let mut out = Vec::new();
-        for kv in self.dbs.stores_by_state.prefix_iter(&self.txn, &[state.code()])? {
-            let (k, _) = kv?;
-            out.push(u32::from_be_bytes(k[1..5].try_into().unwrap()));
-        }
-        Ok(out)
-    }
-
-    /// A store's items from every source, with their keys.
-    pub fn items_of(&self, store_id: u32) -> Result<Vec<(Vec<u8>, Item)>> {
-        let mut out = Vec::new();
-        for kv in self.dbs.items.prefix_iter(&self.txn, &store_id.to_be_bytes())? {
-            let (k, v) = kv?;
-            out.push((k.to_vec(), decode(v)?));
-        }
-        Ok(out)
-    }
-
-    /// An item's prices, by tier.
-    pub fn prices_of(&self, item: &[u8]) -> Result<Vec<Price>> {
-        let mut out = Vec::new();
-        for kv in self.dbs.prices.prefix_iter(&self.txn, item)? {
-            let (k, v) = kv?;
-            // The prefix would also match another item's longer key; a price key is exactly one byte longer.
-            if k.len() == item.len() + 1 {
-                out.push(decode(v)?);
-            }
-        }
-        Ok(out)
-    }
-
-    /// One tier's price history, oldest first.
-    pub fn history_of(&self, item: &[u8], tier: u8) -> Result<Vec<PricePoint>> {
-        let prefix = price_key(item, tier);
-        let mut out = Vec::new();
-        for kv in self.dbs.price_history.prefix_iter(&self.txn, &prefix)? {
-            let (k, v) = kv?;
-            if k.len() == prefix.len() + 8 {
-                out.push(decode(v)?);
-            }
-        }
-        Ok(out)
+    fn dbs(&self) -> &Dbs {
+        &self.dbs
     }
 }
 
@@ -375,6 +733,15 @@ mod tests {
         }
     }
 
+    fn store_row(w: &mut Writer, id: u32, lat: f64, lon: f64, city: &str, phone: &str) -> StoreRow {
+        StoreRow {
+            id, name: w.string("A store").unwrap(), address: None, city: w.opt_string(Some(city)).unwrap(),
+            state: State::parse("OK"), zip: None, phone: w.opt_string(Some(phone)).unwrap(), lat_e6: model::e6(lat),
+            lon_e6: model::e6(lon), hours: None, timezone: None, license: None, license_number: None, services: None,
+            created_at: Time(0), updated_at: Time(0),
+        }
+    }
+
     #[test]
     fn write_read_and_keys_dont_bleed() {
         let dir = tempfile::tempdir().unwrap();
@@ -393,10 +760,12 @@ mod tests {
             w.put_history(&k1, 1, &point).unwrap();
         }
         assert_eq!(w.item_key_of(Source::Dutchie, "12").unwrap(), Some(k12.clone()));
+        assert_eq!(w.last_history(&k1, 1).unwrap().map(|p| p.price), Some(2.0));
+        assert_eq!(w.new_item_id(), 3);
         w.commit().unwrap();
 
         let r = store.read().unwrap();
-        assert_eq!(r.string(a).unwrap().as_deref(), Some("Blue Dream"));
+        assert_eq!(r.text(a).unwrap().as_deref(), Some("Blue Dream"));
         assert_eq!(r.items_of(7).unwrap().len(), 2);
         assert_eq!(r.prices_of(&k1).unwrap().iter().map(|p| p.price).collect::<Vec<_>>(), [20.00005]);
         assert_eq!(r.prices_of(&k12).unwrap().len(), 2);
@@ -404,6 +773,44 @@ mod tests {
         assert_eq!(times, [-5, 3, 1_761_000_000_000]);
         let c = r.counts().unwrap();
         assert_eq!((c.items, c.prices, c.price_history, c.strings), (2, 3, 3, 1));
+        assert_eq!(item_key_parts(&k12), Some((7, Source::Dutchie, "12".into())));
+    }
+
+    #[test]
+    fn a_moved_item_takes_its_prices_and_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), 16 << 20).unwrap();
+        let mut w = store.write().unwrap();
+        let old = w.put_item("x", &item(7, 1)).unwrap();
+        w.put_price(&old, &price(1, 10.0)).unwrap();
+        w.put_history(&old, 1, &PricePoint { observed_at: Time(5), price: 10.0, original_price: None, on_sale: None, weight_g: None }).unwrap();
+        let new = w.put_item("x", &item(9, 1)).unwrap();
+        assert_ne!(old, new);
+        assert!(w.item(&old).unwrap().is_none());
+        assert_eq!(w.prices_of(&new).unwrap().len(), 1);
+        assert_eq!(w.history_of(&new, 1).unwrap().len(), 1);
+        assert_eq!(w.counts().unwrap().prices, 1);
+    }
+
+    #[test]
+    fn candidates_by_distance_city_and_phone() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), 16 << 20).unwrap();
+        let mut w = store.write().unwrap();
+        // Miami, OK; a store 0.5 mi off; one 30 mi off in Miami too; one far off with the same phone; one far and unrelated.
+        for (id, lat, lon, city, phone) in [
+            (1, 36.8743, -94.8775, "Miami", "(918) 555-0101"), (2, 36.8815, -94.8775, "Commerce", "918-555-0102"),
+            (3, 36.4300, -94.8775, "miami", "918-555-0103"), (4, 35.4676, -97.5164, "Oklahoma City", "+1 918 555 0199"),
+            (5, 35.4676, -97.5164, "Oklahoma City", "405-555-0000"),
+        ] {
+            let s = store_row(&mut w, id, lat, lon, city, phone);
+            w.put_store(&s).unwrap();
+        }
+        let got = w.candidates(36.8743, -94.8775, "MIAMI", State::parse("OK"), Some("9185550199")).unwrap();
+        let ids: Vec<u32> = got.iter().map(|c| c.0).collect();
+        assert_eq!(ids, [1, 2, 3, 4]);
+        assert!((got[1].1 - 0.497).abs() < 0.01, "{}", got[1].1);
+        assert_eq!(w.new_store_id(), 6);
     }
 
     #[test]

@@ -10,7 +10,7 @@ pub use codes::{
 };
 pub use states::State;
 pub use types::{
-    e6, Deal, Item, NameParts, Potency, Price, PricePoint, Span, Store, StoreSource, StrId, Terpene, Time, WeekHours,
+    e6, Deal, Event, Item, NameParts, Potency, Price, PricePoint, Span, Store, StoreSource, StrId, Terpene, Time, WeekHours,
     Weekdays,
 };
 
