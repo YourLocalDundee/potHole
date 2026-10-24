@@ -14,8 +14,8 @@ use std::io::BufRead;
 /// The tables the import reads, in the order it needs them.
 pub const TABLES: [&str; 7] = ["states", "stores", "store_sources", "menu_items", "prices", "price_history", "store_deals"];
 
-/// The schedule's tables, which an import can take on their own (they're small).
-pub const SCHEDULE_TABLES: [&str; 4] = ["refresh_areas", "source_pauses", "state_use", "ingest_runs"];
+/// The schedule's tables and the tax rates, which an import can take on their own (they're small).
+pub const SCHEDULE_TABLES: [&str; 5] = ["refresh_areas", "source_pauses", "state_use", "ingest_runs", "tax_rates"];
 
 /// Rows per write transaction.
 const BATCH: usize = 50_000;
@@ -146,6 +146,7 @@ impl<'s> Run<'s> {
             "source_pauses" => self.pause_row(t, f),
             "state_use" => self.state_use_row(t, f),
             "ingest_runs" => self.run_row(t, f),
+            "tax_rates" => self.tax_row(t, f),
             _ => Ok(()),
         }
     }
@@ -381,6 +382,23 @@ impl<'s> Run<'s> {
         let p = model::Pause { until: self.time(t, f, "until").unwrap_or(Time(0)), reason: self.s(get(t, f, "reason"))?.ok_or("pause with no reason")? };
         self.w()?.put_pause(source, Some(&p)).map_err(|e| e.to_string())?;
         self.wrote("source_pauses")
+    }
+
+    fn tax_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
+        let Some(st) = self.code(t, f, "state", State::parse) else { return Ok(()) };
+        let text = |name: &str| get(t, f, name).unwrap_or("").to_owned();
+        let (city, layer, applies_to) = (text("city"), text("layer"), text("applies_to"));
+        let rate = num(t, f, "rate").ok_or("tax rate with no rate")?;
+        let w = self.w()?;
+        let r = model::TaxRate {
+            city: w.string(&city).map_err(|e| e.to_string())?,
+            layer: w.string(&layer).map_err(|e| e.to_string())?,
+            applies_to: w.string(&applies_to).map_err(|e| e.to_string())?,
+            rate,
+            note: get(t, f, "note").map(|n| w.string(n)).transpose().map_err(|e| e.to_string())?,
+        };
+        w.put_tax_rate(st, &city, &layer, &applies_to, &r).map_err(|e| e.to_string())?;
+        self.wrote("tax_rates")
     }
 
     fn state_use_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {

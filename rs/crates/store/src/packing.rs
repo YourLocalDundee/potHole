@@ -1,0 +1,446 @@
+//! Builds a state file (`pack::StateFile`) from the store: the state's stores, their live menus and prices, deals,
+//! flags, recent events, tax rates, outline and cameras, with everything the phone would otherwise work out done here
+//! once (the SQL's `flower_kind_of`, `tier_of` and `deal_kind_of`, the price history badges, the cheapest-first order).
+
+use crate::{Result, View};
+use model::{DealKind, ProductType, Source, State, StrId, Time};
+use normalize::pg::round_f;
+use pack::{tri, Run, StateFile, StringTable, NONE, NO_TIME};
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+/// `WEIGHT_TYPES` in `src/lib/normalize.ts`: price per gram means something.
+pub const WEIGHT_TYPES: [ProductType; 5] =
+    [ProductType::Flower, ProductType::PreRolls, ProductType::InfusedPreRolls, ProductType::Concentrates, ProductType::VapePens];
+/// `DOSE_TYPES`: price per 100 mg THC means something.
+pub const DOSE_TYPES: [ProductType; 2] = [ProductType::Edibles, ProductType::Drinks];
+
+const DAY_MS: i64 = 86_400_000;
+/// Events the search lists: the newest 5 within 60 days.
+const EVENT_DAYS: i64 = 60;
+const EVENTS_KEPT: usize = 5;
+
+fn re(p: &str) -> regex::Regex {
+    regex::Regex::new(&format!("(?i){p}")).unwrap()
+}
+
+/// Postgres's `\m` and `\M` are `\b{start}` and `\b{end}` here.
+macro_rules! pg_re {
+    ($p:literal) => {{
+        static R: LazyLock<regex::Regex> = LazyLock::new(|| re(&$p.replace(r"\m", r"\b{start}").replace(r"\M", r"\b{end}")));
+        &*R
+    }};
+}
+
+/// `deal_kind_of` in db/schema.sql: an item's own deal title as a kind.
+pub fn deal_kind_of(title: Option<&str>) -> Option<DealKind> {
+    let t = title?;
+    if t.trim_matches(' ').is_empty() {
+        return None;
+    }
+    let m = |r: &regex::Regex| r.is_match(t);
+    Some(if m(pg_re!(r"\m(bogo|b[0-9]+g[0-9]+|2\s*for\s*1)\M")) || m(pg_re!(r"\mbuy\s+(one|[0-9]+)\s*,?\s*get\s+(one|[0-9]+)")) {
+        DealKind::Bogo
+    } else if m(pg_re!(r"[0-9]+(\.[0-9]+)?\s*(g|grams?|oz|ct|pk|pack)?\s*(/|for)\s*\$\s*[0-9]+"))
+        || m(pg_re!(r"\m[0-9]+\s*for\s*[0-9]+"))
+        || m(pg_re!(r"bundle|mix\s*(and|&|n)\s*match"))
+    {
+        DealKind::Bundle
+    } else if m(pg_re!(r"[0-9]{1,2}(\.[0-9]+)?\s*%\s*off|percent\s*off")) {
+        DealKind::PctOff
+    } else if m(pg_re!(r"\$\s*[0-9]+(\.[0-9]{1,2})?\s*off")) {
+        DealKind::DollarOff
+    } else if m(pg_re!(r"\m(loyalty|points|rewards?|punch\s*card)\M")) {
+        DealKind::Loyalty
+    } else {
+        DealKind::Sale
+    })
+}
+
+/// `flower_kind_of`: the kind of flower by the stores' own labels; none for other types.
+pub fn flower_kind_of(product_type: Option<ProductType>, subtype: Option<&str>, name: &str, infused: Option<bool>) -> Option<&'static str> {
+    if product_type != Some(ProductType::Flower) {
+        return None;
+    }
+    let sub = |r: &regex::Regex| subtype.is_some_and(|s| r.is_match(s));
+    Some(if pg_re!(r"\m(shake|trim)\M").is_match(name) || sub(pg_re!("shake|trim")) {
+        "Shake"
+    } else if sub(pg_re!("ground")) || pg_re!(r"\mground\M").is_match(name) {
+        "Ground"
+    } else if sub(pg_re!("small")) || pg_re!(r"\msmalls\M").is_match(name) {
+        "Smalls"
+    } else if infused == Some(true) || sub(pg_re!("infused")) {
+        "Infused"
+    } else if sub(pg_re!("bud")) {
+        "Buds"
+    } else {
+        "Flower"
+    })
+}
+
+/// `tier_of`: the shelf a store puts in an item's name.
+pub fn tier_of(name: &str) -> Option<&'static str> {
+    let m = |r: &regex::Regex| r.is_match(name);
+    [
+        (pg_re!(r"\mtop[\s-]*shelf\M"), "Top shelf"),
+        (pg_re!(r"\mmid[\s-]*shelf\M"), "Mid shelf"),
+        (pg_re!(r"\mexotics?\M"), "Exotic"),
+        (pg_re!(r"\mpremium\M"), "Premium"),
+        (pg_re!(r"\mreserve\M"), "Reserve"),
+        (pg_re!(r"\mvip\M"), "VIP"),
+        (pg_re!(r"\mmids\M"), "Mids"),
+        (pg_re!(r"\mcraft\M"), "Craft"),
+        (pg_re!(r"\mvalue\M"), "Value"),
+    ]
+    .into_iter()
+    .find(|(r, _)| m(r))
+    .map(|(_, t)| t)
+}
+
+/// The type the search files an item under: Seeds and Clones out of Other (Dutchie, Jane, store websites) and
+/// Cultivation (Weedmaps) by their subtype.
+pub fn kind_of(product_type: Option<ProductType>, subtype: Option<&str>) -> Option<ProductType> {
+    if matches!(product_type, Some(ProductType::Other | ProductType::Cultivation)) {
+        let s = subtype.unwrap_or("").trim().to_lowercase();
+        if s == "seed" || s == "seeds" {
+            return Some(ProductType::Seeds);
+        }
+        if s == "clone" || s == "clones" {
+            return Some(ProductType::Clones);
+        }
+    }
+    product_type
+}
+
+/// The price that sorts a row with no discounts: `round(price, 2)`, and per gram `round(eff / weight, 2)` for the
+/// weight types.
+pub fn default_eff(product_type: Option<ProductType>, price: f64, weight_g: Option<f64>) -> (f64, Option<f64>) {
+    let eff = round_f(price, 2);
+    let ppg = match weight_g {
+        Some(w) if w > 0.0 && product_type.is_some_and(|t| WEIGHT_TYPES.contains(&t)) => Some(round_f(eff / w, 2)),
+        _ => None,
+    };
+    (eff, ppg)
+}
+
+/// Strings from the store, each looked up once.
+struct Texts<'v, V: View> {
+    v: &'v V,
+    table: StringTable,
+    seen: HashMap<StrId, u32>,
+}
+
+impl<V: View> Texts<'_, V> {
+    fn id(&mut self, id: StrId) -> Result<u32> {
+        if let Some(x) = self.seen.get(&id) {
+            return Ok(*x);
+        }
+        let text = self.v.text(id)?.unwrap_or_default();
+        let x = self.table.id(&text);
+        self.seen.insert(id, x);
+        Ok(x)
+    }
+
+    fn opt(&mut self, id: Option<StrId>) -> Result<u32> {
+        id.map_or(Ok(NONE), |i| self.id(i))
+    }
+
+    fn text(&mut self, text: &str) -> u32 {
+        self.table.id(text)
+    }
+
+    fn of(&mut self, text: Option<&str>) -> u32 {
+        self.table.opt(text)
+    }
+}
+
+/// What the price history says of one price, as of `now`: the first observation, the 30-day low and high, and when
+/// the current sale started (the search's history query).
+fn history_badges(points: &[model::PricePoint], now: Time) -> (i64, f64, f64, i64) {
+    let since = now.0 - 30 * DAY_MS;
+    let tracked = points.iter().map(|p| p.observed_at.0).min().unwrap_or(NO_TIME);
+    let recent = points.iter().filter(|p| p.observed_at.0 > since).map(|p| p.price);
+    let min30 = recent.clone().fold(f64::NAN, f64::min);
+    let max30 = recent.fold(f64::NAN, f64::max);
+    let last_off = points.iter().filter(|p| p.on_sale != Some(true)).map(|p| p.observed_at.0).max().unwrap_or(i64::MIN);
+    let sale_since = points.iter().filter(|p| p.on_sale == Some(true) && p.observed_at.0 > last_off).map(|p| p.observed_at.0).min().unwrap_or(NO_TIME);
+    (tracked, min30, max30, sale_since)
+}
+
+/// One state's file as of `now`, at refresh sequence `seq`.
+pub fn build(v: &impl View, st: State, seq: u64, now: Time) -> Result<StateFile> {
+    let mut t = Texts { v, table: StringTable::default(), seen: HashMap::new() };
+    let mut f = StateFile { version: pack::FORMAT_VERSION, state: st.code(), seq, built_at: now.0, ..Default::default() };
+    let nan = |x: Option<f64>| x.unwrap_or(f64::NAN);
+    let mut ids = v.stores_in(st)?;
+    ids.sort_unstable();
+    // Default order keys, by price row.
+    let mut keys: Vec<(f64, f64, u64, u8)> = Vec::new();
+    for id in ids {
+        let Some(s) = v.store(id)? else { continue };
+        let row = f.stores.id.len() as u32;
+        let ss = &mut f.stores;
+        ss.id.push(id);
+        ss.name.push(t.id(s.name)?);
+        ss.address.push(t.opt(s.address)?);
+        ss.city.push(t.opt(s.city)?);
+        ss.zip.push(t.opt(s.zip)?);
+        ss.phone.push(t.opt(s.phone)?);
+        ss.lat_e6.push(s.lat_e6);
+        ss.lon_e6.push(s.lon_e6);
+        ss.lat.push(f64::from(s.lat_e6) / 1e6);
+        ss.lon.push(f64::from(s.lon_e6) / 1e6);
+        let start = f.spans.len() as u32;
+        let mut closed = 0u8;
+        match &s.hours {
+            Some(h) => {
+                for (day, spans) in h.days.iter().enumerate() {
+                    match spans {
+                        Some(list) if list.is_empty() => closed |= 1 << day,
+                        Some(list) => f.spans.extend(list.iter().map(|x| pack::Span { day: day as u8, open: x.open, close: x.close })),
+                        None => {}
+                    }
+                }
+            }
+            None => closed = 0xFF,
+        }
+        let ss = &mut f.stores;
+        ss.hours.push(Run { start, len: f.spans.len() as u32 - start });
+        ss.closed_days.push(closed);
+        ss.timezone.push(t.opt(s.timezone)?);
+        ss.license.push(model::code_of(s.license));
+        ss.license_number.push(t.opt(s.license_number)?);
+        ss.services.push(s.services.map_or(0xFF, |b| b.0 as u8));
+        ss.website.push(match v.website(id)? {
+            Some(w) => t.id(w.url)?,
+            None => NONE,
+        });
+        // Flags.
+        let start = f.flags.len() as u32;
+        for flag in v.flags_of(id)? {
+            let x = t.text(&flag);
+            f.flags.push(x);
+        }
+        f.stores.flags.push(Run { start, len: f.flags.len() as u32 - start });
+        // Listings.
+        let start = f.listings.len() as u32;
+        for (_, l) in v.sources_of(id)? {
+            let listing = pack::Listing {
+                source: l.source.code(),
+                name: t.opt(l.name)?,
+                menu_url: t.opt(l.menu_url)?,
+                taxes_included_flag: tri(l.taxes_included_flag),
+                says_out_the_door: tri(l.says_out_the_door),
+                menu_fetched_at: l.menu_fetched_at.map_or(NO_TIME, |x| x.0),
+                menu_status: t.opt(l.menu_status)?,
+                menu_note: t.opt(l.menu_note)?,
+                paid_placement: t.opt(l.paid_placement)?,
+            };
+            f.listings.push(listing);
+        }
+        f.stores.listings.push(Run { start, len: f.listings.len() as u32 - start });
+        // The newest events within 60 days.
+        let start = f.events.len() as u32;
+        let mut events = v.events_of(id)?;
+        events.sort_by_key(|(at, _)| std::cmp::Reverse(at.0));
+        for (at, e) in events.into_iter().filter(|(at, _)| at.0 > now.0 - EVENT_DAYS * DAY_MS).take(EVENTS_KEPT) {
+            let ev = pack::Event { store: row, at: at.0, kind: t.id(e.kind)?, detail: t.id(e.detail)? };
+            f.events.push(ev);
+        }
+        f.stores.events.push(Run { start, len: f.events.len() as u32 - start });
+        // Deals still running.
+        let start = f.deals.len() as u32;
+        for source in Source::ALL {
+            for (_, d) in v.deals_of(id, *source)? {
+                if d.ends_at.is_some_and(|e| e.0 <= now.0) {
+                    continue;
+                }
+                let deal = pack::Deal {
+                    store: row,
+                    source: source.code(),
+                    title: t.id(d.title)?,
+                    kind: model::code_of(d.kind),
+                    discount_label: t.opt(d.discount_label)?,
+                    pct: nan(d.pct),
+                    amount: nan(d.amount),
+                    eligibility: u32::from(d.eligibility.0),
+                    weekdays: d.weekdays.0,
+                    ends_at: d.ends_at.map_or(NO_TIME, |x| x.0),
+                    detail: t.opt(d.detail)?,
+                };
+                f.deals.push(deal);
+            }
+        }
+        f.stores.deals.push(Run { start, len: f.deals.len() as u32 - start });
+        // The live menu.
+        let item_start = f.items.id.len() as u32;
+        let mut items: Vec<(Vec<u8>, model::Item)> = v.items_of(id)?.into_iter().filter(|(_, i)| i.removed_at.is_none()).collect();
+        items.sort_by_key(|(_, i)| i.id);
+        for (key, it) in items {
+            let irow = f.items.id.len() as u32;
+            let name = v.text(it.name)?.unwrap_or_default();
+            let brand = v.opt_text(it.brand)?;
+            let subtype = v.opt_text(it.subtype)?;
+            let deal_title = v.opt_text(it.deal_title)?;
+            let sid = crate::item_key_parts(&key).map(|p| p.2).unwrap_or_default();
+            let it_ = &it;
+            let brand_lower = brand.as_ref().map(|b| b.to_lowercase());
+            let x = (
+                t.text(&sid), t.text(&name), t.of(brand.as_deref()), t.of(brand_lower.as_deref()), t.of(subtype.as_deref()),
+                t.opt(it_.item_url)?, t.opt(it_.image_url)?, t.of(deal_title.as_deref()), t.opt(it_.product_key)?,
+                t.of(flower_kind_of(it_.product_type, subtype.as_deref(), &name, it_.infused)), t.of(tier_of(&name)),
+            );
+            let its = &mut f.items;
+            its.id.push(it.id);
+            its.store.push(row);
+            its.source.push(it.source.code());
+            its.source_item_id.push(x.0);
+            its.name.push(x.1);
+            its.brand.push(x.2);
+            its.brand_lower.push(x.3);
+            its.product_type.push(model::code_of(it.product_type));
+            its.kind.push(model::code_of(kind_of(it.product_type, subtype.as_deref())));
+            its.subtype.push(x.4);
+            its.strain.push(model::code_of(it.strain));
+            its.strain_source.push(model::code_of(it.strain_source));
+            its.form.push(model::code_of(it.form));
+            its.infused.push(tri(it.infused));
+            its.license.push(model::code_of(it.license));
+            its.thc.push(nan(it.thc.map(|p| p.value)));
+            its.thc_unit.push(model::code_of(it.thc.and_then(|p| p.unit)));
+            its.thca.push(nan(it.thca));
+            its.thc_mg.push(nan(it.thc_mg));
+            its.cbd.push(nan(it.cbd.map(|p| p.value)));
+            its.cbd_unit.push(model::code_of(it.cbd.and_then(|p| p.unit)));
+            its.item_url.push(x.5);
+            its.image_url.push(x.6);
+            its.fetched_at.push(it.fetched_at.0);
+            its.deal_title.push(x.7);
+            its.deal_kind.push(model::code_of(deal_kind_of(deal_title.as_deref())));
+            its.product_key.push(x.8);
+            its.flower_kind.push(x.9);
+            its.shelf.push(x.10);
+            let start = f.terpenes.len() as u32;
+            for tp in it.terpenes.iter().flatten() {
+                let n = t.id(tp.name)?;
+                f.terpenes.push(n);
+            }
+            f.items.terpenes.push(Run { start, len: f.terpenes.len() as u32 - start });
+            // Its prices.
+            let price_start = f.prices.item.len() as u32;
+            let mut prices = v.prices_of(&key)?;
+            prices.sort_by_key(|p| p.tier);
+            for p in prices {
+                let (tracked, min30, max30, sale_since) = history_badges(&v.history_of(&key, p.tier)?, now);
+                let fl = f.flags.len() as u32;
+                for x in &p.flags {
+                    let n = t.id(*x)?;
+                    f.flags.push(n);
+                }
+                let al = f.flags.len() as u32;
+                for x in &p.auto_flags {
+                    let n = t.id(*x)?;
+                    f.flags.push(n);
+                }
+                let end = f.flags.len() as u32;
+                let (label, ws) = (t.opt(p.label)?, t.opt(p.weight_source)?);
+                let (eff, ppg) = default_eff(it.product_type, p.price, p.weight_g);
+                keys.push((ppg.unwrap_or(f64::INFINITY), eff, it.id, p.tier));
+                let ps = &mut f.prices;
+                ps.item.push(irow);
+                ps.tier.push(p.tier);
+                ps.price.push(p.price);
+                ps.original.push(nan(p.original_price));
+                ps.on_sale.push(tri(p.on_sale));
+                ps.label.push(label);
+                ps.weight_g.push(nan(p.weight_g));
+                ps.weight_source.push(ws);
+                ps.price_per_g.push(nan(p.price_per_g));
+                ps.price_per_100mg.push(nan(p.price_per_100mg_thc));
+                ps.flags.push(Run { start: fl, len: al - fl });
+                ps.auto_flags.push(Run { start: al, len: end - al });
+                ps.stock.push(p.stock.map_or(-1, |s| s.min(i32::MAX as u32) as i32));
+                ps.tracked_since.push(tracked);
+                ps.min30.push(min30);
+                ps.max30.push(max30);
+                ps.sale_since.push(sale_since);
+            }
+            f.items.prices.push(Run { start: price_start, len: f.prices.item.len() as u32 - price_start });
+        }
+        let n_items = f.items.id.len() as u32 - item_start;
+        f.stores.menu_items.push(n_items);
+        f.stores.items.push(Run { start: item_start, len: n_items });
+        f.grid.push((pack::grid_cell(s.lat_e6, s.lon_e6), row));
+    }
+    f.grid.sort_unstable();
+    let mut order: Vec<u32> = (0..keys.len() as u32).collect();
+    order.sort_by(|&a, &b| {
+        let (x, y) = (&keys[a as usize], &keys[b as usize]);
+        x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)).then(x.2.cmp(&y.2)).then(x.3.cmp(&y.3))
+    });
+    f.order = order;
+    for r in v.tax_rates(st)? {
+        let tax = pack::Tax { city: t.id(r.city)?, layer: t.id(r.layer)?, applies_to: t.id(r.applies_to)?, rate: r.rate };
+        f.tax.push(tax);
+    }
+    if let Some(o) = v.outline(st)? {
+        f.outline = o.polygons.clone();
+        if let Some((s, w, n, e)) = o.bounds() {
+            let since = Time(now.0 - crate::cameras::KEEP_MS * 4);
+            let (cams, _) = v.cameras_in(w, s, e, n, since)?;
+            for c in cams.into_iter().filter(|c| o.contains(c.lon, c.lat)) {
+                let cam = pack::Camera {
+                    lat: c.lat, lon: c.lon, alpr: c.alpr, manufacturer: t.opt(c.manufacturer)?, operator: t.opt(c.operator)?,
+                    directions: c.directions.clone(),
+                };
+                f.cameras.push(cam);
+            }
+            for c in v.suspected_in(w, s, e, n)?.into_iter().filter(|c| o.contains(c.lon, c.lat)) {
+                let sc = pack::SuspectedCamera {
+                    id: t.id(c.id)?, lat: c.lat, lon: c.lon, confidence: t.id(c.confidence)?, ssid: t.opt(c.ssid)?,
+                    last_seen: c.last_seen.map_or(NO_TIME, |x| x.0),
+                };
+                f.suspected.push(sc);
+            }
+        }
+    }
+    f.strings = t.table.finish();
+    Ok(f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sql_functions() {
+        assert_eq!(deal_kind_of(Some("BOGO pre-rolls")), Some(DealKind::Bogo));
+        assert_eq!(deal_kind_of(Some("Buy 2, get 1")), Some(DealKind::Bogo));
+        assert_eq!(deal_kind_of(Some("2 for $30")), Some(DealKind::Bundle));
+        assert_eq!(deal_kind_of(Some("20% off")), Some(DealKind::PctOff));
+        assert_eq!(deal_kind_of(Some("$5 off")), Some(DealKind::DollarOff));
+        assert_eq!(deal_kind_of(Some("Rewards members")), Some(DealKind::Loyalty));
+        assert_eq!(deal_kind_of(Some("Happy hour")), Some(DealKind::Sale));
+        assert_eq!(deal_kind_of(Some("  ")), None);
+        let flower = Some(ProductType::Flower);
+        assert_eq!(flower_kind_of(flower, None, "Shake Mix", None), Some("Shake"));
+        assert_eq!(flower_kind_of(flower, Some("Smalls"), "Gelato", None), Some("Smalls"));
+        assert_eq!(flower_kind_of(flower, Some("Buds"), "Gelato", Some(true)), Some("Infused"));
+        assert_eq!(flower_kind_of(flower, Some("Buds"), "Gelato", None), Some("Buds"));
+        assert_eq!(flower_kind_of(flower, None, "Trimmed", None), Some("Flower"));
+        assert_eq!(flower_kind_of(Some(ProductType::Edibles), None, "Shake", None), None);
+        assert_eq!(tier_of("Top-Shelf OG"), Some("Top shelf"));
+        assert_eq!(tier_of("Exotics 3.5g"), Some("Exotic"));
+        assert_eq!(tier_of("Midsummer"), None);
+        assert_eq!(kind_of(Some(ProductType::Other), Some("Seeds")), Some(ProductType::Seeds));
+        assert_eq!(kind_of(Some(ProductType::Cultivation), Some("Clone")), Some(ProductType::Clones));
+        assert_eq!(kind_of(Some(ProductType::Flower), Some("Seeds")), Some(ProductType::Flower));
+    }
+
+    #[test]
+    fn badges() {
+        let p = |at: i64, price: f64, sale: Option<bool>| model::PricePoint { observed_at: Time(at * DAY_MS), price, original_price: None, on_sale: sale, weight_g: None };
+        let (tracked, min30, max30, since) = history_badges(&[p(1, 30.0, None), p(40, 25.0, Some(false)), p(45, 20.0, Some(true)), p(50, 20.0, Some(true))], Time(60 * DAY_MS));
+        assert_eq!((tracked, min30, max30, since), (DAY_MS, 20.0, 25.0, 45 * DAY_MS));
+    }
+}

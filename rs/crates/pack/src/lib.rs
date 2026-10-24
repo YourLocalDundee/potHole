@@ -1,1 +1,391 @@
-//! State file writer and reader (rkyv, memory-mapped) and the changed-row files.
+//! The state file (PLAN-REWRITE.md "State file format"): one state's stores, menus, prices and reference data as
+//! column arrays, archived with rkyv so the phone reads a memory-mapped file in place with no parsing step. `packd`
+//! builds it on minime from the LMDB store (`store::packing`); `search` reads it.
+//!
+//! Every column is its own array, indexed by row: store rows, item rows, price rows. Optional numbers are NaN (f64),
+//! `NONE` (u32 ids and indexes) or `NO_TIME` (times); optional codes are 0, as in `model::codes`. Lists (a store's
+//! flags, a price's flags, an item's terpenes) are a start and a length into one shared array. Text is a string id
+//! into the file's own string table.
+//!
+//! Money and weights are f64, as in the store: the file keeps every price as Postgres holds it, so a search gives the
+//! numbers today's SQL gives. Cents and milligrams would halve those columns; the size is measured at milestone 7.
+
+use rkyv::{Archive, Deserialize, Serialize};
+
+/// Bumped whenever the layout changes; a phone with an older file downloads a new full one.
+pub const FORMAT_VERSION: u32 = 1;
+/// No string, no row.
+pub const NONE: u32 = u32::MAX;
+/// No time.
+pub const NO_TIME: i64 = i64::MIN;
+
+/// A tri-state flag as one byte: 0 unknown, 1 false, 2 true.
+pub fn tri(v: Option<bool>) -> u8 {
+    match v {
+        None => 0,
+        Some(false) => 1,
+        Some(true) => 2,
+    }
+}
+
+pub fn tri_of(b: u8) -> Option<bool> {
+    match b {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+/// Every text in the file once: string `i` is `blob[ends[i - 1]..ends[i]]` (from 0 for the first).
+#[derive(Archive, Serialize, Deserialize, Debug, Default, Clone)]
+pub struct Strings {
+    pub blob: Vec<u8>,
+    pub ends: Vec<u32>,
+}
+
+/// A start and a length into a shared list.
+#[derive(Archive, Serialize, Deserialize, Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[rkyv(derive(Debug))]
+pub struct Run {
+    pub start: u32,
+    pub len: u32,
+}
+
+/// One opening window in minutes after local midnight (`model::Span`), with its day (0 = Sunday).
+#[derive(Archive, Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[rkyv(derive(Debug))]
+pub struct Span {
+    pub day: u8,
+    pub open: u16,
+    pub close: u16,
+}
+
+/// How one source lists a store, for the store page and the search's source list.
+#[derive(Archive, Serialize, Deserialize, Debug, Clone)]
+pub struct Listing {
+    pub source: u8,
+    pub name: u32,
+    pub menu_url: u32,
+    pub taxes_included_flag: u8,
+    pub says_out_the_door: u8,
+    pub menu_fetched_at: i64,
+    pub menu_status: u32,
+    pub menu_note: u32,
+    pub paid_placement: u32,
+}
+
+#[derive(Archive, Serialize, Deserialize, Debug, Clone)]
+pub struct Deal {
+    pub store: u32,
+    pub source: u8,
+    pub title: u32,
+    pub kind: u8,
+    pub discount_label: u32,
+    pub pct: f64,
+    pub amount: f64,
+    /// `Eligibility` codes as bits.
+    pub eligibility: u32,
+    /// Sunday = bit 0; 0 is any day.
+    pub weekdays: u8,
+    pub ends_at: i64,
+    pub detail: u32,
+}
+
+#[derive(Archive, Serialize, Deserialize, Debug, Clone)]
+pub struct Event {
+    pub store: u32,
+    pub at: i64,
+    pub kind: u32,
+    pub detail: u32,
+}
+
+/// The store columns, one row per store, sorted by store id.
+#[derive(Archive, Serialize, Deserialize, Debug, Default, Clone)]
+pub struct Stores {
+    pub id: Vec<u32>,
+    pub name: Vec<u32>,
+    pub address: Vec<u32>,
+    pub city: Vec<u32>,
+    pub zip: Vec<u32>,
+    pub phone: Vec<u32>,
+    pub lat_e6: Vec<i32>,
+    pub lon_e6: Vec<i32>,
+    /// The store's place as Postgres keeps it, for distances.
+    pub lat: Vec<f64>,
+    pub lon: Vec<f64>,
+    /// Into `spans`; a day with no span and no `closed_days` bit wasn't said.
+    pub hours: Vec<Run>,
+    /// Days the store's hours say it's closed (bit 0 = Sunday); 0xFF when it has no hours at all.
+    pub closed_days: Vec<u8>,
+    pub timezone: Vec<u32>,
+    pub license: Vec<u8>,
+    pub license_number: Vec<u32>,
+    /// `Service` codes as bits; 0xFF when no source said.
+    pub services: Vec<u8>,
+    pub website: Vec<u32>,
+    /// Into `flags`.
+    pub flags: Vec<Run>,
+    /// Into `listings`.
+    pub listings: Vec<Run>,
+    /// Into `events`, newest first.
+    pub events: Vec<Run>,
+    /// Into `deals`.
+    pub deals: Vec<Run>,
+    /// Live menu items.
+    pub menu_items: Vec<u32>,
+    /// Into the item rows: a store's items are one run.
+    pub items: Vec<Run>,
+}
+
+/// The item columns, one row per live menu item, grouped by store.
+#[derive(Archive, Serialize, Deserialize, Debug, Default, Clone)]
+pub struct Items {
+    /// `menu_items.id`.
+    pub id: Vec<u64>,
+    /// The store row.
+    pub store: Vec<u32>,
+    pub source: Vec<u8>,
+    pub source_item_id: Vec<u32>,
+    pub name: Vec<u32>,
+    pub brand: Vec<u32>,
+    /// The brand in lower case, for the brand filters and facets.
+    pub brand_lower: Vec<u32>,
+    /// As Postgres holds it (`ProductType` code).
+    pub product_type: Vec<u8>,
+    /// What the search shows and filters by: Seeds and Clones out of Other and Cultivation (PLAN-REWRITE.md "Seeds and
+    /// clones").
+    pub kind: Vec<u8>,
+    pub subtype: Vec<u32>,
+    pub strain: Vec<u8>,
+    pub strain_source: Vec<u8>,
+    pub form: Vec<u8>,
+    pub infused: Vec<u8>,
+    pub license: Vec<u8>,
+    pub thc: Vec<f64>,
+    pub thc_unit: Vec<u8>,
+    pub thca: Vec<f64>,
+    pub thc_mg: Vec<f64>,
+    pub cbd: Vec<f64>,
+    pub cbd_unit: Vec<u8>,
+    pub item_url: Vec<u32>,
+    pub image_url: Vec<u32>,
+    pub fetched_at: Vec<i64>,
+    pub deal_title: Vec<u32>,
+    /// `deal_kind_of(deal_title)` (`DealKind` code).
+    pub deal_kind: Vec<u8>,
+    pub product_key: Vec<u32>,
+    /// `flower_kind_of` as a string id (NONE when it isn't flower).
+    pub flower_kind: Vec<u32>,
+    /// `tier_of(name)` as a string id.
+    pub shelf: Vec<u32>,
+    /// Into `terpenes`: each a name's string id.
+    pub terpenes: Vec<Run>,
+    /// Into the price rows: an item's prices are one run.
+    pub prices: Vec<Run>,
+}
+
+/// The price columns, one row per size of an item, grouped by item.
+#[derive(Archive, Serialize, Deserialize, Debug, Default, Clone)]
+pub struct Prices {
+    pub item: Vec<u32>,
+    pub tier: Vec<u8>,
+    pub price: Vec<f64>,
+    pub original: Vec<f64>,
+    pub on_sale: Vec<u8>,
+    pub label: Vec<u32>,
+    pub weight_g: Vec<f64>,
+    pub weight_source: Vec<u32>,
+    pub price_per_g: Vec<f64>,
+    pub price_per_100mg: Vec<f64>,
+    /// Into `flags`: the source's flags.
+    pub flags: Vec<Run>,
+    /// Into `flags`: potHole's checks.
+    pub auto_flags: Vec<Run>,
+    pub stock: Vec<i32>,
+    /// From the price history, as of the file's build time: the first observation, the 30-day low and high, and when
+    /// the current sale started.
+    pub tracked_since: Vec<i64>,
+    pub min30: Vec<f64>,
+    pub max30: Vec<f64>,
+    pub sale_since: Vec<i64>,
+}
+
+#[derive(Archive, Serialize, Deserialize, Debug, Clone)]
+pub struct Tax {
+    pub city: u32,
+    pub layer: u32,
+    /// "all", "medical" or "recreational".
+    pub applies_to: u32,
+    pub rate: f64,
+}
+
+#[derive(Archive, Serialize, Deserialize, Debug, Clone)]
+pub struct Camera {
+    pub lat: f64,
+    pub lon: f64,
+    pub alpr: bool,
+    pub manufacturer: u32,
+    pub operator: u32,
+    pub directions: Vec<f64>,
+}
+
+#[derive(Archive, Serialize, Deserialize, Debug, Clone)]
+pub struct SuspectedCamera {
+    pub id: u32,
+    pub lat: f64,
+    pub lon: f64,
+    pub confidence: u32,
+    pub ssid: u32,
+    pub last_seen: i64,
+}
+
+/// One state, as the phone keeps it.
+#[derive(Archive, Serialize, Deserialize, Debug, Default, Clone)]
+pub struct StateFile {
+    pub version: u32,
+    pub state: u8,
+    pub seq: u64,
+    pub built_at: i64,
+    pub strings: Strings,
+    pub stores: Stores,
+    pub items: Items,
+    pub prices: Prices,
+    pub spans: Vec<Span>,
+    pub listings: Vec<Listing>,
+    pub deals: Vec<Deal>,
+    pub events: Vec<Event>,
+    /// Flag texts' string ids, for `Stores::flags` and `Prices::flags`.
+    pub flags: Vec<u32>,
+    pub terpenes: Vec<u32>,
+    /// Price rows cheapest first: by price per gram (none last), then price, item id and tier, as the search sorts
+    /// with no discounts.
+    pub order: Vec<u32>,
+    /// The store grid: (0.02° cell as lat << 16 | lon, sign bits flipped, store row), sorted.
+    pub grid: Vec<(u32, u32)>,
+    pub tax: Vec<Tax>,
+    /// The state's outline: polygons, rings, (lon, lat) points.
+    pub outline: Vec<Vec<Vec<[f64; 2]>>>,
+    pub cameras: Vec<Camera>,
+    pub suspected: Vec<SuspectedCamera>,
+}
+
+impl ArchivedStrings {
+    /// String `id`'s text; "" for `NONE`.
+    pub fn get(&self, id: u32) -> &str {
+        if id == NONE {
+            return "";
+        }
+        let i = id as usize;
+        let end = self.ends[i].to_native() as usize;
+        let start = if i == 0 { 0 } else { self.ends[i - 1].to_native() as usize };
+        std::str::from_utf8(&self.blob[start..end]).unwrap_or("")
+    }
+
+    pub fn opt(&self, id: u32) -> Option<&str> {
+        (id != NONE).then(|| self.get(id))
+    }
+}
+
+/// Builds the string table, each text once.
+#[derive(Default)]
+pub struct StringTable {
+    ids: std::collections::HashMap<String, u32>,
+    strings: Strings,
+}
+
+impl StringTable {
+    pub fn id(&mut self, text: &str) -> u32 {
+        if let Some(id) = self.ids.get(text) {
+            return *id;
+        }
+        let id = self.strings.ends.len() as u32;
+        self.strings.blob.extend_from_slice(text.as_bytes());
+        self.strings.ends.push(self.strings.blob.len() as u32);
+        self.ids.insert(text.to_owned(), id);
+        id
+    }
+
+    pub fn opt(&mut self, text: Option<&str>) -> u32 {
+        text.map_or(NONE, |t| self.id(t))
+    }
+
+    pub fn finish(self) -> Strings {
+        self.strings
+    }
+}
+
+/// The 0.02° grid cell of a point, as the grid keys it.
+pub fn grid_cell(lat_e6: i32, lon_e6: i32) -> u32 {
+    let lat = (lat_e6.div_euclid(20_000) as i16 as u16) ^ 0x8000;
+    let lon = (lon_e6.div_euclid(20_000) as i16 as u16) ^ 0x8000;
+    (u32::from(lat) << 16) | u32::from(lon)
+}
+
+#[derive(Debug)]
+pub struct Error(pub String);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// The file's bytes.
+pub fn write(file: &StateFile) -> Result<Vec<u8>, Error> {
+    rkyv::to_bytes::<rkyv::rancor::Error>(file).map(|b| b.into_vec()).map_err(|e| Error(e.to_string()))
+}
+
+/// Reads a file in place, checking it first (once, after a download, is enough; `open_unchecked` after that).
+pub fn open(bytes: &[u8]) -> Result<&ArchivedStateFile, Error> {
+    let file = rkyv::access::<ArchivedStateFile, rkyv::rancor::Error>(bytes).map_err(|e| Error(e.to_string()))?;
+    if file.version.to_native() != FORMAT_VERSION {
+        return Err(Error(format!("state file format {}, this build reads {FORMAT_VERSION}", file.version)));
+    }
+    Ok(file)
+}
+
+/// Reads a file already checked with `open`.
+///
+/// # Safety
+/// The bytes must be a whole file `open` accepted, unchanged since.
+pub unsafe fn open_unchecked(bytes: &[u8]) -> &ArchivedStateFile {
+    // Safety: the caller checked these bytes with `open`.
+    unsafe { rkyv::access_unchecked::<ArchivedStateFile>(bytes) }
+}
+
+/// Bytes aligned for reading a file in place (a memory map is already page-aligned).
+pub fn aligned(bytes: &[u8]) -> rkyv::util::AlignedVec<16> {
+    let mut v = rkyv::util::AlignedVec::<16>::with_capacity(bytes.len());
+    v.extend_from_slice(bytes);
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip() {
+        let mut s = StringTable::default();
+        let mut f = StateFile { version: FORMAT_VERSION, state: 37, ..Default::default() };
+        f.stores.id.push(7);
+        f.stores.name.push(s.id("Green Door"));
+        f.stores.city.push(s.id("Miami"));
+        f.items.thc.push(23.5);
+        f.items.thca.push(f64::NAN);
+        f.order = vec![0];
+        assert_eq!(s.id("Miami"), 1);
+        f.strings = s.finish();
+        let bytes = aligned(&write(&f).unwrap());
+        let a = open(&bytes).unwrap();
+        assert_eq!(a.stores.id[0].to_native(), 7);
+        assert_eq!(a.strings.get(a.stores.name[0].to_native()), "Green Door");
+        assert_eq!(a.strings.get(a.stores.city[0].to_native()), "Miami");
+        assert_eq!(a.strings.opt(NONE), None);
+        assert_eq!(a.items.thc[0].to_native(), 23.5);
+        assert!(a.items.thca[0].to_native().is_nan());
+        assert_eq!(grid_cell(36_874_300, -94_877_500) >> 16, u32::from(1843u16 ^ 0x8000));
+    }
+}

@@ -20,6 +20,7 @@
 //! - `accuracy`: check time (i64, sign flipped) + a counter to `model::AccuracyCheck`.
 //! - `camera_cells`: the 0.25° square (lat and lon square, i16 each, sign bit flipped) to its OpenStreetMap cameras
 //!   (`model::CameraCell`). `suspected_cameras`: the square + the network id to `model::SuspectedCamera`.
+//! - `tax_rates`: state code + city + 0 + layer + 0 + applies to, to `model::TaxRate`.
 //! - `strings`: string id (u32) to the text; `string_ids`: the text's xxh3-128 hash to its id.
 //! - `meta`: the format version and the id counters.
 //!
@@ -30,6 +31,7 @@ pub mod cameras;
 pub mod copy;
 pub mod flags;
 pub mod migrate;
+pub mod packing;
 pub mod run;
 pub mod save;
 pub mod schedule;
@@ -98,12 +100,13 @@ pub struct Dbs {
     accuracy: Db,
     camera_cells: Db,
     suspected_cameras: Db,
+    tax_rates: Db,
     strings: Db,
     string_ids: Db,
     meta: Db,
 }
 
-const DB_COUNT: u32 = 27;
+const DB_COUNT: u32 = 28;
 
 pub struct Store {
     env: Env,
@@ -285,6 +288,7 @@ impl Store {
             accuracy: db("accuracy")?,
             camera_cells: db("camera_cells")?,
             suspected_cameras: db("suspected_cameras")?,
+            tax_rates: db("tax_rates")?,
             strings: db("strings")?,
             string_ids: db("string_ids")?,
             meta: db("meta")?,
@@ -660,6 +664,15 @@ pub trait View {
         Ok(self.dbs().meta.get(self.txn(), name.as_bytes())?.map(|b| String::from_utf8_lossy(b).into_owned()))
     }
 
+    /// A state's tax rates, every city's and layer's.
+    fn tax_rates(&self, st: State) -> Result<Vec<model::TaxRate>> {
+        let mut out = Vec::new();
+        for kv in self.dbs().tax_rates.prefix_iter(self.txn(), &[st.code()])? {
+            out.push(decode(kv?.1)?);
+        }
+        Ok(out)
+    }
+
     /// A state's outline.
     fn outline(&self, state: State) -> Result<Option<model::Outline>> {
         self.dbs().outlines.get(self.txn(), &[state.code()])?.map(decode).transpose()
@@ -951,6 +964,12 @@ impl Writer<'_> {
     /// Keeps a text setting in `meta` (not the format version or the counters).
     pub fn put_meta_text(&mut self, name: &str, value: &str) -> Result<()> {
         self.dbs.meta.put(&mut self.txn, name.as_bytes(), value.as_bytes())?;
+        Ok(())
+    }
+
+    pub fn put_tax_rate(&mut self, st: State, city: &str, layer: &str, applies_to: &str, t: &model::TaxRate) -> Result<()> {
+        let k = [&[st.code()][..], city.as_bytes(), &[0], layer.as_bytes(), &[0], applies_to.as_bytes()].concat();
+        self.dbs.tax_rates.put(&mut self.txn, &k, &encode(t)?)?;
         Ok(())
     }
 

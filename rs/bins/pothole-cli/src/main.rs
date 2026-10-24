@@ -27,6 +27,7 @@ async fn main() {
         ["check-flags", st, at, dir] => check_flags(st, at, dir),
         ["accuracy", dir] => accuracy(dir).await,
         ["cameras", what, dir] => cameras(what, dir).await,
+        ["pack", st, dir, out, rest @ ..] => pack_state(st, dir, out, rest.first().copied()),
         ["refresh", source @ ("dutchie" | "weedmaps" | "jane" | "websites" | "leafly" | "registry"), area, dir, rest @ ..] => {
             refresh(source, area, dir, rest).await
         }
@@ -62,6 +63,29 @@ async fn cameras(what: &str, dir: &str) {
         println!("{st}: {} of {} squares fetched ({} cameras), {} failed", l.fetched, l.squares, l.cameras, l.failed);
     }
     println!("in {:.0} s", t.elapsed().as_secs_f64());
+}
+
+/// A state file from the store (`pack OK DIR OUT [AT]`), as of AT (an ISO time) or now; prints its sizes.
+fn pack_state(st: &str, dir: &str, out: &str, at: Option<&str>) {
+    let st = model::State::parse(st).expect("a state code");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let at = at.map_or(model::Time(now), |a| store::save::parse_time(a).expect("an ISO time"));
+    let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
+    let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");
+    let t = std::time::Instant::now();
+    let r = store.read().expect("read");
+    let file = store::packing::build(&r, st, 1, at).expect("build");
+    let built = t.elapsed().as_secs_f64();
+    let bytes = pack::write(&file).expect("write");
+    std::fs::write(out, &bytes).expect("can't write the file");
+    let t = std::time::Instant::now();
+    let zst = zstd::encode_all(&bytes[..], 19).expect("zstd");
+    std::fs::write(format!("{out}.zst"), &zst).expect("can't write the .zst");
+    println!(
+        "{st}: {} stores, {} items, {} prices, {} deals, {} cameras; {:.1} MB, {:.1} MB zstd -19; built in {built:.1} s, compressed in {:.1} s",
+        file.stores.id.len(), file.items.id.len(), file.prices.item.len(), file.deals.len(), file.cameras.len() + file.suspected.len(),
+        bytes.len() as f64 / 1e6, zst.len() as f64 / 1e6, t.elapsed().as_secs_f64()
+    );
 }
 
 /// Each state's license list as the Rust reader gives it, for the live check against scripts/parity-registry.ts.

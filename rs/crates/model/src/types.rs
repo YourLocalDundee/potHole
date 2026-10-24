@@ -276,6 +276,18 @@ archived! {
         pub last_seen: Option<Time>,
     }
 
+    /// `tax_rates`: one layer of a state's (or a city's) tax on cannabis.
+    pub struct TaxRate {
+        /// "" for the whole state.
+        pub city: StrId,
+        /// state_sales, cannabis_excise, county_sales or city_sales.
+        pub layer: StrId,
+        /// all, medical or recreational.
+        pub applies_to: StrId,
+        pub rate: f64,
+        pub note: Option<StrId>,
+    }
+
     /// `source_pauses`: a source resting after its site refused potHole.
     pub struct Pause {
         pub until: Time,

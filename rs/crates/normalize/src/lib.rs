@@ -3,6 +3,7 @@
 //! `tests/parity.rs`, against fixtures `scripts/parity-normalize.ts` writes).
 
 pub mod js;
+pub mod pg;
 
 pub mod deals;
 pub mod forms;

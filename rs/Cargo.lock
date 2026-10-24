@@ -1121,6 +1121,7 @@ name = "pack"
 version = "0.1.0"
 dependencies = [
  "model",
+ "rkyv",
 ]
 
 [[package]]
@@ -1232,10 +1233,12 @@ dependencies = [
  "model",
  "net",
  "normalize",
+ "pack",
  "serde_json",
  "sources",
  "store",
  "tokio",
+ "zstd 0.13.3",
 ]
 
 [[package]]
@@ -1563,6 +1566,7 @@ dependencies = [
  "model",
  "net",
  "normalize",
+ "pack",
  "regex",
  "rkyv",
  "serde_json",
