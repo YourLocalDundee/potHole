@@ -10,11 +10,15 @@ normalize.workspace = true
 net.workspace = true
 regex = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+# float_roundtrip: without it serde_json reads some numbers 1 ulp off ("-118.33173350308189" as ...88), which JSON.parse
+# doesn't. preserve_order: keys stay in the order they came, as JavaScript objects keep them.
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 
 tokio = { version = "1", features = ["time"] }
 jiff = "0.2"
+url = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+url = "2"
 flate2 = "1"
-serde_json = { version = "1", features = ["float_roundtrip"] }

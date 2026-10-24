@@ -61,12 +61,26 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
+    /// The headers as they came, names in lower case; a name can repeat (set-cookie).
+    pub headers: Vec<(String, String)>,
+    /// Where the answer came from, after any redirects.
+    pub url: String,
     /// Which client got it ("chrome", "firefox", ...), for the run report.
     pub client: &'static str,
     challenge_header: bool,
 }
 
 impl Response {
+    /// The first value of a header.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    /// Every value of a header (set-cookie comes once per cookie).
+    pub fn header_all<'s>(&'s self, name: &'s str) -> impl Iterator<Item = &'s str> {
+        self.headers.iter().filter(move |(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
     pub fn ok(&self) -> bool {
         (200..300).contains(&self.status)
     }
@@ -104,6 +118,29 @@ pub enum Body<'a> {
     None,
     Json(&'a serde_json::Value),
     Form(&'a [(&'a str, &'a str)]),
+    /// A POST of bytes as they are, with their content type.
+    Raw(&'a str, &'a [u8]),
+    /// A multipart/form-data POST.
+    Multipart(&'a [Part<'a>]),
+}
+
+pub enum Part<'a> {
+    Text { name: &'a str, value: &'a str },
+    File { name: &'a str, file_name: &'a str, mime: &'a str, bytes: &'a [u8] },
+}
+
+fn multipart(parts: &[Part<'_>]) -> Result<wreq::multipart::Form> {
+    let mut form = wreq::multipart::Form::new();
+    for p in parts {
+        form = match p {
+            Part::Text { name, value } => form.text(name.to_string(), value.to_string()),
+            Part::File { name, file_name, mime, bytes } => form.part(
+                name.to_string(),
+                wreq::multipart::Part::bytes(bytes.to_vec()).file_name(file_name.to_string()).mime_str(mime)?,
+            ),
+        };
+    }
+    Ok(form)
 }
 
 pub struct Net {
@@ -130,7 +167,12 @@ impl Net {
         let clients = CLIENTS
             .iter()
             .map(|(name, profile)| {
-                let client = wreq::Client::builder().emulation(*profile).timeout(Duration::from_secs(90)).build()?;
+                // wreq follows no redirects unless told to; fetch follows up to 20.
+                let client = wreq::Client::builder()
+                    .emulation(*profile)
+                    .timeout(Duration::from_secs(90))
+                    .redirect(wreq::redirect::Policy::limited(20))
+                    .build()?;
                 Ok((*name, client))
             })
             .collect::<Result<_>>()?;
@@ -190,13 +232,18 @@ impl Net {
         }
     }
 
-    async fn send_once(&self, client: usize, url: &str, body: &Body<'_>, headers: &[(&str, &str)]) -> Result<Response> {
+    async fn send_once(&self, client: usize, url: &str, body: &Body<'_>, headers: &[(&str, &str)], follow: bool) -> Result<Response> {
         let (name, c) = &self.clients[client];
         let mut req = match body {
             Body::None => c.get(url),
             Body::Json(v) => c.post(url).json(v),
             Body::Form(f) => c.post(url).form(f),
+            Body::Raw(kind, bytes) => c.post(url).header("content-type", *kind).body(bytes.to_vec()),
+            Body::Multipart(parts) => c.post(url).multipart(multipart(parts)?),
         };
+        if !follow {
+            req = req.redirect(wreq::redirect::Policy::none());
+        }
         req = req.header("user-agent", USER_AGENT);
         for (k, v) in headers {
             req = req.header(*k, *v);
@@ -204,8 +251,14 @@ impl Net {
         let res = req.send().await?;
         let status = res.status().as_u16();
         let challenge_header = res.headers().get("cf-mitigated").is_some_and(|v| v == "challenge");
+        let headers = res
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.as_str().to_owned(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+            .collect();
+        let final_url = res.uri().to_string();
         let body = res.bytes().await?.to_vec();
-        Ok(Response { status, body, client: name, challenge_header })
+        Ok(Response { status, body, headers, url: final_url, client: name, challenge_header })
     }
 
     /// The clients in the order to try them for this host: the one that answered last time first.
@@ -215,10 +268,10 @@ impl Net {
     }
 
     /// Sends a request through each client in turn until one isn't met with a bot check.
-    async fn fallback(&self, url: &str, body: &Body<'_>, headers: &[(&str, &str)]) -> Result<Response> {
+    async fn fallback(&self, url: &str, body: &Body<'_>, headers: &[(&str, &str)], follow: bool) -> Result<Response> {
         let mut last = None;
         for i in self.order(url) {
-            match self.send_once(i, url, body, headers).await {
+            match self.send_once(i, url, body, headers, follow).await {
                 Ok(r) if r.is_challenge() => last = Some(Ok(r)),
                 Ok(r) => {
                     self.answered_by.lock().unwrap().insert(host_of(url), i);
@@ -233,11 +286,20 @@ impl Net {
     /// One polite request: waits for the site's turn, retries rate limits and server errors (4 more tries, the wait
     /// doubling each time), and notes refusals for the site's pace and rest.
     pub async fn request(&self, url: &str, body: Body<'_>, headers: &[(&str, &str)], delay: Duration) -> Result<Response> {
+        self.send(url, body, headers, delay, true).await
+    }
+
+    /// `request` without following redirects, for a caller that keeps its own cookies across them.
+    pub async fn request_no_redirect(&self, url: &str, body: Body<'_>, headers: &[(&str, &str)], delay: Duration) -> Result<Response> {
+        self.send(url, body, headers, delay, false).await
+    }
+
+    async fn send(&self, url: &str, body: Body<'_>, headers: &[(&str, &str)], delay: Duration, follow: bool) -> Result<Response> {
         self.check_open(url)?;
         let mut attempt = 0;
         loop {
             self.wait_turn(url, delay).await;
-            let res = self.fallback(url, &body, headers).await?;
+            let res = self.fallback(url, &body, headers, follow).await?;
             if (res.status == 429 || res.status >= 500) && !res.is_challenge() && attempt < 4 {
                 tokio::time::sleep(delay * 2u32.pow(attempt)).await;
                 attempt += 1;
@@ -265,7 +327,7 @@ impl Net {
     /// One request with one named client: no pacing, fallback or retries. For checking which clients a site answers.
     pub async fn probe(&self, client: &str, url: &str, body: Body<'_>, headers: &[(&str, &str)]) -> Result<Response> {
         let i = self.clients.iter().position(|(n, _)| *n == client).expect("a name from client_names");
-        self.send_once(i, url, &body, headers).await
+        self.send_once(i, url, &body, headers, true).await
     }
 }
 

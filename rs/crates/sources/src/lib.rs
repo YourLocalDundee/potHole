@@ -7,6 +7,8 @@ pub mod types;
 pub mod dutchie;
 pub mod jane;
 pub mod leafly;
+pub mod registry;
+pub mod websites;
 pub mod weedmaps;
 
 pub use types::{NormalizedItem, NormalizedPrice, SourceDeal, SourceStore};
@@ -46,4 +48,29 @@ pub fn coalesce(values: &[Option<&Value>]) -> Value {
 /// `a || b || null`: the first truthy value.
 pub fn first_truthy(values: &[Option<&Value>]) -> Value {
     values.iter().flatten().find(|v| normalize::js::truthy(v)).map_or(Value::Null, |v| (*v).clone())
+}
+
+/// `new URLSearchParams(params).toString()`: application/x-www-form-urlencoded.
+pub fn form_encode<K: AsRef<str>, V: AsRef<str>>(params: &[(K, V)]) -> String {
+    params.iter().map(|(k, v)| format!("{}={}", form_part(k.as_ref()), form_part(v.as_ref()))).collect::<Vec<_>>().join("&")
+}
+
+fn form_part(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => (b as char).to_string(),
+            b' ' => "+".into(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// `encodeURIComponent`.
+pub fn uri_component(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }

@@ -9,6 +9,7 @@ import * as dutchie from "../src/ingest/dutchie";
 import * as jane from "../src/ingest/jane";
 import * as leafly from "../src/ingest/leafly";
 import * as weedmaps from "../src/ingest/weedmaps";
+import * as websites from "../src/ingest/websites";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const dir = "testdata/parity";
@@ -90,6 +91,65 @@ if (existsSync(`${dir}/leafly-raw.json.gz`)) {
   });
   const n = (out.leafly as any[]).reduce((a, s) => a + s.items.length, 0);
   console.log(`leafly: ${raw.stores.length} stores, ${n} products`);
+}
+
+// Store websites. Hardly any site gives a storefront or Sweed menu today (2026-10-24), so those two readers are checked on
+// pages built here from the Dutchie capture's products, shaped the way those platforms send them.
+if (existsSync(`${dir}/dutchie-raw.json.gz`)) {
+  const raw = read("dutchie-raw.json.gz");
+  const products: any[] = (Object.values(raw.menus) as any[][]).flat().slice(0, 400);
+  const CATEGORY: Record<string, string> = {
+    Flower: "FLOWER", "Pre-Rolls": "PRE_ROLLS", Vaporizers: "VAPORIZERS", Concentrate: "CONCENTRATES", Edible: "EDIBLES",
+    Tincture: "TINCTURES", Topicals: "TOPICALS", CBD: "CBD", Accessories: "ACCESSORIES", Apparel: "APPAREL",
+  };
+  const potency = (c: any) => (c?.range?.length ? { unit: c.unit === "PERCENTAGE" ? "%" : "mg", range: c.range } : undefined);
+  const storefront = products.map((p, n) => ({
+    id: String(p.id), slug: p.cName, name: p.Name, brand: p.brandName ? { name: p.brandName } : undefined,
+    category: CATEGORY[p.type] ?? p.type, subcategory: p.subcategory, strainType: p.strainType ? String(p.strainType).toUpperCase() : null,
+    variants: (p.Options ?? []).map((o: any, i: number) => ({
+      ...(n % 7 === 0 ? {} : { option: o }), priceMed: p.medicalPrices?.[i] ?? null, priceRec: p.recPrices?.[i] ?? null,
+      specialPriceMed: p.medicalSpecialPrices?.[i] ?? null, specialPriceRec: p.recSpecialPrices?.[i] ?? null,
+    })),
+    potencyThc: potency(p.THCContent), potencyCbd: potency(p.CBDContent),
+    ...(n % 2 ? { images: [{ url: p.Image }] } : { image: p.Image }),
+  }));
+  const chunk = (o: unknown) => `<script>self.__next_f.push([1,${JSON.stringify(JSON.stringify(o))}])</script>`;
+  const storefrontHtml = `<html><body>${chunk({ initialProducts: storefront.slice(0, 200) })}` +
+    storefront.slice(200).map((p) => chunk({ product: p })).join("") + "</body></html>";
+  const sweed = products.map((p, n) => ({
+    id: n + 1000, name: p.Name, brand: p.brandName ? { name: p.brandName } : null,
+    category: { name: p.type, canonicalName: n % 3 ? String(p.type ?? "").toLowerCase() : undefined },
+    subcategory: p.subcategory ? { name: p.subcategory } : null, strain: { prevalence: { name: p.strainType ?? null } },
+    variants: (p.Options ?? []).map((o: any, i: number) => {
+      const g = /^(\d*\.?\d+)g$/i.exec(String(o));
+      return {
+        unitSize: g ? { value: Number(g[1]), unitAbbr: "G" } : null, name: n % 5 === 0 ? undefined : o,
+        saleType: i % 2 ? "Medical" : "Recreational", price: p.recPrices?.[i] ?? p.medicalPrices?.[i] ?? null,
+        promoPrice: p.recSpecialPrices?.[i] ?? null, availableQty: (n + i) % 4,
+        labTests: p.THCContent?.range?.length
+          ? { thc: { value: p.THCContent.range, unitAbbr: p.THCContent.unit === "PERCENTAGE" ? "%" : "mg" } } : {},
+      };
+    }),
+    images: p.Image ? [p.Image] : [],
+  }));
+  const sweedData = `"initialData":${JSON.stringify({ products: sweed, totalPages: 1 })}`;
+  const sweedHtml = `<html>${chunk({ x: 1 })}<script>self.__next_f.push([1,${JSON.stringify(sweedData)}])</script></html>`;
+  const site = "https://shop.example.com/menu/";
+  const found = websites.storefrontProducts(websites.pageText(storefrontHtml));
+  const page = websites.sweedPage(sweedHtml);
+  const licenses = [null, "medical", "recreational"];
+  out.websites = {
+    site, storefrontHtml, sweedHtml, storefrontProducts: found,
+    storefrontItems: found.map((p, n) => websites.normalizeStorefront(p, new URL(site), licenses[n % 3], finder)),
+    sweedProducts: page?.products ?? null,
+    sweedItems: (page?.products ?? []).map((p: any) => websites.normalizeSweed(p, new URL(site), finder)),
+  };
+  console.log(`websites: ${found.length} storefront products, ${page?.products?.length ?? 0} Sweed products (built)`);
+}
+if (existsSync(`${dir}/shopify-raw.json.gz`)) {
+  const raw = read("shopify-raw.json.gz");
+  out.shopify = raw.products.map((p: any) => websites.normalizeShopify(p, new URL(raw.url), finder));
+  console.log(`shopify: ${raw.products.length} products from ${raw.url}`);
 }
 
 writeFileSync(`${dir}/sources.json.gz`, gzipSync(JSON.stringify(out)));

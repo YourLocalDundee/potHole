@@ -232,3 +232,86 @@ fn leafly_matches_the_typescript() {
     eprintln!("leafly: {cases} cases, {} differ", failed.len());
     assert!(failed.is_empty(), "{} of {cases} Leafly cases differ from the TypeScript", failed.len());
 }
+
+/// The license lists' live check: `npx tsx scripts/parity-registry.ts` and `pothole-cli registry`, run minutes apart,
+/// give the same storefronts for each state both have files for.
+#[test]
+fn registries_match_the_typescript() {
+    let mut compared = 0;
+    for st in sources::registry::STATES {
+        let (Some(ts), Some(rs)) = (read(&format!("registry-ts-{st}.json.gz")), read(&format!("registry-rs-{st}.json.gz"))) else { continue };
+        compared += 1;
+        let (want, got) = (ts["stores"].as_array().unwrap(), rs["stores"].as_array().unwrap());
+        let mut failed: Vec<String> = Vec::new();
+        if want.len() != got.len() {
+            failed.push(format!("{st}: {} stores from Rust, {} from the TypeScript", got.len(), want.len()));
+        }
+        let by_id = |list: &[Value]| -> std::collections::HashMap<String, Value> {
+            list.iter().map(|s| (s["id"].as_str().unwrap_or("").to_owned(), s.clone())).collect()
+        };
+        let (want_by, got_by) = (by_id(want), by_id(got));
+        for (id, w) in &want_by {
+            match got_by.get(id) {
+                Some(g) => {
+                    if let Some(d) = diff(g, w, &format!("{st} {id}")) {
+                        failed.push(d);
+                    }
+                }
+                None => failed.push(format!("{st} {id}: missing from Rust")),
+            }
+        }
+        for id in got_by.keys().filter(|id| !want_by.contains_key(*id)) {
+            failed.push(format!("{st} {id}: only in Rust"));
+        }
+        for f in failed.iter().take(15) {
+            eprintln!("{f}");
+        }
+        eprintln!("registry {st}: {} stores, {} differ", want.len(), failed.len());
+        assert!(failed.is_empty(), "{st}: {} differences from the TypeScript", failed.len());
+    }
+    eprintln!("registries compared: {compared}");
+}
+
+#[test]
+fn websites_match_the_typescript() {
+    let Some(want) = read("sources.json.gz") else { return };
+    let brands = read("inputs.json.gz").unwrap();
+    let finder = BrandFinder::new(brands["brands"].as_array().unwrap().iter().filter_map(Value::as_str));
+    let mut failed = Vec::new();
+    let mut cases = 0;
+    let mut check = |what: String, got: Value, want: &Value| {
+        cases += 1;
+        if let Some(d) = diff(&got, want, &what) {
+            failed.push(d);
+        }
+    };
+    if let Some(w) = want.get("websites") {
+        let site = url::Url::parse(w["site"].as_str().unwrap()).unwrap();
+        let found = sources::websites::storefront_products(&sources::websites::page_text(w["storefrontHtml"].as_str().unwrap()));
+        check("storefront products".into(), Value::Array(found.clone()), &w["storefrontProducts"]);
+        let licenses = [None, Some("medical"), Some("recreational")];
+        for (n, (p, want_items)) in found.iter().zip(w["storefrontItems"].as_array().unwrap()).enumerate() {
+            let got = sources::websites::normalize_storefront(p, &site, licenses[n % 3], Some(&finder));
+            check(format!("storefront product {n}"), serde_json::to_value(got).unwrap(), want_items);
+        }
+        let page = sources::websites::sweed_page(w["sweedHtml"].as_str().unwrap());
+        let products = page.as_ref().map_or(Value::Null, |p| p["products"].clone());
+        check("sweed products".into(), products.clone(), &w["sweedProducts"]);
+        for (n, (p, want_items)) in products.as_array().into_iter().flatten().zip(w["sweedItems"].as_array().unwrap()).enumerate() {
+            let got = sources::websites::normalize_sweed(p, &site, Some(&finder));
+            check(format!("sweed product {n}"), serde_json::to_value(got).unwrap(), want_items);
+        }
+    }
+    if let (Some(raw), Some(w)) = (read("shopify-raw.json.gz"), want.get("shopify")) {
+        let site = url::Url::parse(raw["url"].as_str().unwrap()).unwrap();
+        for (n, (p, want_items)) in raw["products"].as_array().unwrap().iter().zip(w.as_array().unwrap()).enumerate() {
+            let got = sources::websites::normalize_shopify(p, &site, Some(&finder));
+            check(format!("shopify product {n}"), serde_json::to_value(got).unwrap(), want_items);
+        }
+    }
+    for f in failed.iter().take(30) {
+        eprintln!("{f}");
+    }
+    eprintln!("websites: {cases} cases, {} differ", failed.len());
+    assert!(failed.is_empty(), "{} of {cases} website cases differ from the TypeScript", failed.len());
+}

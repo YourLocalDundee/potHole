@@ -3,7 +3,7 @@
 //! store page each run and never saved (`src/ingest/jane.ts`).
 
 use crate::types::{or_null, NamePartsJson, NormalizedItem, NormalizedPrice, SourceDeal, SourceStore};
-use crate::{coalesce, Bbox, Error};
+use crate::{coalesce, form_encode, Bbox, Error};
 use net::{Body, Net};
 use normalize::deals::iso;
 use normalize::js::{self, js_re, number_of, string_of, string_or_empty, truthy, truthy_at};
@@ -43,20 +43,6 @@ pub async fn settings(net: &Net) -> Result<Search, Error> {
     let url = if truthy_at(st.get("algoliaUrl")) { string_of(st.get("algoliaUrl")) } else { "search.iheartjane.com".into() };
     let host = js_re!(r"^https?:\/\/").replace(&url, "").into_owned();
     Ok(Search { app_id: app_id.to_owned(), key: key.to_owned(), host })
-}
-
-/// `new URLSearchParams(params).toString()`.
-fn form_encode(params: &[(&str, String)]) -> String {
-    let enc = |s: &str| -> String {
-        s.bytes()
-            .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => (b as char).to_string(),
-                b' ' => "+".into(),
-                _ => format!("%{b:02X}"),
-            })
-            .collect()
-    };
-    params.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&")
 }
 
 async fn query(net: &Net, s: &Search, index: &str, params: &[(&str, String)]) -> Result<Value, Error> {

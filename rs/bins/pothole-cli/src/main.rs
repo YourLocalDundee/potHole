@@ -1,8 +1,9 @@
 //! Hand runs: one area, one store, explain-search, migrate.
 //!
+//!   pothole-cli registry [ST ...]               states' license lists, to testdata/parity/registry-rs-<ST>.json.gz
 //!   pothole-cli probe                          which of net's clients each source answers (one request each, 5 s apart)
 //!   pothole-cli capture SOURCE BBOX OUT.gz     a source's raw answers for an area, for the parity tests
-//!                                              (dutchie, weedmaps, jane, leafly:STATE/TOWN)
+//!                                              (dutchie, weedmaps, jane, leafly:STATE/TOWN, shopify:URL)
 //!                                              (BBOX is minLat,minLon,maxLat,maxLon, as `npm run ingest` takes it)
 
 use net::{Body, Net};
@@ -18,9 +19,32 @@ async fn main() {
         ["probe"] => probe().await,
         ["capture", source, bbox, out] => capture(source, bbox, out).await,
         ["migrate", dir] => migrate(dir),
+        ["registry", rest @ ..] => registry(rest).await,
         _ => {
-            eprintln!("usage: pothole-cli probe | capture SOURCE BBOX OUT.gz | migrate LMDB_DIR < pg_restore output");
+            eprintln!("usage: pothole-cli probe | capture SOURCE BBOX OUT.gz | migrate LMDB_DIR < pg_restore output | registry [ST ...]");
             std::process::exit(2);
+        }
+    }
+}
+
+/// Each state's license list as the Rust reader gives it, for the live check against scripts/parity-registry.ts.
+async fn registry(states: &[&str]) {
+    let net = Net::new().expect("clients");
+    let states: Vec<&str> = if states.is_empty() { sources::registry::STATES.to_vec() } else { states.to_vec() };
+    for st in states {
+        let t = std::time::Instant::now();
+        let log = |l: &str| println!("  {l}");
+        match sources::registry::list_registry(&net, st, &log).await {
+            Ok(stores) => {
+                let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+                let out = json!({ "fetchedAt": normalize::deals::iso(at), "stores": stores });
+                let file = std::fs::File::create(format!("testdata/parity/registry-rs-{st}.json.gz")).expect("can't write");
+                let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+                gz.write_all(out.to_string().as_bytes()).unwrap();
+                gz.finish().unwrap();
+                println!("{st}: {} stores in {:.0} s", stores.len(), t.elapsed().as_secs_f64());
+            }
+            Err(e) => println!("{st}: failed: {e}"),
         }
     }
 }
@@ -62,6 +86,20 @@ fn parse_bbox(s: &str) -> sources::Bbox {
 async fn capture(source: &str, bbox: &str, out: &str) {
     let net = Net::new().expect("clients");
     let t = std::time::Instant::now();
+    if let Some(url) = source.strip_prefix("shopify:") {
+        // A store website on Shopify: its whole product list (BBOX is ignored).
+        let products = sources::websites::read_shopify(&net, url).await.unwrap_or_else(|e| {
+            eprintln!("capture failed: {e}");
+            std::process::exit(1);
+        });
+        let n = products.len();
+        let file = std::fs::File::create(out).expect("can't write OUT");
+        let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        gz.write_all(json!({ "url": url, "products": products }).to_string().as_bytes()).unwrap();
+        gz.finish().unwrap();
+        println!("shopify: {n} products from {url}, saved to {out}");
+        return;
+    }
     let bbox = parse_bbox(bbox);
     let raw = match source {
         "dutchie" => sources::dutchie::capture(&net, &bbox).await,

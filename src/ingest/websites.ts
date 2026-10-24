@@ -46,7 +46,7 @@ const PLATFORMS: [string, RegExp][] = [
 ];
 
 /** The text of a Next.js page: the HTML plus its streamed data (`self.__next_f.push`), unescaped. */
-function pageText(html: string): string {
+export function pageText(html: string): string {
   let out = html;
   for (const m of html.matchAll(/self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)/g)) {
     try {
@@ -121,7 +121,7 @@ const CATEGORY: Record<string, string> = {
 const titleCase = (s: unknown) => (s ? String(s).charAt(0) + String(s).slice(1).toLowerCase() : null);
 
 /** Every `"product":{...}` object (or `initialProducts` entry) in the page text. */
-function storefrontProducts(t: string): Raw[] {
+export function storefrontProducts(t: string): Raw[] {
   const out: Raw[] = [];
   for (const m of t.matchAll(/(?:"product":|"initialProducts":\[|\},)(?=\{"(?:_id|id)":")/g)) {
     const start = m.index! + m[0].length;
@@ -204,7 +204,7 @@ function objectAt(s: string, from: number): Raw | null {
 }
 
 /** A Sweed menu page's `initialData` ({products, totalPages, ...}), or null when the page has none. */
-function sweedPage(html: string): Raw | null {
+export function sweedPage(html: string): Raw | null {
   const parts = [...html.matchAll(/self\.__next_f\.push\(\[1,"((?:[^"\\]|\\.)*)"\]\)/g)].map((m) => {
     try { return JSON.parse(`"${m[1]}"`) as string; } catch { return ""; }
   });
