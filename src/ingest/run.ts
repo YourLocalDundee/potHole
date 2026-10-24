@@ -511,7 +511,7 @@ async function gotRecently(source: IngestSource, hours: number | undefined): Pro
   if (!hours) return new Map();
   const { rows } = await pool.query<{ id: string; mins: number }>(
     `SELECT source_store_id AS id, extract(epoch FROM now() - got_at)::int / 60 AS mins FROM store_sources
-      WHERE source = $1 AND got_at > now() - make_interval(secs => $2 * 3600)`, [source, hours]);
+      WHERE source = $1 AND got_at > now() - make_interval(secs => $2::float8 * 3600)`, [source, hours]);
   return new Map(rows.map((r) => [r.id, r.mins]));
 }
 
