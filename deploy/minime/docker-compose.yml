@@ -6,7 +6,7 @@
 name: pothole
 services:
   db:
-    # Postgres 18 + PostGIS 3.6 since 2026-10-18 (deploy/minime/upgrade-postgres-18.sh). The Postgres 16 data is still
+    # Postgres 18 + PostGIS 3.6 since 2026-10-18 (upgrade-postgres-18.sh, removed since; in git history). The Postgres 16 data is still
     # in the volume pothole_pgdata; docker-compose.yml.pg16 on minime is the compose file for going back.
     image: postgis/postgis:18-3.6
     restart: unless-stopped
