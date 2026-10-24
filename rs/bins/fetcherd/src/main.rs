@@ -7,6 +7,7 @@
 //! - `POTHOLE_SCHEDULE`: "off" runs only areas someone asked for.
 //! - `POTHOLE_STATUS`: where the status page listens (default 127.0.0.1:8390).
 //! - `POTHOLE_AREAS`: refresh only these area ids (comma-separated), for trying it on a few small areas.
+//! - `POTHOLE_BACKUP_DIR`: where the daily compacted copies go (none when unset); the newest 14 are kept.
 
 use model::{Source, Time};
 use net::Net;
@@ -21,6 +22,12 @@ const TICK: Duration = Duration::from_secs(15);
 /// six hours.
 const RETRY_MS: i64 = 5 * 60_000;
 const MAX_RETRY_MS: i64 = 6 * 3_600_000;
+/// Housekeeping (snapshot pruning, backups) runs this often.
+const HOUSEKEEPING: Duration = Duration::from_secs(5 * 60);
+/// The daily menu copies kept (Joseph, 2026-10-17: "keep things 7 Days").
+const SNAPSHOT_DAYS: i32 = 7;
+const BACKUP_EVERY: Duration = Duration::from_secs(24 * 3600);
+const BACKUPS_KEPT: usize = 14;
 
 fn now() -> Time {
     Time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64)
@@ -62,6 +69,7 @@ async fn main() {
     });
     let status_addr = std::env::var("POTHOLE_STATUS").unwrap_or_else(|_| "127.0.0.1:8390".into());
     tokio::spawn(status_page(app.clone(), status_addr));
+    tokio::spawn(housekeeping(app.clone()));
     eprintln!("fetcherd: store {dir}, {} at once, schedule {}", app.parallel, if app.schedule_on { "on" } else { "off" });
     loop {
         if let Err(e) = tick(&app) {
@@ -231,6 +239,57 @@ async fn refresh_area(app: &App, d: schedule::Due) -> Result<(), String> {
     }
     w.commit().map_err(e)?;
     result.map(|_| ())
+}
+
+/// Snapshot pruning, and the daily backup: a compacted copy of the store (`mdb_copy -c`). Refreshes keep running during
+/// the copy, since LMDB readers don't block the writer.
+async fn housekeeping(app: Arc<App>) {
+    let backups = std::env::var("POTHOLE_BACKUP_DIR").ok().map(std::path::PathBuf::from);
+    loop {
+        let day = (now().0.div_euclid(86_400_000)) as i32;
+        let pruned = app.store.write().and_then(|mut w| {
+            let n = w.prune_snapshots(day - SNAPSHOT_DAYS)?;
+            w.commit()?;
+            Ok(n)
+        });
+        if let Err(err) = pruned {
+            eprintln!("fetcherd: snapshot pruning failed: {err}");
+        }
+        if let Some(dir) = &backups
+            && let Err(err) = backup(&app.store, dir)
+        {
+            eprintln!("fetcherd: backup failed: {err}");
+        }
+        tokio::time::sleep(HOUSEKEEPING).await;
+    }
+}
+
+/// A compacted copy when the newest is a day old: written under a temporary name, then renamed, then old ones pruned.
+fn backup(store: &Store, dir: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut copies: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".mdb"))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    copies.sort();
+    if copies.last().is_some_and(|(t, _)| t.elapsed().unwrap_or_default() < BACKUP_EVERY) {
+        return Ok(());
+    }
+    let stamp: String = normalize::deals::iso(now().0)[..16].replace(['-', ':', 'T'], "");
+    let path = dir.join(format!("pothole-{stamp}.mdb"));
+    let part = dir.join(format!("pothole-{stamp}.mdb.part"));
+    let t = std::time::Instant::now();
+    store.copy_compacted(&part).map_err(|e| e.to_string())?;
+    std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
+    eprintln!("fetcherd: backup {} in {:.0} s", path.display(), t.elapsed().as_secs_f64());
+    copies.push((std::time::SystemTime::now(), path));
+    while copies.len() > BACKUPS_KEPT {
+        let (_, old) = copies.remove(0);
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(())
 }
 
 /// A small status page on minime's own network: what's running, the last error, and the latest runs.

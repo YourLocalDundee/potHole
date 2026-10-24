@@ -825,6 +825,22 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Removes menu snapshots older than `day` (days since 1970). Returns how many.
+    pub fn prune_snapshots(&mut self, day: i32) -> Result<usize> {
+        let old: Vec<Vec<u8>> = self
+            .dbs
+            .snapshots
+            .iter(&self.txn)?
+            .filter_map(|kv| kv.ok())
+            .filter(|(k, _)| k.len() == 9 && ((u32::from_be_bytes(k[5..9].try_into().unwrap()) ^ (1 << 31)) as i32) < day)
+            .map(|(k, _)| k.to_vec())
+            .collect();
+        for k in &old {
+            self.dbs.snapshots.delete(&mut self.txn, k)?;
+        }
+        Ok(old.len())
+    }
+
     pub fn put_outline(&mut self, state: State, o: &model::Outline) -> Result<()> {
         self.dbs.outlines.put(&mut self.txn, &[state.code()], &encode(o)?)?;
         Ok(())
