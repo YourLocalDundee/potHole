@@ -397,6 +397,37 @@ pub fn aligned(bytes: &[u8]) -> rkyv::util::AlignedVec<16> {
     v
 }
 
+/// The window a delta needs: back across the whole older file and the new one (`zstd --patch-from`).
+fn delta_window_log(reference: usize, data: usize) -> u32 {
+    (usize::BITS - (reference + data).max(1024).leading_zeros()).clamp(10, 31)
+}
+
+/// A delta from the `reference` file to `data`: zstd with the older file as its reference prefix, so the phone
+/// rebuilds the new file byte for byte from the one it has (`apply_delta`). `workers` compress in parallel (0: none).
+pub fn delta(reference: &[u8], data: &[u8], level: i32, workers: u32) -> Result<Vec<u8>, Error> {
+    let e = |e: std::io::Error| Error(e.to_string());
+    let mut enc = zstd::stream::Encoder::with_ref_prefix(Vec::new(), level, reference).map_err(e)?;
+    enc.long_distance_matching(true).map_err(e)?;
+    enc.window_log(delta_window_log(reference.len(), data.len())).map_err(e)?;
+    enc.include_contentsize(true).map_err(e)?;
+    enc.set_pledged_src_size(Some(data.len() as u64)).map_err(e)?;
+    if workers > 0 {
+        enc.multithread(workers).map_err(e)?;
+    }
+    std::io::Write::write_all(&mut enc, data).map_err(e)?;
+    enc.finish().map_err(e)
+}
+
+/// The new file from the one the phone has and a delta `delta` made from it.
+pub fn apply_delta(reference: &[u8], delta: &[u8]) -> Result<Vec<u8>, Error> {
+    let e = |e: std::io::Error| Error(e.to_string());
+    let mut dec = zstd::stream::Decoder::with_ref_prefix(delta, reference).map_err(e)?;
+    dec.window_log_max(31).map_err(e)?;
+    let mut out = Vec::new();
+    std::io::Read::read_to_end(&mut dec, &mut out).map_err(e)?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,5 +453,17 @@ mod tests {
         assert_eq!(a.items.thc[0].to_native(), 23.5);
         assert!(a.items.thca[0].to_native().is_nan());
         assert_eq!(grid_cell(36_874_300, -94_877_500) >> 16, u32::from(1843u16 ^ 0x8000));
+    }
+
+    #[test]
+    fn deltas() {
+        // A new file is the old one with a row changed in the middle and one added: the delta is a sliver of it.
+        let old: Vec<u8> = (0..400_000u32).flat_map(|i| (i.wrapping_mul(2_654_435_761)).to_le_bytes()).collect();
+        let mut new = old.clone();
+        new[800_000..800_004].copy_from_slice(&7u32.to_le_bytes());
+        new.extend_from_slice(&9u32.to_le_bytes());
+        let d = delta(&old, &new, 19, 0).unwrap();
+        assert!(d.len() < 200, "{} bytes", d.len());
+        assert_eq!(apply_delta(&old, &d).unwrap(), new);
     }
 }

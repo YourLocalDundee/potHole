@@ -16,4 +16,5 @@ flate2 = "1"
 pack.workspace = true
 rkyv = "0.8"
 search.workspace = true
+sha2 = "0.10"
 zstd = "0.13"

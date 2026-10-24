@@ -6,3 +6,10 @@ publish.workspace = true
 
 [dependencies]
 model.workspace = true
+normalize.workspace = true
+pack.workspace = true
+store.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+zstd = { version = "0.13", features = ["zstdmt"] }

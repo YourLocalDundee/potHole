@@ -5,6 +5,7 @@
 //!                                              websites with a BBOX, leafly with STATE[/TOWN,...], registry with ST into the LMDB store in DIR (the Rust fetcher)
 //!   pothole-cli request AREA_ID DIR            asks fetcherd for one area's refresh now, as "Refresh now" does
 //!   pothole-cli pack-diff OLD NEW               how big a zstd --patch-from delta is for each column of two state files
+//!   pothole-cli check-states DIR               checks packd's folder as a phone would: every hash, every delta applied
 //!   pothole-cli probe                          which of net's clients each source answers (one request each, 5 s apart)
 //!   pothole-cli capture SOURCE BBOX OUT.gz     a source's raw answers for an area, for the parity tests
 //!                                              (dutchie, weedmaps, jane, leafly:STATE/TOWN, shopify:URL)
@@ -32,6 +33,7 @@ async fn main() {
         ["cameras", what, dir] => cameras(what, dir).await,
         ["pack", st, dir, out, rest @ ..] => pack_state(st, dir, out, rest.first().copied(), rest.get(1).copied()),
         ["pack-diff", old, new] => pack_diff(old, new),
+        ["check-states", dir] => check_states(dir),
         ["search", file, query, at, out] => search_file(file, query, at, out),
         ["refresh", source @ ("dutchie" | "weedmaps" | "jane" | "websites" | "leafly" | "registry"), area, dir, rest @ ..] => {
             refresh(source, area, dir, rest).await
@@ -86,6 +88,66 @@ async fn cameras(what: &str, dir: &str) {
 }
 
 /// A state file from the store (`pack OK DIR OUT [AT]`), as of AT (an ISO time) or now; prints its sizes.
+/// packd's folder as a phone sees it: each download matches its hash in index.json, the full file opens, and each
+/// delta applied to the file it starts from gives the newest file exactly.
+fn check_states(dir: &str) {
+    use sha2::Digest;
+    let root = std::path::Path::new(dir);
+    let hash = |b: &[u8]| format!("{:x}", sha2::Sha256::digest(b));
+    let index: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("index.json")).expect("no index.json")).expect("index.json");
+    let mut ok = true;
+    for (st, e) in index["states"].as_object().expect("states") {
+        let want = e["packSha256"].as_str().unwrap_or_default();
+        let read = |file: &str, sha: &str| -> Result<Vec<u8>, String> {
+            let b = std::fs::read(root.join(file)).map_err(|err| format!("{file}: {err}"))?;
+            if hash(&b) != sha {
+                return Err(format!("{file}: the hash isn't the one index.json lists"));
+            }
+            Ok(b)
+        };
+        let full = read(e["full"]["file"].as_str().unwrap_or_default(), e["full"]["sha256"].as_str().unwrap_or_default())
+            .and_then(|z| zstd::decode_all(&z[..]).map_err(|err| err.to_string()));
+        match &full {
+            Ok(raw) if hash(raw) == want && pack::open(&pack::aligned(raw)).is_ok() => {
+                println!("{st} {}: full file ok ({:.1} MB)", e["seq"], e["full"]["bytes"].as_f64().unwrap_or(0.0) / 1e6)
+            }
+            Ok(_) => {
+                ok = false;
+                println!("{st}: the full file doesn't open or isn't the listed file");
+            }
+            Err(err) => {
+                ok = false;
+                println!("{st}: {err}");
+            }
+        }
+        for d in e["deltas"].as_array().into_iter().flatten() {
+            let from = d["from"].as_u64().unwrap_or_default();
+            let older = std::fs::read(root.join(st).join(format!("full-{from}.pack.zst"))).map_err(|err| err.to_string())
+                .and_then(|z| zstd::decode_all(&z[..]).map_err(|err| err.to_string()));
+            let result = older.and_then(|older| {
+                let delta = read(d["file"].as_str().unwrap_or_default(), d["sha256"].as_str().unwrap_or_default())?;
+                let t = std::time::Instant::now();
+                let new = pack::apply_delta(&older, &delta).map_err(|err| err.to_string())?;
+                Ok((new, t.elapsed().as_secs_f64()))
+            });
+            match result {
+                Ok((new, secs)) if hash(&new) == want => {
+                    println!("  delta from {from}: ok ({:.2} MB, applied in {secs:.1} s)", d["bytes"].as_f64().unwrap_or(0.0) / 1e6)
+                }
+                Ok(_) => {
+                    ok = false;
+                    println!("  delta from {from}: gives a different file");
+                }
+                Err(err) => {
+                    ok = false;
+                    println!("  delta from {from}: {err}");
+                }
+            }
+        }
+    }
+    std::process::exit(if ok { 0 } else { 1 });
+}
+
 /// Where a delta's bytes come from: each column of NEW compressed against the same column of OLD (zstd level 3, the
 /// old column as the reference prefix, as `zstd --patch-from` does), beside the column compressed on its own.
 fn pack_diff(old: &str, new: &str) {

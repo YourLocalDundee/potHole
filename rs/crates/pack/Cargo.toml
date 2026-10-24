@@ -7,3 +7,4 @@ publish.workspace = true
 [dependencies]
 model.workspace = true
 rkyv = "0.8"
+zstd = { version = "0.13", features = ["zstdmt"] }
