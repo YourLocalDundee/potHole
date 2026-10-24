@@ -177,7 +177,22 @@ export async function runIngest(opts: IngestOptions): Promise<IngestSummary> {
     try {
       await db.query(`SELECT pg_advisory_lock(${FINISH_LOCK})`);
       await flagPinsOutsideState(db);
-      await flagPrices(db);
+      // flagPrices rewrites flags across every price, so a refresh saving menus at the same time can deadlock with it
+      // and Postgres stops one of them (2026-10-24, after the backlog: 5 runs failed that way). This run's menus are
+      // saved by now, so it's tried again, and after that left to the next run's finish.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await flagPrices(db);
+          break;
+        } catch (e) {
+          if ((e as { code?: string }).code !== "40P01") throw e;
+          if (attempt === 3) {
+            say("price flags not refreshed: deadlocked 3 times with other refreshes (the next run redoes them)");
+            break;
+          }
+          await sleep(5000 * attempt);
+        }
+      }
       // Fresh table statistics, so searches get good query plans for the new menus.
       await db.query(`ANALYZE stores, menu_items, prices, price_history, store_deals`);
     } finally {
