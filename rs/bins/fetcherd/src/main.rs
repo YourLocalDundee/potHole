@@ -81,6 +81,11 @@ async fn main() {
         only: std::env::var("POTHOLE_AREAS").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()),
         states: std::env::var("POTHOLE_STATES").ok().map(|v| v.split(',').filter_map(|x| model::State::parse(x.trim())).collect()),
     });
+    match mark_cut_off(&app.store) {
+        Ok(0) => {}
+        Ok(n) => eprintln!("fetcherd: {n} refresh(es) cut off by the restart marked failed"),
+        Err(err) => eprintln!("fetcherd: marking refreshes cut off by the restart: {err}"),
+    }
     let status_addr = std::env::var("POTHOLE_STATUS").unwrap_or_else(|_| "127.0.0.1:8390".into());
     // The status page gets a thread of its own, so it answers while the store's work keeps the runtime's threads busy.
     {
@@ -167,6 +172,27 @@ fn tick(app: &Arc<App>) -> Result<(), String> {
         });
     }
     Ok(())
+}
+
+/// Runs still marked running were cut off by a stop (`markCutOff` in deploy/bun/start.ts). Their areas keep their old
+/// last run, so they come due again.
+fn mark_cut_off(store: &Store) -> Result<usize, store::Error> {
+    let mut w = store.write()?;
+    let mut n = 0;
+    for mut run in w.recent_runs(usize::MAX)? {
+        if w.text(run.status)?.as_deref() != Some("running") {
+            continue;
+        }
+        let mut failures: Vec<Value> = serde_json::from_str(&w.text(run.failures)?.unwrap_or_default()).unwrap_or_default();
+        failures.push(json!({ "store": "(whole run)", "error": "fetcherd restarted during the refresh" }));
+        run.status = w.string("failed")?;
+        run.finished_at = Some(now());
+        run.failures = w.string(&Value::Array(failures).to_string())?;
+        w.put_run(&run)?;
+        n += 1;
+    }
+    w.commit()?;
+    Ok(n)
 }
 
 /// The area's args as the refresh functions take them.
