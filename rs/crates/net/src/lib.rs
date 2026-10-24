@@ -1,1 +1,283 @@
-//! The HTTP client (rquest, browser TLS and HTTP/2 fingerprints), per-source pacing and the client fallback order.
+//! Polite HTTP for the sources (`src/ingest/http.ts` and `src/lib/net.ts`): a pause between requests to the same site,
+//! an honest User-Agent, a few retries on rate limits and server errors, and the client fallback order. Each client
+//! speaks with a browser's TLS and HTTP/2 fingerprint (wreq, which rquest became); when one is met with a bot check
+//! the next is tried, and the one that answered a host is tried first next time. This replaces today's Node fetch,
+//! curl and Perl.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use wreq_util::Profile;
+
+pub const USER_AGENT: &str = "potHole/0.1 (personal price comparison)";
+
+/// The clients in the order they're tried: two desktop browsers, then Safari, then Android's OkHttp.
+const CLIENTS: [(&str, Profile); 4] = [
+    ("chrome", Profile::Chrome149),
+    ("firefox", Profile::Firefox151),
+    ("safari", Profile::Safari26_4),
+    ("okhttp", Profile::OkHttp5),
+];
+
+/// A site that pushes back is asked more slowly: its gap doubles with each refusal, up to 8 times, and eases back
+/// toward normal with each answer that gets through.
+const MAX_SLOWDOWN: f64 = 8.0;
+const EASE: f64 = 0.97;
+
+/// The menu sources' own sites. Three refusals from one of them in 10 minutes rest it for an hour: everything comes
+/// from minime's one address, so a block would cost every area.
+const WATCHED: [&str; 4] = ["weedmaps.com", "dutchie.com", "iheartjane.com", "leafly.com"];
+const REFUSALS_TO_PAUSE: usize = 3;
+const REFUSAL_WINDOW: Duration = Duration::from_secs(10 * 60);
+pub const PAUSE: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Debug)]
+pub enum Error {
+    /// The site is resting after refusals.
+    Paused { site: String, reason: String },
+    Http(wreq::Error),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Paused { site, reason } => write!(f, "{site} is paused: {reason}"),
+            Error::Http(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<wreq::Error> for Error {
+    fn from(e: wreq::Error) -> Error {
+        Error::Http(e)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug)]
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+    /// Which client got it ("chrome", "firefox", ...), for the run report.
+    pub client: &'static str,
+    challenge_header: bool,
+}
+
+impl Response {
+    pub fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    pub fn json(&self) -> std::result::Result<serde_json::Value, serde_json::Error> {
+        serde_json::from_slice(&self.body)
+    }
+
+    /// A Cloudflare (or similar) bot check instead of the answer (`isChallenge` in http.ts).
+    pub fn is_challenge(&self) -> bool {
+        if !matches!(self.status, 403 | 429 | 503) {
+            return false;
+        }
+        if self.challenge_header {
+            return true;
+        }
+        let head = String::from_utf8_lossy(&self.body[..self.body.len().min(64 * 1024)]).to_lowercase();
+        ["just a moment", "attention required", "cf-chl", "challenge-platform"].iter().any(|w| head.contains(w))
+    }
+}
+
+#[derive(Default)]
+struct Site {
+    next_slot: Option<Instant>,
+    slowdown: f64,
+    refusals: Vec<Instant>,
+    paused: Option<(Instant, String)>,
+}
+
+pub enum Body<'a> {
+    None,
+    Json(&'a serde_json::Value),
+    Form(&'a [(&'a str, &'a str)]),
+}
+
+pub struct Net {
+    clients: Vec<(&'static str, wreq::Client)>,
+    sites: Mutex<HashMap<String, Site>>,
+    /// The client that last answered each host.
+    answered_by: Mutex<HashMap<String, usize>>,
+}
+
+/// api-g.weedmaps.com and weedmaps.com count as one site.
+pub fn site_of(url: &str) -> String {
+    let host = host_of(url);
+    let host = host.split(':').next().unwrap_or("");
+    let parts: Vec<&str> = host.split('.').collect();
+    parts[parts.len().saturating_sub(2)..].join(".")
+}
+
+fn host_of(url: &str) -> String {
+    url.split("://").nth(1).unwrap_or(url).split(['/', '?']).next().unwrap_or("").to_owned()
+}
+
+impl Net {
+    pub fn new() -> Result<Net> {
+        let clients = CLIENTS
+            .iter()
+            .map(|(name, profile)| {
+                let client = wreq::Client::builder().emulation(*profile).timeout(Duration::from_secs(90)).build()?;
+                Ok((*name, client))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Net { clients, sites: Mutex::default(), answered_by: Mutex::default() })
+    }
+
+    pub fn client_names() -> impl Iterator<Item = &'static str> {
+        CLIENTS.iter().map(|(n, _)| *n)
+    }
+
+    /// Fails when the site is resting after refusals (`assertSourceOpen`).
+    pub fn check_open(&self, url: &str) -> Result<()> {
+        let site = site_of(url);
+        let sites = self.sites.lock().unwrap();
+        match sites.get(&site).and_then(|s| s.paused.as_ref()) {
+            Some((until, reason)) if *until > Instant::now() => Err(Error::Paused { site, reason: reason.clone() }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Waits for the site's turn. The slot is taken before waiting, so callers running at once queue up.
+    async fn wait_turn(&self, url: &str, delay: Duration) {
+        let at = {
+            let mut sites = self.sites.lock().unwrap();
+            let s = sites.entry(site_of(url)).or_default();
+            let now = Instant::now();
+            let at = s.next_slot.map_or(now, |t| t.max(now));
+            s.next_slot = Some(at + delay.mul_f64(s.slowdown.max(1.0)));
+            at
+        };
+        tokio::time::sleep_until(at.into()).await;
+    }
+
+    fn note(&self, url: &str, refused: Option<&str>) {
+        let site = site_of(url);
+        let mut sites = self.sites.lock().unwrap();
+        let s = sites.entry(site.clone()).or_default();
+        match refused {
+            Some(why) if WATCHED.contains(&site.as_str()) => {
+                let now = Instant::now();
+                s.refusals.retain(|t| now - *t < REFUSAL_WINDOW);
+                s.refusals.push(now);
+                s.slowdown = (s.slowdown.max(1.0) * 2.0).min(MAX_SLOWDOWN);
+                if s.refusals.len() >= REFUSALS_TO_PAUSE {
+                    s.paused = Some((now + PAUSE, format!("{} refusals ({why}) in 10 minutes", s.refusals.len())));
+                    s.refusals.clear();
+                }
+            }
+            Some(_) => {}
+            None if s.slowdown > 1.0 => {
+                s.slowdown *= EASE;
+                if s.slowdown <= 1.0 {
+                    s.slowdown = 0.0;
+                }
+            }
+            None => {}
+        }
+    }
+
+    async fn send_once(&self, client: usize, url: &str, body: &Body<'_>, headers: &[(&str, &str)]) -> Result<Response> {
+        let (name, c) = &self.clients[client];
+        let mut req = match body {
+            Body::None => c.get(url),
+            Body::Json(v) => c.post(url).json(v),
+            Body::Form(f) => c.post(url).form(f),
+        };
+        req = req.header("user-agent", USER_AGENT);
+        for (k, v) in headers {
+            req = req.header(*k, *v);
+        }
+        let res = req.send().await?;
+        let status = res.status().as_u16();
+        let challenge_header = res.headers().get("cf-mitigated").is_some_and(|v| v == "challenge");
+        let body = res.bytes().await?.to_vec();
+        Ok(Response { status, body, client: name, challenge_header })
+    }
+
+    /// The clients in the order to try them for this host: the one that answered last time first.
+    fn order(&self, url: &str) -> Vec<usize> {
+        let first = self.answered_by.lock().unwrap().get(&host_of(url)).copied().unwrap_or(0);
+        std::iter::once(first).chain((0..self.clients.len()).filter(|i| *i != first)).collect()
+    }
+
+    /// Sends a request through each client in turn until one isn't met with a bot check.
+    async fn fallback(&self, url: &str, body: &Body<'_>, headers: &[(&str, &str)]) -> Result<Response> {
+        let mut last = None;
+        for i in self.order(url) {
+            match self.send_once(i, url, body, headers).await {
+                Ok(r) if r.is_challenge() => last = Some(Ok(r)),
+                Ok(r) => {
+                    self.answered_by.lock().unwrap().insert(host_of(url), i);
+                    return Ok(r);
+                }
+                Err(e) => last = Some(Err(e)),
+            }
+        }
+        last.expect("at least one client")
+    }
+
+    /// One polite request: waits for the site's turn, retries rate limits and server errors (4 more tries, the wait
+    /// doubling each time), and notes refusals for the site's pace and rest.
+    pub async fn request(&self, url: &str, body: Body<'_>, headers: &[(&str, &str)], delay: Duration) -> Result<Response> {
+        self.check_open(url)?;
+        let mut attempt = 0;
+        loop {
+            self.wait_turn(url, delay).await;
+            let res = self.fallback(url, &body, headers).await?;
+            if (res.status == 429 || res.status >= 500) && !res.is_challenge() && attempt < 4 {
+                tokio::time::sleep(delay * 2u32.pow(attempt)).await;
+                attempt += 1;
+                continue;
+            }
+            if res.status == 429 {
+                self.note(url, Some("rate limit"));
+            } else if res.is_challenge() {
+                self.note(url, Some("bot check"));
+            } else if res.ok() {
+                self.note(url, None);
+            }
+            return Ok(res);
+        }
+    }
+
+    pub async fn get(&self, url: &str, delay: Duration) -> Result<Response> {
+        self.request(url, Body::None, &[], delay).await
+    }
+
+    pub async fn post_json(&self, url: &str, body: &serde_json::Value, headers: &[(&str, &str)], delay: Duration) -> Result<Response> {
+        self.request(url, Body::Json(body), headers, delay).await
+    }
+
+    /// One request with one named client: no pacing, fallback or retries. For checking which clients a site answers.
+    pub async fn probe(&self, client: &str, url: &str, body: Body<'_>, headers: &[(&str, &str)]) -> Result<Response> {
+        let i = self.clients.iter().position(|(n, _)| *n == client).expect("a name from client_names");
+        self.send_once(i, url, &body, headers).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sites() {
+        assert_eq!(site_of("https://api-g.weedmaps.com/discovery/v1/x"), "weedmaps.com");
+        assert_eq!(site_of("https://dutchie.com/graphql"), "dutchie.com");
+        assert_eq!(site_of("https://search.iheartjane.com:443/1/indexes"), "iheartjane.com");
+        assert_eq!(host_of("https://search.iheartjane.com/1/indexes?x"), "search.iheartjane.com");
+    }
+}
