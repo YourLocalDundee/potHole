@@ -361,7 +361,7 @@ impl<'s> Run<'s> {
     }
 
     fn area_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
-        let Some(source) = self.code(t, f, "source", Source::from_text) else { return Ok(()) };
+        let Some(source) = self.code(t, f, "source", Source::from_ingest_name) else { return Ok(()) };
         let a = model::RefreshArea {
             id: get(t, f, "id").and_then(|v| v.parse().ok()).ok_or("area with no id")?,
             source,
@@ -378,7 +378,7 @@ impl<'s> Run<'s> {
     }
 
     fn pause_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
-        let Some(source) = self.code(t, f, "source", Source::from_text) else { return Ok(()) };
+        let Some(source) = self.code(t, f, "source", Source::from_ingest_name) else { return Ok(()) };
         let p = model::Pause { until: self.time(t, f, "until").unwrap_or(Time(0)), reason: self.s(get(t, f, "reason"))?.ok_or("pause with no reason")? };
         self.w()?.put_pause(source, Some(&p)).map_err(|e| e.to_string())?;
         self.wrote("source_pauses")
@@ -409,7 +409,7 @@ impl<'s> Run<'s> {
     }
 
     fn run_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
-        let Some(source) = self.code(t, f, "source", Source::from_text) else { return Ok(()) };
+        let Some(source) = self.code(t, f, "source", Source::from_ingest_name) else { return Ok(()) };
         let n = |name: &str| get(t, f, name).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
         let r = model::Run {
             id: get(t, f, "id").and_then(|v| v.parse().ok()).ok_or("run with no id")?,

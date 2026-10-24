@@ -50,6 +50,13 @@ macro_rules! codes {
     };
 }
 
+impl Source {
+    /// A source as the refresh schedule names it (`IngestSource`): "websites" for the store websites' refresh.
+    pub fn from_ingest_name(text: &str) -> Option<Source> {
+        if text == "websites" { Some(Source::Website) } else { Source::from_text(text) }
+    }
+}
+
 /// The code of an optional value: 0 when there is none.
 pub fn code_of<T: Into<u8>>(v: Option<T>) -> u8 {
     v.map_or(0, Into::into)

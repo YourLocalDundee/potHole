@@ -79,6 +79,29 @@ fn pack_state(st: &str, dir: &str, out: &str, at: Option<&str>) {
     let built = t.elapsed().as_secs_f64();
     let bytes = pack::write(&file).expect("write");
     std::fs::write(out, &bytes).expect("can't write the file");
+    // Where the bytes go: each part on its own.
+    let part = |name: &str, f: &dyn Fn(&mut pack::StateFile)| {
+        let mut one = pack::StateFile::default();
+        f(&mut one);
+        println!("  {name}: {:.1} MB", pack::write(&one).map_or(0, |b| b.len()) as f64 / 1e6);
+    };
+    part("strings", &|o| o.strings = file.strings.clone());
+    part("stores", &|o| o.stores = file.stores.clone());
+    part("items", &|o| o.items = file.items.clone());
+    part("prices", &|o| o.prices = file.prices.clone());
+    part("order", &|o| o.order = file.order.clone());
+    part("flags, terpenes, deals, listings, events", &|o| {
+        o.flags = file.flags.clone();
+        o.terpenes = file.terpenes.clone();
+        o.deals = file.deals.clone();
+        o.listings = file.listings.clone();
+        o.events = file.events.clone();
+    });
+    part("outline, cameras", &|o| {
+        o.outline = file.outline.clone();
+        o.cameras = file.cameras.clone();
+        o.suspected = file.suspected.clone();
+    });
     let t = std::time::Instant::now();
     let zst = zstd::encode_all(&bytes[..], 19).expect("zstd");
     std::fs::write(format!("{out}.zst"), &zst).expect("can't write the .zst");
