@@ -14,6 +14,9 @@ use std::io::BufRead;
 /// The tables the import reads, in the order it needs them.
 pub const TABLES: [&str; 7] = ["states", "stores", "store_sources", "menu_items", "prices", "price_history", "store_deals"];
 
+/// The schedule's tables, which an import can take on their own (they're small).
+pub const SCHEDULE_TABLES: [&str; 4] = ["refresh_areas", "source_pauses", "state_use", "ingest_runs"];
+
 /// Rows per write transaction.
 const BATCH: usize = 50_000;
 
@@ -139,6 +142,10 @@ impl<'s> Run<'s> {
             "prices" => self.price_row(t, f),
             "price_history" => self.history_row(t, f),
             "store_deals" => self.deal_row(t, f),
+            "refresh_areas" => self.area_row(t, f),
+            "source_pauses" => self.pause_row(t, f),
+            "state_use" => self.state_use_row(t, f),
+            "ingest_runs" => self.run_row(t, f),
             _ => Ok(()),
         }
     }
@@ -350,6 +357,60 @@ impl<'s> Run<'s> {
         };
         self.w()?.put_history(&key, tier, &p).map_err(|e| e.to_string())?;
         self.wrote("price_history")
+    }
+
+    fn area_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
+        let Some(source) = self.code(t, f, "source", Source::from_text) else { return Ok(()) };
+        let a = model::RefreshArea {
+            id: get(t, f, "id").and_then(|v| v.parse().ok()).ok_or("area with no id")?,
+            source,
+            args: self.s(get(t, f, "args"))?.ok_or("area with no args")?,
+            every_hours: num(t, f, "every_hours").unwrap_or(24.0),
+            enabled: boolean(t, f, "enabled").unwrap_or(true),
+            last_run_at: self.time(t, f, "last_run_at"),
+            requested_at: self.time(t, f, "requested_at"),
+            pass_requested_at: self.time(t, f, "pass_requested_at"),
+            state: self.code(t, f, "state", State::parse),
+        };
+        self.w()?.put_area(&a).map_err(|e| e.to_string())?;
+        self.wrote("refresh_areas")
+    }
+
+    fn pause_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
+        let Some(source) = self.code(t, f, "source", Source::from_text) else { return Ok(()) };
+        let p = model::Pause { until: self.time(t, f, "until").unwrap_or(Time(0)), reason: self.s(get(t, f, "reason"))?.ok_or("pause with no reason")? };
+        self.w()?.put_pause(source, Some(&p)).map_err(|e| e.to_string())?;
+        self.wrote("source_pauses")
+    }
+
+    fn state_use_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
+        let Some(st) = self.code(t, f, "stusps", State::parse) else { return Ok(()) };
+        let at = self.time(t, f, "last_used_at").unwrap_or(Time(0));
+        self.w()?.put_state_use(st, at).map_err(|e| e.to_string())?;
+        self.wrote("state_use")
+    }
+
+    fn run_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
+        let Some(source) = self.code(t, f, "source", Source::from_text) else { return Ok(()) };
+        let n = |name: &str| get(t, f, name).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+        let r = model::Run {
+            id: get(t, f, "id").and_then(|v| v.parse().ok()).ok_or("run with no id")?,
+            source,
+            args: self.s(get(t, f, "args"))?.ok_or("run with no args")?,
+            trigger: self.s(Some(get(t, f, "trigger").unwrap_or("manual")))?.unwrap(),
+            started_at: self.time(t, f, "started_at").unwrap_or(Time(0)),
+            finished_at: self.time(t, f, "finished_at"),
+            status: self.s(Some(get(t, f, "status").unwrap_or("failed")))?.unwrap(),
+            stores_total: n("stores_total"),
+            stores_ok: n("stores_ok"),
+            stores_kept: n("stores_kept"),
+            stores_failed: n("stores_failed"),
+            items: n("items"),
+            failures: self.s(Some(get(t, f, "failures").unwrap_or("[]")))?.unwrap(),
+            log: self.s(Some(get(t, f, "log").unwrap_or("")))?.unwrap(),
+        };
+        self.w()?.put_run(&r).map_err(|e| e.to_string())?;
+        self.wrote("ingest_runs")
     }
 
     fn deal_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {

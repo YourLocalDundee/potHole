@@ -16,6 +16,7 @@ sources.workspace = true
 jiff = "0.2"
 net.workspace = true
 url = "2"
+regex = "1"
 
 [dev-dependencies]
 tempfile = "3"

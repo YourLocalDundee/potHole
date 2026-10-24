@@ -15,12 +15,15 @@
 //! - `snapshots`: store id + source + day (days since 1970, i32 sign-flipped): the day's whole menu, as JSON.
 //! - `outlines`: state code to the state's outline (`model::Outline`), from Postgres's `states` table.
 //! - `websites`: store id to the last look at the store's website (`model::Website`).
+//! - `areas`: refresh area id (u32) to `model::RefreshArea`. `runs`: run id (u32) to `model::Run`. `pauses`: source
+//!   code to `model::Pause`. `state_use`: state code to when someone last searched it (i64 ms).
 //! - `strings`: string id (u32) to the text; `string_ids`: the text's xxh3-128 hash to its id.
 //! - `meta`: the format version and the id counters.
 //!
 //! One writer owns all writes (`Writer`); readers open their own read transactions. Both read through `View`.
 
 pub mod copy;
+pub mod flags;
 pub mod migrate;
 pub mod run;
 pub mod save;
@@ -82,12 +85,16 @@ pub struct Dbs {
     snapshots: Db,
     outlines: Db,
     websites: Db,
+    areas: Db,
+    runs: Db,
+    pauses: Db,
+    state_use: Db,
     strings: Db,
     string_ids: Db,
     meta: Db,
 }
 
-const DB_COUNT: u32 = 20;
+const DB_COUNT: u32 = 24;
 
 pub struct Store {
     env: Env,
@@ -247,6 +254,10 @@ impl Store {
             snapshots: db("snapshots")?,
             outlines: db("outlines")?,
             websites: db("websites")?,
+            areas: db("areas")?,
+            runs: db("runs")?,
+            pauses: db("pauses")?,
+            state_use: db("state_use")?,
             strings: db("strings")?,
             string_ids: db("string_ids")?,
             meta: db("meta")?,
@@ -527,6 +538,43 @@ pub trait View {
         Ok(out)
     }
 
+    fn areas(&self) -> Result<Vec<model::RefreshArea>> {
+        let mut out = Vec::new();
+        for kv in self.dbs().areas.iter(self.txn())? {
+            out.push(decode(kv?.1)?);
+        }
+        Ok(out)
+    }
+
+    fn area(&self, id: u32) -> Result<Option<model::RefreshArea>> {
+        self.dbs().areas.get(self.txn(), &id.to_be_bytes())?.map(decode).transpose()
+    }
+
+    fn run(&self, id: u32) -> Result<Option<model::Run>> {
+        self.dbs().runs.get(self.txn(), &id.to_be_bytes())?.map(decode).transpose()
+    }
+
+    /// The newest runs first, up to `n`.
+    fn recent_runs(&self, n: usize) -> Result<Vec<model::Run>> {
+        let mut out = Vec::new();
+        for kv in self.dbs().runs.rev_iter(self.txn())? {
+            out.push(decode(kv?.1)?);
+            if out.len() >= n {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn pause(&self, source: Source) -> Result<Option<model::Pause>> {
+        self.dbs().pauses.get(self.txn(), &[source.code()])?.map(decode).transpose()
+    }
+
+    /// When someone last searched in a state.
+    fn state_used_at(&self, st: State) -> Result<Option<Time>> {
+        Ok(self.dbs().state_use.get(self.txn(), &[st.code()])?.map(|b| Time(i64::from_be_bytes(b.try_into().unwrap_or([0; 8])))))
+    }
+
     /// A state's outline.
     fn outline(&self, state: State) -> Result<Option<model::Outline>> {
         self.dbs().outlines.get(self.txn(), &[state.code()])?.map(decode).transpose()
@@ -740,6 +788,39 @@ impl Writer<'_> {
 
     pub fn put_website(&mut self, store_id: u32, site: &model::Website) -> Result<()> {
         self.dbs.websites.put(&mut self.txn, &store_id.to_be_bytes(), &encode(site)?)?;
+        Ok(())
+    }
+
+    pub fn put_area(&mut self, a: &model::RefreshArea) -> Result<()> {
+        self.dbs.areas.put(&mut self.txn, &a.id.to_be_bytes(), &encode(a)?)?;
+        Ok(())
+    }
+
+    pub fn put_run(&mut self, r: &model::Run) -> Result<()> {
+        self.dbs.runs.put(&mut self.txn, &r.id.to_be_bytes(), &encode(r)?)?;
+        Ok(())
+    }
+
+    /// The next run id, above any written so far.
+    pub fn new_run_id(&self) -> Result<u32> {
+        Ok(match self.dbs.runs.last(&self.txn)? {
+            Some((k, _)) => u32::from_be_bytes(k.try_into().unwrap_or([0; 4])) + 1,
+            None => 1,
+        })
+    }
+
+    pub fn put_pause(&mut self, source: Source, p: Option<&model::Pause>) -> Result<()> {
+        match p {
+            Some(p) => self.dbs.pauses.put(&mut self.txn, &[source.code()], &encode(p)?)?,
+            None => {
+                self.dbs.pauses.delete(&mut self.txn, &[source.code()])?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn put_state_use(&mut self, st: State, at: Time) -> Result<()> {
+        self.dbs.state_use.put(&mut self.txn, &[st.code()], &at.0.to_be_bytes())?;
         Ok(())
     }
 

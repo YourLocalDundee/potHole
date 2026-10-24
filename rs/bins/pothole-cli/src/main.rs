@@ -24,6 +24,7 @@ async fn main() {
         ["migrate", dir] => migrate(dir),
         ["registry", rest @ ..] => registry(rest).await,
         ["dump", source, dir] => dump(source, dir),
+        ["check-flags", st, at, dir] => check_flags(st, at, dir),
         ["refresh", source @ ("dutchie" | "weedmaps" | "jane" | "websites" | "leafly" | "registry"), area, dir, rest @ ..] => {
             refresh(source, area, dir, rest).await
         }
@@ -53,6 +54,24 @@ async fn registry(states: &[&str]) {
             }
             Err(e) => println!("{st}: failed: {e}"),
         }
+    }
+}
+
+/// Works out a state's price flags as of a time (ISO) and compares them with the stored ones, writing nothing: on an
+/// imported dump, today's TypeScript flags from its last finished refresh.
+fn check_flags(st: &str, at: &str, dir: &str) {
+    let st = model::State::parse(st).expect("a state code");
+    let at = store::save::parse_time(at).expect("an ISO time");
+    let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
+    let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");
+    let mut w = store.write().expect("write");
+    let t = std::time::Instant::now();
+    let c = store::flags::check_flags(&mut w, st, at).expect("check");
+    println!("{st}: {} prices, {} with different flags, in {:.0} s", c.prices, c.differ, t.elapsed().as_secs_f64());
+    for (at, stored, got) in &c.examples {
+        println!("  {at}
+    stored: {stored:?}
+    rust:   {got:?}");
     }
 }
 

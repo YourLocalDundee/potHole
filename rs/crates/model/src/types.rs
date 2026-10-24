@@ -189,6 +189,49 @@ archived! {
         pub weight_g: Option<f64>,
     }
 
+    /// `refresh_areas`: an area the schedule keeps fresh from one source.
+    pub struct RefreshArea {
+        pub id: u32,
+        pub source: Source,
+        /// The area as `npm run ingest` takes it, as JSON text ({"bbox": "...", "inState": "OK"} or {"state": ...}).
+        pub args: StrId,
+        pub every_hours: f64,
+        pub enabled: bool,
+        pub last_run_at: Option<Time>,
+        /// Someone asked for it ("Refresh now", "Load stores and menus here").
+        pub requested_at: Option<Time>,
+        /// A whole-US refresh is waiting on it.
+        pub pass_requested_at: Option<Time>,
+        pub state: Option<State>,
+    }
+
+    /// `ingest_runs`: one refresh, and how it went.
+    pub struct Run {
+        pub id: u32,
+        pub source: Source,
+        /// The area's args, as JSON text.
+        pub args: StrId,
+        pub trigger: StrId,
+        pub started_at: Time,
+        pub finished_at: Option<Time>,
+        /// running, ok, partial or failed.
+        pub status: StrId,
+        pub stores_total: u32,
+        pub stores_ok: u32,
+        pub stores_kept: u32,
+        pub stores_failed: u32,
+        pub items: u32,
+        /// [{store, error}] as JSON text.
+        pub failures: StrId,
+        pub log: StrId,
+    }
+
+    /// `source_pauses`: a source resting after its site refused potHole.
+    pub struct Pause {
+        pub until: Time,
+        pub reason: StrId,
+    }
+
     /// `store_websites`: what a store's website runs its menu on, from the last look at it.
     pub struct Website {
         pub url: StrId,

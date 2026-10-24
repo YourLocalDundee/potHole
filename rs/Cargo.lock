@@ -1547,6 +1547,7 @@ dependencies = [
  "model",
  "net",
  "normalize",
+ "regex",
  "rkyv",
  "serde_json",
  "sources",

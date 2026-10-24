@@ -13,7 +13,7 @@ pub use geo::Outline;
 pub use states::State;
 pub use types::{
     e6, Deal, Event, Item, NameParts, Potency, Price, PricePoint, Span, Store, StoreSource, StrId, Terpene, Time, WeekHours,
-    Website, Weekdays,
+    Pause, RefreshArea, Run, Website, Weekdays,
 };
 
 #[cfg(test)]
