@@ -179,6 +179,12 @@ fn zone(v: &Value) -> Option<String> {
 /// Writes a listing, matched to its store (or a new one), with the store's details refreshed from its sources and the
 /// listing's deals saved. `known_area`: this source has refreshed the area before, so a new listing is a new store.
 pub fn upsert_source_store(w: &mut Writer, s: &SourceStore, source: Source, known_area: bool, now: Time) -> Result<u32> {
+    upsert_linked(w, s, source, known_area, None, now)
+}
+
+/// `upsert_source_store`, with a new listing linked straight to `link_to` instead of matched (a store's website, or a
+/// license list entry placed by the store an app lists at its address).
+pub fn upsert_linked(w: &mut Writer, s: &SourceStore, source: Source, known_area: bool, link_to: Option<u32>, now: Time) -> Result<u32> {
     let sid = s.source_store_id.as_str();
     let name = text(&s.name).unwrap_or_default();
     let before = w.store_source(source, sid)?;
@@ -201,6 +207,7 @@ pub fn upsert_source_store(w: &mut Writer, s: &SourceStore, source: Source, know
             }
             b.store_id
         }
+        None if link_to.is_some() => link_to.unwrap(),
         None => match find_match(w, s, source)? {
             Some((c, _, _)) => {
                 if similarity(&core_name(&c.name, c.city.as_deref()), &core_name(&name, text(&s.city).as_deref())) < 0.6 {

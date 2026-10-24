@@ -217,6 +217,61 @@ pub fn point(hex: &str) -> Result<(f64, f64), String> {
     Ok((f64_at(at)?, f64_at(at + 8)?))
 }
 
+/// A PostGIS polygon or multipolygon's hex EWKB as polygons of rings of (lon, lat).
+pub fn polygons(hex: &str) -> Result<Vec<Vec<Vec<[f64; 2]>>>, String> {
+    let bad = || format!("not a polygon: {hex:.60}");
+    let bytes: Vec<u8> = (0..hex.len() / 2)
+        .map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16))
+        .collect::<Result<_, _>>()
+        .map_err(|_| bad())?;
+    let mut at = 0;
+    let out = read_geometry(&bytes, &mut at).ok_or_else(bad)?;
+    Ok(out)
+}
+
+fn read_geometry(b: &[u8], at: &mut usize) -> Option<Vec<Vec<Vec<[f64; 2]>>>> {
+    let little = *b.get(*at)? == 1;
+    *at += 1;
+    let u32_at = |at: &mut usize| -> Option<u32> {
+        let v: [u8; 4] = b.get(*at..*at + 4)?.try_into().ok()?;
+        *at += 4;
+        Some(if little { u32::from_le_bytes(v) } else { u32::from_be_bytes(v) })
+    };
+    let f64_at = |at: &mut usize| -> Option<f64> {
+        let v: [u8; 8] = b.get(*at..*at + 8)?.try_into().ok()?;
+        *at += 8;
+        Some(if little { f64::from_le_bytes(v) } else { f64::from_be_bytes(v) })
+    };
+    let kind = u32_at(at)?;
+    if kind & 0x2000_0000 != 0 {
+        u32_at(at)?; // the SRID
+    }
+    match kind & 0xFFFF {
+        3 => {
+            let rings = u32_at(at)?;
+            let mut poly = Vec::new();
+            for _ in 0..rings {
+                let n = u32_at(at)?;
+                let mut ring = Vec::with_capacity(n as usize);
+                for _ in 0..n {
+                    ring.push([f64_at(at)?, f64_at(at)?]);
+                }
+                poly.push(ring);
+            }
+            Some(vec![poly])
+        }
+        6 => {
+            let n = u32_at(at)?;
+            let mut out = Vec::new();
+            for _ in 0..n {
+                out.extend(read_geometry(b, at)?);
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -248,6 +303,18 @@ mod tests {
             hex.extend(v.to_le_bytes().iter().map(|b| format!("{b:02X}")));
         }
         assert_eq!(point(&hex).unwrap(), (-94.88, 36.87));
+    }
+
+    #[test]
+    fn multipolygons() {
+        // One polygon with one ring (a triangle), little-endian, SRID 4326, inside a multipolygon.
+        let mut hex = String::from("0106000020E610000001000000010300000001000000040000");
+        hex.push_str("00");
+        for v in [0.0f64, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0] {
+            hex.extend(v.to_le_bytes().iter().map(|b| format!("{b:02X}")));
+        }
+        let p = polygons(&hex).unwrap();
+        assert_eq!(p, vec![vec![vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 0.0]]]]);
     }
 
     #[test]

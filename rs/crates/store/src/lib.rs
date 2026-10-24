@@ -13,6 +13,8 @@
 //! - `deals`: store id + source + the source's deal id.
 //! - `flags`: store id + the flag's text, empty value. `events`: store id + time + a counter.
 //! - `snapshots`: store id + source + day (days since 1970, i32 sign-flipped): the day's whole menu, as JSON.
+//! - `outlines`: state code to the state's outline (`model::Outline`), from Postgres's `states` table.
+//! - `websites`: store id to the last look at the store's website (`model::Website`).
 //! - `strings`: string id (u32) to the text; `string_ids`: the text's xxh3-128 hash to its id.
 //! - `meta`: the format version and the id counters.
 //!
@@ -20,6 +22,7 @@
 
 pub mod copy;
 pub mod migrate;
+pub mod run;
 pub mod save;
 
 use heed::types::Bytes;
@@ -77,12 +80,14 @@ pub struct Dbs {
     flags: Db,
     events: Db,
     snapshots: Db,
+    outlines: Db,
+    websites: Db,
     strings: Db,
     string_ids: Db,
     meta: Db,
 }
 
-const DB_COUNT: u32 = 18;
+const DB_COUNT: u32 = 20;
 
 pub struct Store {
     env: Env,
@@ -205,6 +210,7 @@ where
 /// How many rows each table holds.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Counts {
+    pub outlines: u64,
     pub stores: u64,
     pub store_sources: u64,
     pub items: u64,
@@ -239,6 +245,8 @@ impl Store {
             flags: db("flags")?,
             events: db("events")?,
             snapshots: db("snapshots")?,
+            outlines: db("outlines")?,
+            websites: db("websites")?,
             strings: db("strings")?,
             string_ids: db("string_ids")?,
             meta: db("meta")?,
@@ -286,6 +294,7 @@ pub trait View {
     fn counts(&self) -> Result<Counts> {
         let (t, d) = (self.txn(), self.dbs());
         Ok(Counts {
+            outlines: d.outlines.len(t)?,
             stores: d.stores.len(t)?,
             store_sources: d.store_sources.len(t)?,
             items: d.items.len(t)?,
@@ -405,6 +414,15 @@ pub trait View {
         Ok(out)
     }
 
+    /// Every item, in key order (grouped by store), one at a time.
+    fn each_item(&self, f: &mut dyn FnMut(&[u8], Item) -> Result<()>) -> Result<()> {
+        for kv in self.dbs().items.iter(self.txn())? {
+            let (k, v) = kv?;
+            f(k, decode(v)?)?;
+        }
+        Ok(())
+    }
+
     fn item(&self, key: &[u8]) -> Result<Option<Item>> {
         self.dbs().items.get(self.txn(), key)?.map(decode).transpose()
     }
@@ -481,6 +499,37 @@ pub trait View {
             out.push((t, decode(v)?));
         }
         Ok(out)
+    }
+
+    /// The last look at a store's website.
+    fn website(&self, store_id: u32) -> Result<Option<model::Website>> {
+        self.dbs().websites.get(self.txn(), &store_id.to_be_bytes())?.map(decode).transpose()
+    }
+
+    /// The ids of the stores inside a box (through the grid, then each store's own position).
+    fn stores_in_box(&self, min_lat: f64, min_lon: f64, max_lat: f64, max_lon: f64) -> Result<Vec<u32>> {
+        let (lo, hi) = (cell_of(model::e6(min_lat), model::e6(min_lon)), cell_of(model::e6(max_lat), model::e6(max_lon)));
+        let mut out = Vec::new();
+        for clat in lo.0..=hi.0 {
+            for clon in lo.1..=hi.1 {
+                for kv in self.dbs().stores_by_cell.prefix_iter(self.txn(), &cell_key((clat, clon)))? {
+                    let id = id_at_end(kv?.0);
+                    if let Some(s) = self.store(id)? {
+                        let (lat, lon) = (f64::from(s.lat_e6) / 1e6, f64::from(s.lon_e6) / 1e6);
+                        if lat >= min_lat && lat <= max_lat && lon >= min_lon && lon <= max_lon {
+                            out.push(id);
+                        }
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        Ok(out)
+    }
+
+    /// A state's outline.
+    fn outline(&self, state: State) -> Result<Option<model::Outline>> {
+        self.dbs().outlines.get(self.txn(), &[state.code()])?.map(decode).transpose()
     }
 
     /// The day's menu snapshot, as JSON.
@@ -686,6 +735,16 @@ impl Writer<'_> {
         let e = Event { source, kind: self.string(kind)?, detail: self.string(detail)? };
         let k = [&store_id.to_be_bytes()[..], &time_bytes(at), &seq.to_be_bytes()].concat();
         self.dbs.events.put(&mut self.txn, &k, &encode(&e)?)?;
+        Ok(())
+    }
+
+    pub fn put_website(&mut self, store_id: u32, site: &model::Website) -> Result<()> {
+        self.dbs.websites.put(&mut self.txn, &store_id.to_be_bytes(), &encode(site)?)?;
+        Ok(())
+    }
+
+    pub fn put_outline(&mut self, state: State, o: &model::Outline) -> Result<()> {
+        self.dbs.outlines.put(&mut self.txn, &[state.code()], &encode(o)?)?;
         Ok(())
     }
 

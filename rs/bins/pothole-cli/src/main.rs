@@ -1,6 +1,8 @@
 //! Hand runs: one area, one store, explain-search, migrate.
 //!
 //!   pothole-cli registry [ST ...]               states' license lists, to testdata/parity/registry-rs-<ST>.json.gz
+//!   pothole-cli refresh SOURCE AREA DIR [ST]    one area's refresh into the store in DIR: dutchie, weedmaps, jane or
+//!                                              websites with a BBOX, leafly with STATE[/TOWN,...], registry with ST into the LMDB store in DIR (the Rust fetcher)
 //!   pothole-cli probe                          which of net's clients each source answers (one request each, 5 s apart)
 //!   pothole-cli capture SOURCE BBOX OUT.gz     a source's raw answers for an area, for the parity tests
 //!                                              (dutchie, weedmaps, jane, leafly:STATE/TOWN, shopify:URL)
@@ -21,8 +23,12 @@ async fn main() {
         ["capture", source, bbox, out] => capture(source, bbox, out).await,
         ["migrate", dir] => migrate(dir),
         ["registry", rest @ ..] => registry(rest).await,
+        ["dump", source, dir] => dump(source, dir),
+        ["refresh", source @ ("dutchie" | "weedmaps" | "jane" | "websites" | "leafly" | "registry"), area, dir, rest @ ..] => {
+            refresh(source, area, dir, rest).await
+        }
         _ => {
-            eprintln!("usage: pothole-cli probe | capture SOURCE BBOX OUT.gz | migrate LMDB_DIR < pg_restore output | registry [ST ...]");
+            eprintln!("usage: pothole-cli probe | capture SOURCE BBOX OUT.gz | migrate LMDB_DIR < pg_restore output | registry [ST ...] | refresh SOURCE AREA LMDB_DIR [IN_STATE]");
             std::process::exit(2);
         }
     }
@@ -50,6 +56,79 @@ async fn registry(states: &[&str]) {
     }
 }
 
+/// A source's listings in a store, each with its live items and their prices, as JSON lines (for comparing with
+/// Postgres): {"store": sid, "items": {item sid: [[tier, price, original, weight], ...]}}.
+fn dump(source: &str, dir: &str) {
+    let source = model::Source::from_text(source).expect("a source name");
+    let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
+    let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");
+    let r = store.read().expect("read");
+    for (sid, l) in r.listings_of(source).expect("listings") {
+        let mut items = serde_json::Map::new();
+        for (key, it) in r.items_of_source(l.store_id, source).expect("items") {
+            if it.removed_at.is_some() {
+                continue;
+            }
+            let prices: Vec<serde_json::Value> = r.prices_of(&key).expect("prices").iter()
+                .map(|p| json!([p.tier, p.price, p.original_price, p.weight_g])).collect();
+            let item_sid = store::item_key_parts(&key).map(|p| p.2).unwrap_or_default();
+            items.insert(item_sid, serde_json::Value::Array(prices));
+        }
+        println!("{}", json!({ "store": sid, "items": items }));
+    }
+}
+
+/// One area's refresh with the Rust fetcher and save path, into the store in `dir`.
+async fn refresh(source: &str, area: &str, dir: &str, rest: &[&str]) {
+    let net = Net::new().expect("clients");
+    // Windows grows the store's file to its map size, so a scratch store there gets a small one.
+    let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
+    let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");
+    let in_state = rest.first().and_then(|s| model::State::parse(s));
+    let t = std::time::Instant::now();
+    // AREA is a box, except for Leafly (a state's slug, or slug/town,town) and the license lists (a state).
+    let result = match source {
+        "leafly" => {
+            let (state, towns) = area.split_once('/').map_or((area, ""), |(s, t)| (s, t));
+            let args = store::run::LeaflyArgs {
+                state: Some(state.to_owned()),
+                towns: towns.split(',').filter(|t| !t.is_empty()).map(str::to_owned).collect(),
+                bbox: None,
+                in_state,
+                no_menus: false,
+                skip_got_within_hours: None,
+                known_area: false,
+            };
+            store::run::leafly(&net, &store, &args).await
+        }
+        "registry" => store::run::registry(&net, &store, model::State::parse(area).expect("a state code"), false).await,
+        _ => {
+            let args = store::run::Args { bbox: parse_bbox(area), in_state, no_menus: false, skip_got_within_hours: None, known_area: false };
+            match source {
+                "dutchie" => store::run::dutchie(&net, &store, &args).await,
+                "weedmaps" => store::run::weedmaps(&net, &store, &args).await,
+                "jane" => store::run::jane(&net, &store, &args).await,
+                _ => store::run::websites(&net, &store, &args).await,
+            }
+        }
+    };
+    match result {
+        Ok(sum) => {
+            for l in &sum.log {
+                println!("{l}");
+            }
+            println!(
+                "{}: {} stores, {} ok, {} kept, {} failed, {} items, {} closed, in {:.0} s",
+                sum.status(), sum.stores_total, sum.stores_ok, sum.stores_kept, sum.stores_failed, sum.items, sum.closed, t.elapsed().as_secs_f64()
+            );
+        }
+        Err(e) => {
+            eprintln!("refresh failed: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 /// The one-time import (PLAN-REWRITE.md milestone 5): `pg_restore --data-only -f -` of `store::migrate::TABLES`, in
 /// that order, on stdin. The check: each table's count in LMDB is the number of rows the dump had.
 fn migrate(dir: &str) {
@@ -61,7 +140,7 @@ fn migrate(dir: &str) {
     });
     let counts = store.read().and_then(|r| r.counts()).expect("counts");
     let stored = [
-        ("stores", counts.stores), ("store_sources", counts.store_sources), ("menu_items", counts.items),
+        ("states", counts.outlines), ("stores", counts.stores), ("store_sources", counts.store_sources), ("menu_items", counts.items),
         ("prices", counts.prices), ("price_history", counts.price_history), ("store_deals", counts.deals),
     ];
     println!("{:<14} {:>12} {:>12} {:>12}", "table", "in dump", "written", "in LMDB");

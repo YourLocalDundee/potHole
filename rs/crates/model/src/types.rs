@@ -189,6 +189,16 @@ archived! {
         pub weight_g: Option<f64>,
     }
 
+    /// `store_websites`: what a store's website runs its menu on, from the last look at it.
+    pub struct Website {
+        pub url: StrId,
+        pub platform: StrId,
+        pub dutchie_id: Option<StrId>,
+        pub storefront_url: Option<StrId>,
+        pub note: Option<StrId>,
+        pub checked_at: Time,
+    }
+
     /// `store_events`: something that happened to a store (opened, renamed, closed, license changed, reopened).
     pub struct Event {
         pub source: Option<Source>,

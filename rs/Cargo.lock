@@ -1545,11 +1545,13 @@ dependencies = [
  "heed",
  "jiff",
  "model",
+ "net",
  "normalize",
  "rkyv",
  "serde_json",
  "sources",
  "tempfile",
+ "url",
  "xxhash-rust",
 ]
 

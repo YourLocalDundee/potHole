@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::BufRead;
 
 /// The tables the import reads, in the order it needs them.
-pub const TABLES: [&str; 6] = ["stores", "store_sources", "menu_items", "prices", "price_history", "store_deals"];
+pub const TABLES: [&str; 7] = ["states", "stores", "store_sources", "menu_items", "prices", "price_history", "store_deals"];
 
 /// Rows per write transaction.
 const BATCH: usize = 50_000;
@@ -132,6 +132,7 @@ impl<'s> Run<'s> {
     fn row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
         self.report.rows.entry(t.name.clone()).or_default().0 += 1;
         match t.name.as_str() {
+            "states" => self.state_row(t, f),
             "stores" => self.store_row(t, f),
             "store_sources" => self.store_source_row(t, f),
             "menu_items" => self.item_row(t, f),
@@ -140,6 +141,13 @@ impl<'s> Run<'s> {
             "store_deals" => self.deal_row(t, f),
             _ => Ok(()),
         }
+    }
+
+    fn state_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
+        let Some(state) = self.code(t, f, "stusps", State::parse) else { return Ok(()) };
+        let outline = model::Outline { polygons: copy::polygons(get(t, f, "geom").ok_or("state with no outline")?)? };
+        self.w()?.put_outline(state, &outline).map_err(|e| e.to_string())?;
+        self.wrote("states")
     }
 
     fn store_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
