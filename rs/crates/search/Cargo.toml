@@ -6,3 +6,8 @@ publish.workspace = true
 
 [dependencies]
 model.workspace = true
+normalize.workspace = true
+pack.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+geographiclib-rs = "0.2"

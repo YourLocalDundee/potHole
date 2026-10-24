@@ -28,6 +28,7 @@ async fn main() {
         ["accuracy", dir] => accuracy(dir).await,
         ["cameras", what, dir] => cameras(what, dir).await,
         ["pack", st, dir, out, rest @ ..] => pack_state(st, dir, out, rest.first().copied()),
+        ["search", file, query, at, out] => search_file(file, query, at, out),
         ["refresh", source @ ("dutchie" | "weedmaps" | "jane" | "websites" | "leafly" | "registry"), area, dir, rest @ ..] => {
             refresh(source, area, dir, rest).await
         }
@@ -85,6 +86,24 @@ fn pack_state(st: &str, dir: &str, out: &str, at: Option<&str>) {
         "{st}: {} stores, {} items, {} prices, {} deals, {} cameras; {:.1} MB, {:.1} MB zstd -19; built in {built:.1} s, compressed in {:.1} s",
         file.stores.id.len(), file.items.id.len(), file.prices.item.len(), file.deals.len(), file.cameras.len() + file.suspected.len(),
         bytes.len() as f64 / 1e6, zst.len() as f64 / 1e6, t.elapsed().as_secs_f64()
+    );
+}
+
+/// A search on a state file (`search FILE QUERY.json AT OUT.json`): the search API's body, at an ISO time.
+fn search_file(file: &str, query: &str, at: &str, out: &str) {
+    let bytes = pack::aligned(&std::fs::read(file).expect("can't read the state file"));
+    let t = std::time::Instant::now();
+    let f = pack::open(&bytes).expect("not a state file");
+    let opened = t.elapsed().as_secs_f64() * 1000.0;
+    let q: search::Query = serde_json::from_str(&std::fs::read_to_string(query).expect("can't read the query")).expect("a search body");
+    let at = store::save::parse_time(at).expect("an ISO time").0;
+    let t = std::time::Instant::now();
+    let r = search::search(f, &q, at).expect("search");
+    let took = t.elapsed().as_secs_f64() * 1000.0;
+    std::fs::write(out, r.to_string()).expect("can't write the result");
+    println!(
+        "{} offers at {} stores, {} rows; checked in {opened:.0} ms, searched in {took:.0} ms",
+        r["total"]["offers"], r["total"]["stores"], r["items"].as_array().map_or(0, Vec::len)
     );
 }
 

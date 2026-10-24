@@ -75,3 +75,121 @@ pub fn pg_float8(x: f64) -> String {
 pub fn round_f(x: f64, places: usize) -> f64 {
     pg_round(x, places).parse().unwrap_or(f64::NAN)
 }
+
+/// A Postgres numeric: `digits / 10^scale`, exact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dec {
+    pub digits: i128,
+    pub scale: u32,
+}
+
+impl Dec {
+    fn parse(text: &str) -> Dec {
+        let (int, frac) = text.split_once('.').unwrap_or((text, ""));
+        let digits: i128 = format!("{int}{frac}").parse().unwrap_or(0);
+        Dec { digits, scale: frac.len() as u32 }.trimmed()
+    }
+
+    fn trimmed(mut self) -> Dec {
+        while self.scale > 0 && self.digits % 10 == 0 {
+            self.digits /= 10;
+            self.scale -= 1;
+        }
+        self
+    }
+
+    /// A numeric column's value, read back from the f64 it was stored as (its shortest digits are the numeric's).
+    pub fn stored(x: f64) -> Dec {
+        Dec::parse(&format!("{x}"))
+    }
+
+    /// `x::numeric` for a float8: 15 significant digits.
+    pub fn from_float8(x: f64) -> Dec {
+        let s = format!("{:.14e}", x);
+        let (mantissa, exp) = s.split_once('e').unwrap();
+        let exp: i32 = exp.parse().unwrap();
+        let negative = mantissa.starts_with('-');
+        let digits: i128 = mantissa.bytes().filter(u8::is_ascii_digit).fold(0, |n, b| n * 10 + i128::from(b - b'0'));
+        let digits = if negative { -digits } else { digits };
+        // mantissa digits × 10^(exp − 14)
+        let shift = exp - 14;
+        if shift >= 0 {
+            Dec { digits: digits * 10i128.pow(shift as u32), scale: 0 }
+        } else {
+            Dec { digits, scale: (-shift) as u32 }.trimmed()
+        }
+    }
+
+    pub fn int(n: i64) -> Dec {
+        Dec { digits: n.into(), scale: 0 }
+    }
+
+    fn at_scale(self, scale: u32) -> i128 {
+        self.digits * 10i128.pow(scale - self.scale)
+    }
+
+    pub fn add(self, o: Dec) -> Dec {
+        let scale = self.scale.max(o.scale);
+        Dec { digits: self.at_scale(scale) + o.at_scale(scale), scale }.trimmed()
+    }
+
+    pub fn sub(self, o: Dec) -> Dec {
+        self.add(Dec { digits: -o.digits, scale: o.scale })
+    }
+
+    pub fn mul(self, o: Dec) -> Dec {
+        Dec { digits: self.digits * o.digits, scale: self.scale + o.scale }.trimmed()
+    }
+
+    /// `round(x, places)`: half away from zero.
+    pub fn round(self, places: u32) -> Dec {
+        if self.scale <= places {
+            return self;
+        }
+        let div = 10i128.pow(self.scale - places);
+        let (q, r) = (self.digits / div, self.digits % div);
+        let q = if r.abs() * 2 >= div { q + self.digits.signum() } else { q };
+        Dec { digits: q, scale: places }.trimmed()
+    }
+
+    pub fn is_positive(self) -> bool {
+        self.digits > 0
+    }
+
+    pub fn text(self) -> String {
+        let neg = self.digits < 0;
+        let s = self.digits.unsigned_abs().to_string();
+        let s = if self.scale == 0 {
+            s
+        } else {
+            let s = format!("{s:0>width$}", width = self.scale as usize + 1);
+            let (a, b) = s.split_at(s.len() - self.scale as usize);
+            format!("{a}.{b}")
+        };
+        if neg { format!("-{s}") } else { s }
+    }
+
+    /// `::float8`: the nearest f64.
+    pub fn to_f64(self) -> f64 {
+        self.text().parse().unwrap_or(f64::NAN)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimals() {
+        assert_eq!(Dec::stored(20.00005).round(2).to_f64(), 20.0);
+        assert_eq!(Dec::stored(2.675).round(2).to_f64(), 2.68);
+        assert_eq!(Dec::from_float8(0.9).text(), "0.9");
+        assert_eq!(Dec::from_float8(1.0 - 15.0 / 100.0).text(), "0.85");
+        assert_eq!(Dec::stored(19.99).mul(Dec::from_float8(0.85)).round(2).to_f64(), 16.99);
+        assert_eq!(Dec::stored(20.0).add(Dec::stored(3.5).mul(Dec::stored(0.877))).text(), "23.0695");
+        assert_eq!(Dec::stored(-2.5).round(0).to_f64(), -3.0);
+        assert_eq!(Dec::stored(3.5).mul(Dec::int(10)).text(), "35");
+        assert_eq!(Dec::from_float8(1234567.0).text(), "1234567");
+        assert_eq!(round_f(12.004999999999999, 2), 12.01);
+    }
+}

@@ -1,1 +1,1087 @@
-//! Area filter, state lock, the price index walk and the text index.
+//! The price search on a state file (`src/server/search.ts`, `src/lib/search-sql.ts`): the stores in the area, every
+//! matching price with the price that counts after sales, your discounts and tax, compared with the typical price
+//! nearby, sorted, grouped and counted as today's SQL does. The result is the same JSON the search API returns, so the
+//! two can be compared row for row.
+//!
+//! The state file is the state lock: only its stores are read. Every matching row is found; `limit` only trims what's
+//! returned (none returns them all).
+//!
+//! Not here yet: drive-time areas and drive times (`route`), free text (`q`, `parseQuery`), user-reported prices and
+//! product merges (none exist today). A drawn shape grown by miles is measured to its edges on a flat local
+//! projection, and a shape's centre is near PostGIS's `ST_PointOnSurface`, not the same point.
+
+use model::{Eligibility, Form, License, PotencyUnit, ProductType, Service, Source, StrainType};
+use normalize::pg::{round_f, Dec};
+use pack::{tri_of, ArchivedStateFile, NONE, NO_TIME};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+
+pub const MILES: f64 = 1609.344;
+const DAY_MS: f64 = 86_400_000.0;
+
+#[derive(Debug)]
+pub struct SearchError(pub String);
+
+impl std::fmt::Display for SearchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SearchError {}
+
+fn err<T>(m: impl Into<String>) -> Result<T, SearchError> {
+    Err(SearchError(m.into()))
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(tag = "type")]
+pub enum Geometry {
+    Point { coordinates: Vec<f64> },
+    MultiPoint { coordinates: Vec<Vec<f64>> },
+    Polygon { coordinates: Vec<Vec<Vec<f64>>> },
+    MultiPolygon { coordinates: Vec<Vec<Vec<Vec<f64>>>> },
+}
+
+#[derive(Deserialize, Debug, Default, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Filters {
+    pub product_types: Option<Vec<String>>,
+    pub sizes_g: Option<Vec<f64>>,
+    pub text: Option<String>,
+    pub brand: Option<String>,
+    pub forms: Option<Vec<String>>,
+    pub strain_types: Option<Vec<String>>,
+    pub infused: Option<String>,
+    pub min_thc_pct: Option<f64>,
+    pub max_price: Option<f64>,
+    pub max_price_per_g: Option<f64>,
+    pub on_sale_only: Option<bool>,
+    pub license: Option<String>,
+    pub hide_flagged: Option<bool>,
+    pub store_ids: Option<Vec<u32>>,
+    pub exclude_store_ids: Option<Vec<u32>>,
+    pub brands: Option<Vec<String>>,
+    pub exclude_brands: Option<Vec<String>>,
+    pub services: Option<Vec<String>>,
+    pub terpenes: Option<Vec<String>>,
+    pub deal_kinds: Option<Vec<String>>,
+    pub flower_kinds: Option<Vec<String>>,
+    pub exclude_flower_kinds: Option<Vec<String>>,
+    pub tiers: Option<Vec<String>>,
+    pub open_now: Option<bool>,
+}
+
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Discount {
+    pub store_id: Option<u32>,
+    pub brand: Option<String>,
+    pub pct: f64,
+}
+
+fn default_sort() -> String {
+    "price_per_g".into()
+}
+
+fn default_basis() -> String {
+    "best".into()
+}
+
+/// The search API's body (`SearchBody`).
+#[derive(Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Query {
+    pub area: Option<Geometry>,
+    #[serde(default)]
+    pub areas: Vec<Geometry>,
+    #[serde(default)]
+    pub travel_miles: f64,
+    pub travel_minutes: Option<f64>,
+    pub nearest: Option<usize>,
+    pub state: Option<String>,
+    pub q: Option<String>,
+    #[serde(default)]
+    pub filters: Filters,
+    #[serde(default = "default_sort")]
+    pub sort: String,
+    #[serde(default)]
+    pub sort_desc: bool,
+    #[serde(default)]
+    pub group: bool,
+    #[serde(default = "default_basis")]
+    pub price_basis: String,
+    #[serde(default)]
+    pub discounts: Vec<Discount>,
+    #[serde(default)]
+    pub eligibility: Vec<String>,
+    #[serde(default)]
+    pub drive_times: bool,
+    pub limit: Option<usize>,
+}
+
+/// One part of the area: a pin, or a drawn polygon (outer ring, then holes; lon, lat).
+enum Part {
+    Pin(f64, f64),
+    Shape(Vec<Vec<[f64; 2]>>),
+}
+
+fn parts(shapes: &[Geometry]) -> Vec<Part> {
+    let ring = |r: &Vec<Vec<f64>>| r.iter().map(|p| [p[0], p[1]]).collect::<Vec<_>>();
+    let mut out = Vec::new();
+    for s in shapes {
+        match s {
+            Geometry::Point { coordinates: c } => out.push(Part::Pin(c[0], c[1])),
+            Geometry::MultiPoint { coordinates } => out.extend(coordinates.iter().map(|c| Part::Pin(c[0], c[1]))),
+            Geometry::Polygon { coordinates } => out.push(Part::Shape(coordinates.iter().map(ring).collect())),
+            Geometry::MultiPolygon { coordinates } => {
+                out.extend(coordinates.iter().map(|p| Part::Shape(p.iter().map(ring).collect())));
+            }
+        }
+    }
+    out
+}
+
+/// Metres between two points on the WGS 84 ellipsoid, as PostGIS measures geography.
+pub fn metres(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    use geographiclib_rs::{Geodesic, InverseGeodesic};
+    static G: std::sync::LazyLock<Geodesic> = std::sync::LazyLock::new(Geodesic::wgs84);
+    let d: f64 = G.inverse(lat1, lon1, lat2, lon2);
+    d
+}
+
+fn in_ring(lon: f64, lat: f64, ring: &[[f64; 2]]) -> bool {
+    let mut inside = false;
+    let mut j = ring.len().wrapping_sub(1);
+    for i in 0..ring.len() {
+        let ([xi, yi], [xj, yj]) = (ring[i], ring[j]);
+        if (yi > lat) != (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+fn in_shape(lon: f64, lat: f64, rings: &[Vec<[f64; 2]>]) -> bool {
+    rings.first().is_some_and(|o| in_ring(lon, lat, o)) && !rings.iter().skip(1).any(|h| in_ring(lon, lat, h))
+}
+
+/// Metres from a point to the nearest edge of a shape, on a flat local projection.
+fn metres_to_edge(lon: f64, lat: f64, rings: &[Vec<[f64; 2]>]) -> f64 {
+    let kx = 111_320.0 * lat.to_radians().cos();
+    let ky = 110_540.0;
+    let mut best = f64::INFINITY;
+    for r in rings {
+        for w in r.windows(2) {
+            let (ax, ay) = ((w[0][0] - lon) * kx, (w[0][1] - lat) * ky);
+            let (bx, by) = ((w[1][0] - lon) * kx, (w[1][1] - lat) * ky);
+            let (dx, dy) = (bx - ax, by - ay);
+            let t = if dx != 0.0 || dy != 0.0 { (-(ax * dx + ay * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0) } else { 0.0 };
+            best = best.min((ax + t * dx).hypot(ay + t * dy));
+        }
+    }
+    best
+}
+
+/// A point inside a drawn shape for its distances: the outer ring's average point when that's inside, else the
+/// middle of the widest crossing at that latitude.
+fn point_on(rings: &[Vec<[f64; 2]>]) -> (f64, f64) {
+    let outer = &rings[0];
+    let n = outer.len().max(1) as f64;
+    let (lon, lat) = (outer.iter().map(|p| p[0]).sum::<f64>() / n, outer.iter().map(|p| p[1]).sum::<f64>() / n);
+    if in_shape(lon, lat, rings) {
+        return (lon, lat);
+    }
+    let mut xs: Vec<f64> = Vec::new();
+    for w in outer.windows(2) {
+        let ([x1, y1], [x2, y2]) = (w[0], w[1]);
+        if (y1 > lat) != (y2 > lat) {
+            xs.push(x1 + (lat - y1) / (y2 - y1) * (x2 - x1));
+        }
+    }
+    xs.sort_by(f64::total_cmp);
+    let best = xs.chunks(2).filter(|c| c.len() == 2).max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])));
+    best.map_or((outer[0][0], outer[0][1]), |c| ((c[0] + c[1]) / 2.0, lat))
+}
+
+/// `textWords`: the text as words matched on their own, a plural also matching the singular.
+fn text_words(text: Option<&str>) -> Vec<String> {
+    const GENERIC: [&str; 7] = ["cannabis", "marijuana", "weed", "marihuana", "product", "products", "dispensary"];
+    text.unwrap_or("")
+        .to_lowercase()
+        .split(|c: char| normalize::js::is_space(c) || c == '-')
+        .filter(|w| !w.is_empty() && !GENERIC.contains(w))
+        .map(|w| {
+            let n = normalize::js::len16(w);
+            if n > 3 && w.ends_with('s') && !w.ends_with("ss") { w[..w.len() - 1].to_owned() } else { w.to_owned() }
+        })
+        .collect()
+}
+
+fn type_text(code: u8) -> Option<&'static str> {
+    ProductType::from_code(code).map(ProductType::text)
+}
+
+fn is_weight_type(code: u8) -> bool {
+    matches!(
+        ProductType::from_code(code),
+        Some(ProductType::Flower | ProductType::PreRolls | ProductType::InfusedPreRolls | ProductType::Concentrates | ProductType::VapePens)
+    )
+}
+
+fn is_dose_type(code: u8) -> bool {
+    matches!(ProductType::from_code(code), Some(ProductType::Edibles | ProductType::Drinks))
+}
+
+fn opt(x: f64) -> Option<f64> {
+    (!x.is_nan()).then_some(x)
+}
+
+fn num(x: Option<f64>) -> Value {
+    x.filter(|v| v.is_finite()).map_or(Value::Null, |v| json!(v))
+}
+
+fn iso(ms: i64) -> Value {
+    if ms == NO_TIME { Value::Null } else { Value::String(normalize::deals::iso(ms)) }
+}
+
+/// `percentile_cont(0.5)` over values sorted ascending.
+fn median(sorted: &[f64]) -> f64 {
+    let pos = 0.5 * (sorted.len() - 1) as f64;
+    let (lo, hi) = (pos.floor() as usize, pos.ceil() as usize);
+    if lo == hi { sorted[lo] } else { sorted[lo] + (pos - lo as f64) * (sorted[hi] - sorted[lo]) }
+}
+
+/// A column's comparison: ascending (or turned round), rows without a value last either way.
+fn col(a: Option<f64>, b: Option<f64>, desc: bool) -> Ordering {
+    match (a, b) {
+        (Some(x), Some(y)) => {
+            if desc {
+                y.total_cmp(&x)
+            } else {
+                x.total_cmp(&y)
+            }
+        }
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn asc(a: Option<f64>, b: Option<f64>) -> Ordering {
+    col(a, b, false)
+}
+
+/// A store in the area.
+struct AreaStore {
+    row: u32,
+    miles: f64,
+    tax_all: f64,
+    tax_med: f64,
+    tax_rec: f64,
+    tax_included: bool,
+    elig_pct: f64,
+    open_now: Option<bool>,
+}
+
+/// One price row that passes the filters (the SQL's `m`), with what sorting, grouping and the facets need.
+struct Row {
+    price: u32,
+    item: u32,
+    store: usize,
+    disc_pct: f64,
+    eff: f64,
+    eff_ppg: Option<f64>,
+    eff_per100: Option<f64>,
+    tax_rate: f64,
+    after_tax: f64,
+    typ_ppg: Option<f64>,
+    typ_per100: Option<f64>,
+    off_pct: f64,
+    vs_typical: Option<f64>,
+    age_h: f64,
+    deal_score: f64,
+    /// The facet choices it meets: type, form, strain, brand, store, flower kind, shelf.
+    fm: [bool; 7],
+}
+
+const FM_TYPE: usize = 0;
+const FM_FORM: usize = 1;
+const FM_STRAIN: usize = 2;
+const FM_BRAND: usize = 3;
+const FM_STORE: usize = 4;
+const FM_KIND: usize = 5;
+const FM_TIER: usize = 6;
+
+/// Runs a search on a state file at `now` (ms since 1970).
+pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, SearchError> {
+    if b.q.as_deref().is_some_and(|q| !q.trim().is_empty()) {
+        return err("Free-text searches (q) aren't on the phone yet");
+    }
+    let st = model::State::from_code(f.state).ok_or_else(|| SearchError("the state file has no state".into()))?;
+    if let Some(s) = &b.state
+        && !s.eq_ignore_ascii_case(st.usps())
+    {
+        return err(format!("State {} is not loaded", s.to_uppercase()));
+    }
+    let shapes: Vec<Geometry> = b.area.iter().cloned().chain(b.areas.iter().cloned()).collect();
+    if shapes.is_empty() {
+        return err("Drop a pin or draw an area on the map first.");
+    }
+    let only_pins = shapes.iter().all(|s| matches!(s, Geometry::Point { .. } | Geometry::MultiPoint { .. }));
+    if only_pins && b.travel_miles <= 0.0 && b.travel_minutes.is_none_or(|m| m <= 0.0) && b.nearest.is_none() {
+        return err("A pin needs a travel distance, a drive time or a number of nearest stores");
+    }
+    if b.travel_minutes.is_some_and(|m| m > 0.0) {
+        return err("Drive-time areas aren't on the phone yet");
+    }
+    let parts = parts(&shapes);
+    let centers: Vec<(f64, f64)> = parts
+        .iter()
+        .map(|p| match p {
+            Part::Pin(lon, lat) => (*lon, *lat),
+            Part::Shape(r) => point_on(r),
+        })
+        .collect();
+    let s = &f.stores;
+    let strings = &f.strings;
+    let n_stores = s.id.len();
+    let lat = |i: usize| s.lat[i].to_native();
+    let lon = |i: usize| s.lon[i].to_native();
+    let nearest_m = |i: usize| centers.iter().map(|(clon, clat)| metres(lat(i), lon(i), *clat, *clon)).fold(f64::INFINITY, f64::min);
+    let outline: Vec<Vec<Vec<[f64; 2]>>> =
+        f.outline.iter().map(|p| p.iter().map(|r| r.iter().map(|x| [x[0].to_native(), x[1].to_native()]).collect()).collect()).collect();
+    let in_state = |i: usize| outline.is_empty() || outline.iter().any(|p| in_shape(lon(i), lat(i), p));
+    let r_m = b.travel_miles * MILES;
+    let covers = |i: usize| {
+        parts.iter().any(|p| match p {
+            Part::Pin(plon, plat) => r_m > 0.0 && metres(lat(i), lon(i), *plat, *plon) <= r_m,
+            Part::Shape(rings) => in_shape(lon(i), lat(i), rings) || (r_m > 0.0 && metres_to_edge(lon(i), lat(i), rings) <= r_m),
+        })
+    };
+    let by_store_id = |a: &(u32, f64, f64), b: &(u32, f64, f64)| a.1.total_cmp(&b.1).then(s.id[a.0 as usize].to_native().cmp(&s.id[b.0 as usize].to_native()));
+    let mut area: Vec<(u32, f64, f64)> = Vec::new();
+    if let Some(n) = b.nearest {
+        area = (0..n_stores).map(|i| { let d = nearest_m(i); (i as u32, d, round_f(d / MILES, 1)) }).collect();
+        area.sort_by(by_store_id);
+        area.truncate(n);
+    } else {
+        for i in 0..n_stores {
+            if covers(i) && in_state(i) {
+                let d = nearest_m(i);
+                area.push((i as u32, d, round_f(d / MILES, 1)));
+            }
+        }
+        area.sort_by(|a, b| a.2.total_cmp(&b.2).then(by_store_id(a, b)));
+    }
+
+    // ---- per-store extras: hours, tax, deals you qualify for ----
+    let eligibility: Vec<Eligibility> = b.eligibility.iter().filter_map(|e| Eligibility::from_text(e)).collect();
+    let run_of = |r: &pack::ArchivedRun| r.start.to_native() as usize..(r.start.to_native() + r.len.to_native()) as usize;
+    let hours_of = |i: usize| -> Option<model::WeekHours> {
+        let closed = s.closed_days[i];
+        if closed == 0xFF {
+            return None;
+        }
+        let mut days: [Option<Vec<model::Span>>; 7] = Default::default();
+        for (d, day) in days.iter_mut().enumerate() {
+            if closed & (1 << d) != 0 {
+                *day = Some(vec![]);
+            }
+        }
+        for sp in &f.spans[run_of(&s.hours[i])] {
+            days[sp.day as usize].get_or_insert_with(Vec::new).push(model::Span { open: sp.open.to_native(), close: sp.close.to_native() });
+        }
+        Some(model::WeekHours { days })
+    };
+    let tz_of = |i: usize| strings.opt(s.timezone[i].to_native());
+    let deals_of = |i: usize| f.deals[run_of(&s.deals[i])].iter().filter(|d| d.ends_at.to_native() == NO_TIME || d.ends_at.to_native() > now);
+    let listings_of = |i: usize| &f.listings[run_of(&s.listings[i])];
+    let mut stores: Vec<AreaStore> = Vec::new();
+    for &(row, _, miles) in &area {
+        let i = row as usize;
+        let city = strings.get(s.city[i].to_native()).to_lowercase();
+        let (mut all, mut med, mut rec) = (0.0, 0.0, 0.0);
+        for t in f.tax.iter() {
+            let tc = strings.get(t.city.to_native());
+            if !tc.is_empty() && tc.to_lowercase() != city {
+                continue;
+            }
+            let rate = t.rate.to_native();
+            match strings.get(t.applies_to.to_native()) {
+                "all" => {
+                    all += rate;
+                    med += rate;
+                    rec += rate;
+                }
+                "medical" => med += rate,
+                "recreational" => rec += rate,
+                _ => {}
+            }
+        }
+        let tax_included =
+            listings_of(i).iter().any(|l| tri_of(l.says_out_the_door) == Some(true) || tri_of(l.taxes_included_flag) == Some(true));
+        let hours = hours_of(i);
+        let open_now = normalize::hours::is_open_at(hours.as_ref(), tz_of(i), now as f64);
+        let elig_pct = if eligibility.is_empty() || b.price_basis != "best" {
+            0.0
+        } else {
+            let dow = normalize::hours::local_parts(now as f64, tz_of(i).unwrap_or("America/Chicago")).map_or(0, |p| p.dow);
+            deals_of(i)
+                .filter(|d| opt(d.pct.to_native()).is_some_and(|p| p != 0.0))
+                .filter(|d| eligibility.iter().any(|e| d.eligibility.to_native() & (1 << (e.code() - 1)) != 0))
+                .filter(|d| d.weekdays == 0 || d.weekdays & (1 << dow) != 0)
+                .map(|d| d.pct.to_native())
+                .fold(0.0, f64::max)
+        };
+        stores.push(AreaStore { row, miles, tax_all: all, tax_med: med, tax_rec: rec, tax_included, elig_pct, open_now });
+    }
+    let pick: Vec<usize> = (0..stores.len()).filter(|&k| b.filters.open_now != Some(true) || stores[k].open_now == Some(true)).collect();
+
+    // ---- typical prices nearby: medians at the stores searched ----
+    let it = &f.items;
+    let p = &f.prices;
+    let item_run = |row: u32| run_of(&s.items[row as usize]);
+    let price_run = |item: usize| run_of(&it.prices[item]);
+    let mut by_tw: HashMap<(u8, u64), Vec<f64>> = HashMap::new();
+    let mut by_tfw: HashMap<(u8, u8, u64), Vec<f64>> = HashMap::new();
+    let mut by_t100: HashMap<u8, Vec<f64>> = HashMap::new();
+    for &k in &pick {
+        for item in item_run(stores[k].row) {
+            let ty = it.product_type[item];
+            for pr in price_run(item) {
+                if p.auto_flags[pr].len.to_native() != 0 {
+                    continue;
+                }
+                let w = p.weight_g[pr].to_native();
+                if let Some(ppg) = opt(p.price_per_g[pr].to_native())
+                    && !w.is_nan()
+                {
+                    by_tw.entry((ty, w.to_bits())).or_default().push(ppg);
+                    if it.form[item] != 0 {
+                        by_tfw.entry((ty, it.form[item], w.to_bits())).or_default().push(ppg);
+                    }
+                }
+                if let Some(x) = opt(p.price_per_100mg[pr].to_native()) {
+                    by_t100.entry(ty).or_default().push(x);
+                }
+            }
+        }
+    }
+    fn medians<K: std::hash::Hash + Eq>(m: HashMap<K, Vec<f64>>, least: usize) -> HashMap<K, f64> {
+        m.into_iter()
+            .filter(|(_, v)| v.len() >= least)
+            .map(|(k, mut v)| {
+                v.sort_by(f64::total_cmp);
+                let med = median(&v);
+                (k, med)
+            })
+            .collect()
+    }
+    let (typ_t, typ_f, typ_d) = (medians(by_tw, 3), medians(by_tfw, 5), medians(by_t100, 3));
+
+    // ---- the prices ----
+    let fl = &b.filters;
+    let lower_set = |v: &Option<Vec<String>>| v.as_ref().filter(|x| !x.is_empty()).map(|x| x.iter().map(|s| s.to_lowercase()).collect::<HashSet<_>>());
+    let set = |v: &Option<Vec<String>>| v.as_ref().filter(|x| !x.is_empty()).map(|x| x.iter().cloned().collect::<HashSet<_>>());
+    let words = text_words(fl.text.as_deref());
+    let brand_like = fl.brand.as_ref().map(|b| b.to_lowercase());
+    let (forms, strains, types) = (set(&fl.forms), set(&fl.strain_types), set(&fl.product_types));
+    let (brands, exclude_brands, terpenes) = (lower_set(&fl.brands), lower_set(&fl.exclude_brands), lower_set(&fl.terpenes));
+    let (deal_kinds, flower_kinds, exclude_kinds, tiers) = (set(&fl.deal_kinds), set(&fl.flower_kinds), set(&fl.exclude_flower_kinds), set(&fl.tiers));
+    let services: Option<Vec<Service>> =
+        fl.services.as_ref().filter(|x| !x.is_empty()).map(|x| x.iter().filter_map(|s| Service::from_text(s)).collect());
+    let sizes: Option<Vec<Dec>> = fl.sizes_g.as_ref().filter(|x| !x.is_empty()).map(|x| x.iter().map(|s| Dec::stored(*s)).collect());
+    let store_ids: Option<HashSet<u32>> = fl.store_ids.as_ref().filter(|x| !x.is_empty()).map(|x| x.iter().copied().collect());
+    let exclude_ids: Option<HashSet<u32>> = fl.exclude_store_ids.as_ref().filter(|x| !x.is_empty()).map(|x| x.iter().copied().collect());
+    let license_filter = fl.license.as_deref();
+    let flag_count = |pr: usize| f64::from(p.flags[pr].len.to_native() + p.auto_flags[pr].len.to_native());
+    let point05 = Dec { digits: 5, scale: 2 };
+    let mut rows: Vec<Row> = Vec::new();
+    for &k in &pick {
+        let sto = &stores[k];
+        let si = sto.row as usize;
+        let store_id = s.id[si].to_native();
+        let store_license = License::from_code(s.license[si]);
+        let store_services = s.services[si];
+        for item in item_run(sto.row) {
+            let name = strings.get(it.name[item].to_native());
+            let subtype = strings.opt(it.subtype[item].to_native());
+            let brand = strings.opt(it.brand[item].to_native());
+            let brand_lower = strings.opt(it.brand_lower[item].to_native());
+            let (kind, ty) = (it.kind[item], it.product_type[item]);
+            let form = Form::from_code(it.form[item]).map(Form::text);
+            let strain = StrainType::from_code(it.strain[item]).map(StrainType::text);
+            let flower_kind = strings.opt(it.flower_kind[item].to_native());
+            let shelf = strings.opt(it.shelf[item].to_native());
+            let deal_kind = model::DealKind::from_code(it.deal_kind[item]).map(model::DealKind::text);
+            let thc = opt(it.thc[item].to_native());
+            let thc_unit = PotencyUnit::from_code(it.thc_unit[item]);
+            let infused = tri_of(it.infused[item]);
+            let item_license = License::from_code(it.license[item]);
+            // The where clauses (`itemWhere`) that don't depend on the size.
+            if !words.is_empty() {
+                let (n, sub, br) = (name.to_lowercase(), subtype.map(str::to_lowercase), brand.map(str::to_lowercase));
+                let has = |w: &str| n.contains(w) || sub.as_deref().is_some_and(|x| x.contains(w)) || br.as_deref().is_some_and(|x| x.contains(w));
+                if !words.iter().all(|w| has(w)) {
+                    continue;
+                }
+            }
+            if brand_like.as_ref().is_some_and(|bl| !brand.is_some_and(|x| x.to_lowercase().contains(bl.as_str()))) {
+                continue;
+            }
+            if fl.infused.as_deref() == Some("only") && infused != Some(true) {
+                continue;
+            }
+            if fl.infused.as_deref() == Some("exclude") && infused == Some(true) {
+                continue;
+            }
+            if let Some(min) = fl.min_thc_pct
+                && !(thc_unit == Some(PotencyUnit::Percent) && thc.is_some_and(|t| t >= min))
+            {
+                continue;
+            }
+            if license_filter == Some("recreational") {
+                let ok = item_license == Some(License::Recreational)
+                    || (item_license.is_none()
+                        && (store_license.is_none_or(|l| l != License::Medical && l != License::Recreational)
+                            || store_license == Some(License::Recreational)));
+                if !ok {
+                    continue;
+                }
+            }
+            if exclude_ids.as_ref().is_some_and(|x| x.contains(&store_id)) {
+                continue;
+            }
+            if exclude_brands.as_ref().is_some_and(|x| brand_lower.is_some_and(|b| x.contains(b))) {
+                continue;
+            }
+            if let Some(sv) = &services
+                && !(store_services != 0xFF && sv.iter().any(|x| store_services & (1 << (x.code() - 1)) != 0))
+            {
+                continue;
+            }
+            if let Some(tp) = &terpenes
+                && !f.terpenes[run_of(&it.terpenes[item])].iter().any(|t| tp.contains(&strings.get(t.to_native()).to_lowercase()))
+            {
+                continue;
+            }
+            if exclude_kinds.as_ref().is_some_and(|x| flower_kind.is_some_and(|k| x.contains(k))) {
+                continue;
+            }
+            // The facet choices are counted, not filtered, so each facet can show what its other choices leave.
+            let fm = [
+                types.as_ref().is_none_or(|x| type_text(kind).is_some_and(|t| x.contains(t))),
+                forms.as_ref().is_none_or(|x| form.is_some_and(|v| x.contains(v))),
+                strains.as_ref().is_none_or(|x| strain.is_some_and(|v| x.contains(v))),
+                brands.as_ref().is_none_or(|x| brand_lower.is_some_and(|b| x.contains(b))),
+                store_ids.as_ref().is_none_or(|x| x.contains(&store_id)),
+                flower_kinds.as_ref().is_none_or(|x| flower_kind.is_some_and(|k| x.contains(k))),
+                tiers.as_ref().is_none_or(|x| shelf.is_some_and(|k| x.contains(k))),
+            ];
+            // Discounts that apply: the best of yours for this store and brand, or a deal for people like you.
+            let disc_pct = if b.price_basis == "best" {
+                let mine = b
+                    .discounts
+                    .iter()
+                    .filter(|d| d.store_id.is_none_or(|x| x == store_id))
+                    .filter(|d| d.brand.as_ref().is_none_or(|x| brand.is_some_and(|b| b.to_lowercase() == x.to_lowercase())))
+                    .map(|d| d.pct)
+                    .fold(None, |a: Option<f64>, x| Some(a.map_or(x, |a| a.max(x))));
+                mine.unwrap_or(0.0).max(sto.elig_pct)
+            } else {
+                0.0
+            };
+            let factor = Dec::from_float8(1.0 - disc_pct / 100.0);
+            let age_h = (now - it.fetched_at[item].to_native()) as f64 / 3_600_000.0;
+            let thca = opt(it.thca[item].to_native());
+            // Total THC: THC plus THCa × 0.877 when the source lists THCa, as exact numerics.
+            let total_thc: Option<Dec> = match (thc, thca) {
+                (t, Some(a)) => Some(Dec::stored(t.unwrap_or(0.0)).add(Dec::stored(a).mul(Dec::stored(0.877)))),
+                (Some(t), None) => Some(Dec::stored(t)),
+                (None, None) => None,
+            };
+            let thc_mg = opt(it.thc_mg[item].to_native());
+            let license_for_tax = license_filter.or(item_license.map(License::text)).or(store_license.map(License::text));
+            let rate = match license_for_tax {
+                Some("medical") => sto.tax_med,
+                Some("recreational") => sto.tax_rec,
+                _ => sto.tax_all,
+            };
+            for pr in price_run(item) {
+                let price = p.price[pr].to_native();
+                let original = opt(p.original[pr].to_native());
+                let on_sale = tri_of(p.on_sale[pr]);
+                let w = opt(p.weight_g[pr].to_native());
+                if let Some(sz) = &sizes {
+                    let near = |w: f64| {
+                        let wd = Dec::stored(w);
+                        sz.iter().any(|s| {
+                            let d = wd.sub(*s);
+                            let d = Dec { digits: d.digits.abs(), scale: d.scale };
+                            !point05.sub(d).digits.is_negative()
+                        })
+                    };
+                    if !w.is_some_and(near) {
+                        continue;
+                    }
+                }
+                if fl.max_price.is_some_and(|m| price > m) {
+                    continue;
+                }
+                if let Some(m) = fl.max_price_per_g
+                    && !opt(p.price_per_g[pr].to_native()).is_some_and(|x| x <= m)
+                {
+                    continue;
+                }
+                if fl.on_sale_only == Some(true) && on_sale != Some(true) {
+                    continue;
+                }
+                if fl.hide_flagged == Some(true) && flag_count(pr) > 0.0 {
+                    continue;
+                }
+                if let Some(dk) = &deal_kinds {
+                    let ok = deal_kind.is_some_and(|k| dk.contains(k)) || (dk.contains("sale") && on_sale == Some(true) && deal_kind.is_none());
+                    if !ok {
+                        continue;
+                    }
+                }
+                let base = if b.price_basis == "regular" { original.unwrap_or(price) } else { price };
+                let eff = Dec::stored(base).mul(factor).round(2).to_f64();
+                let eff_ppg = match w {
+                    Some(w) if is_weight_type(ty) && w > 0.0 => Some(round_f(eff / w, 2)),
+                    _ => None,
+                };
+                let eff_per100 = match (thc_mg, w, total_thc) {
+                    (Some(mg), _, _) if is_dose_type(ty) && mg > 0.0 => Some(round_f(eff / mg * 100.0, 2)),
+                    (_, Some(w), Some(t)) if !is_dose_type(ty) && is_weight_type(ty) && thc_unit == Some(PotencyUnit::Percent) && w > 0.0 && t.is_positive() => {
+                        let d = Dec::stored(w).mul(Dec::int(10)).mul(t).to_f64();
+                        Some(round_f(eff / d * 100.0, 2))
+                    }
+                    _ => None,
+                };
+                let after_tax = if sto.tax_included { eff } else { round_f(eff * (1.0 + rate / 100.0), 2) };
+                let typ_ppg = w.and_then(|w| typ_f.get(&(ty, it.form[item], w.to_bits())).or_else(|| typ_t.get(&(ty, w.to_bits()))).copied());
+                let typ_per100 = typ_d.get(&ty).copied();
+                let off_pct = match original {
+                    Some(o) if o > eff => round_f((o - eff) / o * 100.0, 0),
+                    _ => 0.0,
+                };
+                let vs_typical = match (eff_ppg, typ_ppg, eff_per100, typ_per100) {
+                    (Some(e), Some(t), _, _) if t > 0.0 => Some(round_f((t - e) / t * 100.0, 0)),
+                    (None, _, Some(e), Some(t)) if t > 0.0 && is_dose_type(ty) => Some(round_f((t - e) / t * 100.0, 0)),
+                    _ => None,
+                };
+                let deal_score = round_f(
+                    0.4 * off_pct.min(60.0) + 0.6 * vs_typical.unwrap_or(0.0).clamp(-80.0, 80.0)
+                        - 0.3 * sto.miles.min(60.0)
+                        - (age_h / 24.0).min(14.0)
+                        - 10.0 * flag_count(pr),
+                    1,
+                );
+                rows.push(Row {
+                    price: pr as u32, item: item as u32, store: k, disc_pct, eff, eff_ppg, eff_per100, tax_rate: rate, after_tax,
+                    typ_ppg, typ_per100, off_pct, vs_typical, age_h, deal_score, fm,
+                });
+            }
+        }
+    }
+    let hit: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].fm.iter().all(|x| *x)).collect();
+
+    // ---- order: the sort, then item id and tier ----
+    let desc = b.sort_desc;
+    let item_id = |r: &Row| it.id[r.item as usize].to_native();
+    let tier = |r: &Row| p.tier[r.price as usize];
+    let miles = |r: &Row| Some(stores[r.store].miles);
+    let text_col = |a: &str, b: &str| if desc { b.cmp(a) } else { a.cmp(b) };
+    let store_name = |r: &Row| strings.get(s.name[stores[r.store].row as usize].to_native()).to_lowercase();
+    let item_name = |r: &Row| strings.get(it.name[r.item as usize].to_native()).to_lowercase();
+    let source_name = |r: &Row| Source::from_code(it.source[r.item as usize]).map_or("", Source::text);
+    let order = |x: &Row, y: &Row| -> Ordering {
+        let o = match b.sort.as_str() {
+            "price" | "price_then_distance" => col(Some(x.eff), Some(y.eff), desc).then(asc(miles(x), miles(y))),
+            "after_tax" => col(Some(x.after_tax), Some(y.after_tax), desc).then(asc(miles(x), miles(y))),
+            "price_per_100mg_thc" => col(x.eff_per100, y.eff_per100, desc).then(asc(Some(x.eff), Some(y.eff))),
+            "distance" => col(miles(x), miles(y), desc).then(asc(x.eff_ppg, y.eff_ppg)),
+            "distance_then_price" => col(miles(x), miles(y), desc).then(asc(Some(x.eff), Some(y.eff))),
+            // No drive times on the phone yet: every row's is unknown, so the tie-break decides.
+            "drive" => asc(x.eff_ppg, y.eff_ppg),
+            "deal_score" => col(Some(x.deal_score), Some(y.deal_score), !desc).then(asc(x.eff_ppg, y.eff_ppg)),
+            "store" => text_col(&store_name(x), &store_name(y)).then(asc(x.eff_ppg, y.eff_ppg)),
+            "product" => text_col(&item_name(x), &item_name(y)).then(asc(x.eff_ppg, y.eff_ppg)),
+            "size" => col(opt(p.weight_g[x.price as usize].to_native()), opt(p.weight_g[y.price as usize].to_native()), desc)
+                .then(asc(x.eff_ppg, y.eff_ppg)),
+            "thc" => col(opt(it.thc[x.item as usize].to_native()), opt(it.thc[y.item as usize].to_native()), desc).then(asc(x.eff_ppg, y.eff_ppg)),
+            "source" => text_col(source_name(x), source_name(y)).then(asc(x.eff_ppg, y.eff_ppg)),
+            _ => col(x.eff_ppg, y.eff_ppg, desc).then(asc(Some(x.eff), Some(y.eff))),
+        };
+        o.then(item_id(x).cmp(&item_id(y))).then(tier(x).cmp(&tier(y)))
+    };
+    let mut sorted = hit.clone();
+    sorted.sort_by(|&a, &b| order(&rows[a], &rows[b]));
+
+    // ---- groups: the same product at the same size ----
+    let pkey = |r: &Row| {
+        let k = it.product_key[r.item as usize].to_native();
+        if k == NONE { format!("item:{}", it.id[r.item as usize].to_native()) } else { strings.get(k).to_owned() }
+    };
+    struct Group {
+        offers: usize,
+        min: f64,
+        max: f64,
+        stores: HashSet<usize>,
+        first: usize,
+    }
+    let mut groups: HashMap<(String, u64), Group> = HashMap::new();
+    let mut key_of: Vec<(String, u64)> = Vec::with_capacity(sorted.len());
+    for (pos, &i) in sorted.iter().enumerate() {
+        let r = &rows[i];
+        let k = (pkey(r), opt(p.weight_g[r.price as usize].to_native()).unwrap_or(-1.0).to_bits());
+        let g = groups.entry(k.clone()).or_insert(Group { offers: 0, min: f64::INFINITY, max: f64::NEG_INFINITY, stores: HashSet::new(), first: pos });
+        g.offers += 1;
+        g.min = g.min.min(r.eff);
+        g.max = g.max.max(r.eff);
+        g.stores.insert(r.store);
+        key_of.push(k);
+    }
+    let shown: Vec<usize> = (0..sorted.len()).filter(|&pos| !b.group || groups[&key_of[pos]].first == pos).collect();
+    let limit = b.limit.unwrap_or(usize::MAX);
+
+    // ---- per store: best price per gram and matches ----
+    let mut per_store: HashMap<usize, (Option<f64>, usize)> = HashMap::new();
+    for &i in &hit {
+        let r = &rows[i];
+        let e = per_store.entry(r.store).or_insert((None, 0));
+        e.1 += 1;
+        if let Some(x) = r.eff_ppg {
+            e.0 = Some(e.0.map_or(x, |b: f64| b.min(x)));
+        }
+    }
+
+    // ---- the rows shown ----
+    let n = normalize::js::num_text;
+    let mut items = Vec::new();
+    for &pos in shown.iter().take(limit) {
+        let r = &rows[sorted[pos]];
+        let g = &groups[&key_of[pos]];
+        let (ii, pr, sto) = (r.item as usize, r.price as usize, &stores[r.store]);
+        let si = sto.row as usize;
+        let price = p.price[pr].to_native();
+        let tracked = p.tracked_since[pr].to_native();
+        let (min30, max30) = (opt(p.min30[pr].to_native()), opt(p.max30[pr].to_native()));
+        let tracked_days = if tracked == NO_TIME { 0.0 } else { (now - tracked) as f64 / DAY_MS };
+        let lowest_days = (tracked_days >= 7.0 && min30.is_some_and(|m| price <= m) && max30.unwrap_or(0.0) > price).then(|| tracked_days.floor().min(30.0));
+        let mut reasons: Vec<String> = Vec::new();
+        if r.off_pct > 0.0 {
+            reasons.push(format!("{}% off", n(r.off_pct)));
+        }
+        if let Some(v) = r.vs_typical {
+            if v >= 10.0 {
+                reasons.push(format!("{}% under the typical price nearby", n(v)));
+            }
+            if v <= -10.0 {
+                reasons.push(format!("{}% over the typical price nearby", n(-v)));
+            }
+        }
+        if r.disc_pct > 0.0 {
+            reasons.push(format!("your {}% discount", n(r.disc_pct)));
+        }
+        reasons.push(format!("{} mi away", n(sto.miles)));
+        let days_old = n(normalize::js::round(r.age_h / 24.0));
+        reasons.push(if r.age_h < 24.0 { "menu checked today".into() } else { format!("menu {days_old} d old") });
+        if let Some(d) = lowest_days {
+            reasons.push(format!("lowest price in {} days", n(d)));
+        }
+        let mut notes: Vec<String> = Vec::new();
+        let mut conf = 100.0;
+        if r.age_h > 24.0 {
+            conf -= normalize::js::round(((r.age_h - 24.0) / 24.0) * 3.0).min(40.0);
+            notes.push(format!("menu {days_old} d old"));
+        }
+        let source = it.source[ii];
+        if listings_of(si).iter().find(|l| l.source == source).is_some_and(|l| strings.opt(l.menu_status.to_native()) == Some("kept")) {
+            conf -= 20.0;
+            notes.push("last refresh was kept back".into());
+        }
+        let flag_texts = |run: &pack::ArchivedRun| f.flags[run_of(run)].iter().map(|x| strings.get(x.to_native()).to_owned()).collect::<Vec<_>>();
+        let (flags, auto_flags) = (flag_texts(&p.flags[pr]), flag_texts(&p.auto_flags[pr]));
+        let fc = flags.len() + auto_flags.len();
+        if fc > 0 {
+            conf -= 15.0 * fc as f64;
+            notes.push(format!("{fc} data problem{}", if fc > 1 { "s" } else { "" }));
+        }
+        let weight_source = strings.opt(p.weight_source[pr].to_native());
+        if weight_source == Some("parsed from name") {
+            conf -= 10.0;
+            notes.push("size read from the name".into());
+        }
+        let on_sale = tri_of(p.on_sale[pr]);
+        let stock = p.stock[pr].to_native();
+        let typ = |x: Option<f64>| x.map(|v| normalize::js::round(v * 100.0) / 100.0);
+        let mut o = Map::new();
+        let mut put = |k: &str, v: Value| {
+            o.insert(k.into(), v);
+        };
+        put("id", json!(it.id[ii].to_native()));
+        put("source", json!(Source::from_code(source).map_or("", Source::text)));
+        put("name", json!(strings.get(it.name[ii].to_native())));
+        put("brand", json!(strings.opt(it.brand[ii].to_native())));
+        put("productType", json!(type_text(it.kind[ii])));
+        put("subtype", json!(strings.opt(it.subtype[ii].to_native())));
+        put("strainType", json!(StrainType::from_code(it.strain[ii]).map(StrainType::text)));
+        put("strainSource", json!(model::StrainSource::from_code(it.strain_source[ii]).map(model::StrainSource::text)));
+        put("form", json!(Form::from_code(it.form[ii]).map(Form::text)));
+        put("infused", json!(tri_of(it.infused[ii])));
+        put("licenseType", json!(License::from_code(it.license[ii]).map(License::text)));
+        put("thc", num(opt(it.thc[ii].to_native())));
+        put("thcUnit", json!(PotencyUnit::from_code(it.thc_unit[ii]).map(PotencyUnit::text)));
+        put("thca", num(opt(it.thca[ii].to_native())));
+        put("itemUrl", json!(strings.opt(it.item_url[ii].to_native())));
+        put("imageUrl", json!(strings.opt(it.image_url[ii].to_native())));
+        put("fetchedAt", iso(it.fetched_at[ii].to_native()));
+        put("dealTitle", json!(strings.opt(it.deal_title[ii].to_native())));
+        put("productKey", json!(pkey(r)));
+        put("tier", json!(p.tier[pr]));
+        put("price", json!(price));
+        put("originalPrice", num(opt(p.original[pr].to_native())));
+        put("onSale", json!(on_sale));
+        put("label", json!(strings.opt(p.label[pr].to_native())));
+        put("weightG", num(opt(p.weight_g[pr].to_native())));
+        put("weightSource", json!(weight_source));
+        put("stock", if stock < 0 { Value::Null } else { json!(stock) });
+        put("flags", json!(flags));
+        put("autoFlags", json!(auto_flags));
+        put("effPrice", json!(r.eff));
+        put("effPricePerG", num(r.eff_ppg));
+        put("effPricePer100mgThc", num(r.eff_per100));
+        put("afterTax", json!(r.after_tax));
+        put("taxRate", json!(r.tax_rate));
+        put("taxIncluded", json!(sto.tax_included));
+        put("discountPct", json!(r.disc_pct));
+        put("userPrice", Value::Null);
+        put("userPriceAt", Value::Null);
+        put("typicalPricePerG", num(typ(r.typ_ppg)));
+        put("typicalPricePer100mg", num(typ(r.typ_per100)));
+        put("dealScore", json!(r.deal_score));
+        put("dealReasons", json!(reasons));
+        put("confidence", json!(f64::max(conf, 0.0)));
+        put("confidenceNotes", json!(notes));
+        put("storeId", json!(s.id[si].to_native()));
+        put("storeName", json!(strings.get(s.name[si].to_native())));
+        put("city", json!(strings.opt(s.city[si].to_native())));
+        put("miles", json!(sto.miles));
+        put("driveMin", Value::Null);
+        put("groupOffers", json!(g.offers));
+        put("groupStores", json!(g.stores.len()));
+        put("groupMin", json!(g.min));
+        put("groupMax", json!(g.max));
+        put("lowestDays", num(lowest_days));
+        put("saleSince", if on_sale == Some(true) { iso(p.sale_since[pr].to_native()) } else { Value::Null });
+        put("openReports", json!(0));
+        items.push(Value::Object(o));
+    }
+
+    // ---- facets: each one's counts ignore its own choice ----
+    let facet = |own: usize, top: usize, dim: &dyn Fn(&Row) -> Option<String>| -> Vec<Value> {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        let mut first: Vec<String> = Vec::new();
+        for r in &rows {
+            if !(0..7).filter(|&k| k != own).all(|k| r.fm[k]) {
+                continue;
+            }
+            let Some(v) = dim(r).filter(|v| !v.is_empty()) else { continue };
+            let c = counts.entry(v.clone()).or_insert(0);
+            if *c == 0 {
+                first.push(v);
+            }
+            *c += 1;
+        }
+        let mut list: Vec<(String, usize)> = first.into_iter().map(|v| {
+            let c = counts[&v];
+            (v, c)
+        }).collect();
+        list.sort_by(|a, b| b.1.cmp(&a.1));
+        list.into_iter().take(top).map(|(value, count)| json!({ "value": value, "count": count })).collect()
+    };
+    let names: HashMap<String, &str> =
+        stores.iter().map(|x| (s.id[x.row as usize].to_native().to_string(), strings.get(s.name[x.row as usize].to_native()))).collect();
+    let store_facet: Vec<Value> = facet(FM_STORE, 200, &|r| Some(s.id[stores[r.store].row as usize].to_native().to_string()))
+        .into_iter()
+        .map(|mut x| {
+            let label = names.get(x["value"].as_str().unwrap_or("")).copied();
+            x["label"] = json!(label);
+            x
+        })
+        .collect();
+    let mut terps: HashMap<String, HashSet<u32>> = HashMap::new();
+    for &i in &hit {
+        let r = &rows[i];
+        for t in &f.terpenes[run_of(&it.terpenes[r.item as usize])] {
+            terps.entry(initcap(&strings.get(t.to_native()).to_lowercase())).or_default().insert(r.item);
+        }
+    }
+    let mut terps: Vec<(String, usize)> = terps.into_iter().map(|(k, v)| (k, v.len())).collect();
+    terps.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let facets = json!({
+        "productTypes": facet(FM_TYPE, 60, &|r| type_text(it.kind[r.item as usize]).map(str::to_owned)),
+        "forms": facet(FM_FORM, 60, &|r| Form::from_code(it.form[r.item as usize]).map(|x| x.text().to_owned())),
+        "strainTypes": facet(FM_STRAIN, 60, &|r| StrainType::from_code(it.strain[r.item as usize]).map(|x| x.text().to_owned())),
+        "brands": facet(FM_BRAND, 80, &|r| strings.opt(it.brand[r.item as usize].to_native()).map(str::to_owned)),
+        "stores": store_facet,
+        "flowerKinds": facet(FM_KIND, 60, &|r| strings.opt(it.flower_kind[r.item as usize].to_native()).map(str::to_owned)),
+        "tiers": facet(FM_TIER, 60, &|r| strings.opt(it.shelf[r.item as usize].to_native()).map(str::to_owned)),
+        "terpenes": terps.into_iter().take(20).map(|(value, count)| json!({ "value": value, "count": count })).collect::<Vec<_>>(),
+    });
+
+    // ---- the stores ----
+    let mut fetched: Vec<i64> = Vec::new();
+    let mut store_list = Vec::new();
+    for (k, sto) in stores.iter().enumerate() {
+        let i = sto.row as usize;
+        let hours = hours_of(i);
+        let tz = tz_of(i);
+        let listings: Vec<Value> = listings_of(i)
+            .iter()
+            .map(|l| {
+                let at = l.menu_fetched_at.to_native();
+                if at != NO_TIME {
+                    fetched.push(at);
+                }
+                json!({
+                    "source": Source::from_code(l.source).map_or("", Source::text),
+                    "name": strings.opt(l.name.to_native()),
+                    "url": strings.opt(l.menu_url.to_native()),
+                    "taxesIncludedFlag": tri_of(l.taxes_included_flag),
+                    "saysOutTheDoor": tri_of(l.says_out_the_door),
+                    "menuFetchedAt": iso(at),
+                    "menuStatus": strings.opt(l.menu_status.to_native()),
+                    "menuNote": strings.opt(l.menu_note.to_native()),
+                    "paidPlacement": strings.opt(l.paid_placement.to_native()),
+                })
+            })
+            .collect();
+        let paid: Vec<&str> = listings_of(i).iter().filter_map(|l| strings.opt(l.paid_placement.to_native())).filter(|x| !x.is_empty()).collect();
+        let flags: Vec<&str> = f.flags[run_of(&s.flags[i])].iter().map(|x| strings.get(x.to_native())).collect();
+        let mut deals: Vec<&pack::ArchivedDeal> = deals_of(i).collect();
+        deals.sort_by(|a, b| strings.get(a.title.to_native()).cmp(strings.get(b.title.to_native())));
+        let deals: Vec<Value> = deals
+            .iter()
+            .map(|d| {
+                let elig: Vec<&str> = Eligibility::ALL.iter().filter(|e| d.eligibility.to_native() & (1 << (e.code() - 1)) != 0).map(|e| e.text()).collect();
+                let days: Vec<u8> = (0..7).filter(|x| d.weekdays & (1 << x) != 0).collect();
+                json!({
+                    "title": strings.get(d.title.to_native()),
+                    "kind": model::DealKind::from_code(d.kind).map(model::DealKind::text),
+                    "discountLabel": strings.opt(d.discount_label.to_native()),
+                    "pct": num(opt(d.pct.to_native())),
+                    "eligibility": elig,
+                    "weekdays": days,
+                    "endsAt": iso(d.ends_at.to_native()),
+                    "source": Source::from_code(d.source).map_or("", Source::text),
+                    "detail": strings.opt(d.detail.to_native()),
+                })
+            })
+            .collect();
+        let events: Vec<Value> = f.events[run_of(&s.events[i])]
+            .iter()
+            .filter(|e| e.at.to_native() as f64 > now as f64 - 60.0 * DAY_MS)
+            .map(|e| json!({ "kind": strings.get(e.kind.to_native()), "detail": strings.get(e.detail.to_native()), "at": iso(e.at.to_native()) }))
+            .collect();
+        let services: Option<Vec<&str>> =
+            (s.services[i] != 0xFF).then(|| Service::ALL.iter().filter(|x| s.services[i] & (1 << (x.code() - 1)) != 0).map(|x| x.text()).collect());
+        let ps = per_store.get(&k);
+        store_list.push(json!({
+            "id": s.id[i].to_native(),
+            "name": strings.get(s.name[i].to_native()),
+            "address": strings.opt(s.address[i].to_native()),
+            "city": strings.opt(s.city[i].to_native()),
+            "state": st.usps(),
+            "zip": strings.opt(s.zip[i].to_native()),
+            "phone": strings.opt(s.phone[i].to_native()),
+            "lat": lat(i), "lon": lon(i),
+            "miles": sto.miles,
+            "driveMin": Value::Null,
+            "menuItems": s.menu_items[i].to_native(),
+            "flags": if flags.is_empty() { Value::Null } else { json!(flags) },
+            "licenseType": License::from_code(s.license[i]).map(License::text),
+            "licenseNumber": strings.opt(s.license_number[i].to_native()),
+            "services": services,
+            "paidPlacement": if paid.is_empty() { Value::Null } else { json!(paid.join(", ")) },
+            "openNow": sto.open_now,
+            "status": normalize::hours::status_text(hours.as_ref(), tz, now as f64),
+            "week": normalize::hours::week_text(hours.as_ref()),
+            "sources": listings,
+            "deals": deals,
+            "events": events,
+            "taxRate": { "all": sto.tax_all, "medical": sto.tax_med, "recreational": sto.tax_rec },
+            "taxIncluded": sto.tax_included,
+            "bestPricePerG": num(ps.and_then(|x| x.0)),
+            "matches": ps.map_or(0, |x| x.1),
+        }));
+    }
+    fetched.sort_unstable();
+    let distinct: HashSet<usize> = hit.iter().map(|&i| rows[i].store).collect();
+    let area_json =
+        if shapes.len() == 1 { shape_json(&shapes[0]) } else { json!({ "type": "GeometryCollection", "geometries": shapes.iter().map(shape_json).collect::<Vec<_>>() }) };
+    let warnings: Vec<&str> = if b.drive_times || b.sort == "drive" { vec!["Drive times not available: not on the phone yet"] } else { vec![] };
+    Ok(json!({
+        "area": area_json,
+        "areaSqMi": Value::Null,
+        "centers": centers.iter().map(|(lon, lat)| json!({ "lat": lat, "lon": lon })).collect::<Vec<_>>(),
+        "stores": store_list,
+        "items": items,
+        "total": { "offers": hit.len(), "stores": distinct.len() },
+        "facets": facets,
+        "refreshed": { "newest": fetched.last().map_or(Value::Null, |x| iso(*x)), "oldest": fetched.first().map_or(Value::Null, |x| iso(*x)) },
+        "warnings": warnings,
+    }))
+}
+
+fn shape_json(g: &Geometry) -> Value {
+    match g {
+        Geometry::Point { coordinates } => json!({ "type": "Point", "coordinates": coordinates }),
+        Geometry::MultiPoint { coordinates } => json!({ "type": "MultiPoint", "coordinates": coordinates }),
+        Geometry::Polygon { coordinates } => json!({ "type": "Polygon", "coordinates": coordinates }),
+        Geometry::MultiPolygon { coordinates } => json!({ "type": "MultiPolygon", "coordinates": coordinates }),
+    }
+}
+
+/// Postgres's `initcap`: each word's first letter upper case, the rest lower.
+fn initcap(s: &str) -> String {
+    let mut out = String::new();
+    let mut start = true;
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            if start {
+                out.extend(c.to_uppercase());
+            } else {
+                out.extend(c.to_lowercase());
+            }
+            start = false;
+        } else {
+            out.push(c);
+            start = true;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helpers() {
+        assert_eq!(text_words(Some("Sugar Cones cannabis")), ["sugar", "cone"]);
+        assert_eq!(text_words(Some("grass")), ["grass"]);
+        assert_eq!(median(&[1.0, 2.0, 3.0, 10.0]), 2.5);
+        assert_eq!(median(&[1.0, 2.0, 3.0]), 2.0);
+        assert_eq!(initcap("beta-caryophyllene"), "Beta-Caryophyllene");
+        assert!((metres(36.8743, -94.8775, 36.1540, -95.9928) / MILES - 79.0).abs() < 2.0);
+        assert_eq!(col(Some(1.0), None, true), Ordering::Less);
+        assert_eq!(col(Some(1.0), Some(2.0), true), Ordering::Greater);
+    }
+}
