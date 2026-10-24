@@ -3,6 +3,7 @@
 //!   pothole-cli registry [ST ...]               states' license lists, to testdata/parity/registry-rs-<ST>.json.gz
 //!   pothole-cli refresh SOURCE AREA DIR [ST]    one area's refresh into the store in DIR: dutchie, weedmaps, jane or
 //!                                              websites with a BBOX, leafly with STATE[/TOWN,...], registry with ST into the LMDB store in DIR (the Rust fetcher)
+//!   pothole-cli request AREA_ID DIR            asks fetcherd for one area's refresh now, as "Refresh now" does
 //!   pothole-cli probe                          which of net's clients each source answers (one request each, 5 s apart)
 //!   pothole-cli capture SOURCE BBOX OUT.gz     a source's raw answers for an area, for the parity tests
 //!                                              (dutchie, weedmaps, jane, leafly:STATE/TOWN, shopify:URL)
@@ -26,6 +27,7 @@ async fn main() {
         ["dump", source, dir] => dump(source, dir),
         ["check-flags", st, at, dir] => check_flags(st, at, dir),
         ["accuracy", dir] => accuracy(dir).await,
+        ["request", id, dir] => request(id, dir),
         ["cameras", what, dir] => cameras(what, dir).await,
         ["pack", st, dir, out, rest @ ..] => pack_state(st, dir, out, rest.first().copied()),
         ["search", file, query, at, out] => search_file(file, query, at, out),
@@ -37,6 +39,21 @@ async fn main() {
             std::process::exit(2);
         }
     }
+}
+
+/// Marks an area asked for, so fetcherd's next tick runs it ahead of the schedule. LMDB lets this process write beside
+/// a running fetcherd.
+fn request(id: &str, dir: &str) {
+    let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
+    let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");
+    let id: u32 = id.parse().expect("an area id");
+    let mut w = store.write().expect("write");
+    let mut a = w.area(id).expect("read").unwrap_or_else(|| panic!("no area {id}"));
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    a.requested_at = Some(model::Time(at));
+    w.put_area(&a).expect("write");
+    w.commit().expect("commit");
+    println!("area {id} ({}) asked for", a.source.text());
 }
 
 /// One round of the daily accuracy checks, written to the store as fetcherd would.
