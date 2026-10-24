@@ -1,0 +1,12 @@
+[package]
+name = "ffi"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+model.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+name = "pothole"

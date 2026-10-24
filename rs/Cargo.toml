@@ -1,0 +1,25 @@
+# potHole's Rust rewrite (PLAN-REWRITE.md). The crates the phone builds into libpothole.so are model, normalize,
+# sources, net, pack (reader), search, trip, route and ffi; only minime builds store and the bins.
+[workspace]
+resolver = "3"
+members = ["crates/*", "bins/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+model = { path = "crates/model" }
+normalize = { path = "crates/normalize" }
+sources = { path = "crates/sources" }
+net = { path = "crates/net" }
+store = { path = "crates/store" }
+pack = { path = "crates/pack" }
+search = { path = "crates/search" }
+trip = { path = "crates/trip" }
+route = { path = "crates/route" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

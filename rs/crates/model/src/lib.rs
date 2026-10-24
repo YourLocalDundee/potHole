@@ -1,0 +1,18 @@
+//! Shared types: stores, items, prices and deals, with every closed set of values as a one-byte code.
+
+pub mod codes;
+pub mod states;
+pub mod types;
+
+pub use codes::{
+    code_of, Bits, DealKind, Eligibility, Form, License, PotencyUnit, ProductType, Service, Source, StrainSource,
+    StrainType, WeightSource,
+};
+pub use states::State;
+pub use types::{
+    cents, grams, mg, Deal, Item, Potency, Price, PricePoint, Span, Store, StoreSource, StrId, Time, WeekHours,
+    Weekdays,
+};
+
+#[cfg(test)]
+mod tests;
