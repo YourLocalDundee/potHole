@@ -170,14 +170,16 @@ pub async fn check_store(net: &Net, store: &Store, store_id: u32, source: Source
     ))
 }
 
-/// One town: the stores Weedmaps lists within about 4 miles of a random town against the ones potHole has there.
-pub async fn check_town(net: &Net, store: &Store, rnd_seed: i64, now: Time) -> Result<Option<String>, String> {
+/// One town: the stores Weedmaps lists within about 4 miles of a random town against the ones potHole has there. The
+/// town is in Joseph's states, or in `states` when given.
+pub async fn check_town(net: &Net, store: &Store, rnd_seed: i64, now: Time, states: Option<&[model::State]>) -> Result<Option<String>, String> {
     let e = |e: crate::Error| e.to_string();
     let (town, have) = {
         let r = store.read().map_err(e)?;
         let mut towns: HashMap<(String, String), (f64, f64, usize)> = HashMap::new();
-        for code in CORE_STATES {
-            let Some(st) = model::State::parse(code) else { continue };
+        let list: Vec<model::State> = states.map_or_else(|| CORE_STATES.iter().filter_map(|c| model::State::parse(c)).collect(), <[_]>::to_vec);
+        for st in list {
+            let code = st.usps();
             for id in r.stores_in(st).map_err(e)? {
                 let Some(s) = r.store(id).map_err(e)? else { continue };
                 if !r.sources_of(id).map_err(e)?.iter().any(|(_, l)| l.source == Source::Weedmaps) {
@@ -244,8 +246,8 @@ pub async fn check_town(net: &Net, store: &Store, rnd_seed: i64, now: Time) -> R
 }
 
 /// Today's checks: stores with a fresh menu from Dutchie, Weedmaps or Jane (Joseph's states four times as likely), then
-/// a town.
-pub async fn run_checks(net: &Net, store: &Store, now: Time, log: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
+/// a town. With `states`, only stores in those states.
+pub async fn run_checks(net: &Net, store: &Store, now: Time, states: Option<&[model::State]>, log: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
     let e = |e: crate::Error| e.to_string();
     let mut rnd = Random::new(now.0);
     let picks: Vec<(f64, u32, Source, String)> = {
@@ -259,7 +261,11 @@ pub async fn run_checks(net: &Net, store: &Store, now: Time, log: &(dyn Fn(&str)
                 if !r.items_of_source(l.store_id, source).map_err(e)?.iter().any(|(_, i)| i.removed_at.is_none()) {
                     continue;
                 }
-                let core = r.store(l.store_id).map_err(e)?.and_then(|s| s.state).is_some_and(|s| CORE_STATES.contains(&s.usps()));
+                let state = r.store(l.store_id).map_err(e)?.and_then(|s| s.state);
+                if states.is_some_and(|list| !state.is_some_and(|st| list.contains(&st))) {
+                    continue;
+                }
+                let core = state.is_some_and(|s| CORE_STATES.contains(&s.usps()));
                 out.push((rnd.next() * if core { 1.0 } else { 4.0 }, l.store_id, source, sid));
             }
         }
@@ -273,7 +279,7 @@ pub async fn run_checks(net: &Net, store: &Store, now: Time, log: &(dyn Fn(&str)
             Err(err) => log(&format!("accuracy: store {store_id} ({}) couldn't be fetched: {err}", source.text())),
         }
     }
-    match check_town(net, store, now.0 ^ 0x5DEECE66D, now).await {
+    match check_town(net, store, now.0 ^ 0x5DEECE66D, now, states).await {
         Ok(Some(line)) => log(&format!("accuracy: {line}")),
         Ok(None) => {}
         Err(err) => log(&format!("accuracy: town check failed: {err}")),

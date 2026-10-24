@@ -7,6 +7,8 @@
 //! - `POTHOLE_SCHEDULE`: "off" runs only areas someone asked for.
 //! - `POTHOLE_STATUS`: where the status page listens (default 127.0.0.1:8390).
 //! - `POTHOLE_AREAS`: refresh only these area ids (comma-separated), for trying it on a few small areas.
+//! - `POTHOLE_STATES`: refresh only areas in these states (comma-separated, such as OK), with the accuracy checks and
+//!   camera loads kept to them too.
 //! - `POTHOLE_SPREAD_MINUTES`: a scheduled Dutchie or Weedmaps refresh spreads its stores over this many minutes
 //!   (default 30, the `spreadMinutes` setting's default).
 //! - `POTHOLE_BACKUP_DIR`: where the daily compacted copies go (none when unset); the newest 14 are kept.
@@ -58,6 +60,7 @@ struct App {
     parallel: usize,
     schedule_on: bool,
     only: Option<Vec<u32>>,
+    states: Option<Vec<model::State>>,
     spread_minutes: f64,
 }
 
@@ -76,16 +79,28 @@ async fn main() {
         schedule_on: std::env::var("POTHOLE_SCHEDULE").map_or(true, |v| v != "off"),
         spread_minutes: std::env::var("POTHOLE_SPREAD_MINUTES").ok().and_then(|v| v.parse().ok()).unwrap_or(30.0),
         only: std::env::var("POTHOLE_AREAS").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()),
+        states: std::env::var("POTHOLE_STATES").ok().map(|v| v.split(',').filter_map(|x| model::State::parse(x.trim())).collect()),
     });
     let status_addr = std::env::var("POTHOLE_STATUS").unwrap_or_else(|_| "127.0.0.1:8390".into());
-    tokio::spawn(status_page(app.clone(), status_addr));
+    // The status page gets a thread of its own, so it answers while the store's work keeps the runtime's threads busy.
+    {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(status_page(app, status_addr))
+        });
+    }
     tokio::spawn(housekeeping(app.clone()));
     // Trying it on a few areas (POTHOLE_AREAS) or with the schedule off: no checks against live menus elsewhere.
     if app.schedule_on && app.only.is_none() {
         tokio::spawn(accuracy(app.clone()));
         tokio::spawn(cameras(app.clone()));
     }
-    eprintln!("fetcherd: store {dir}, {} at once, schedule {}", app.parallel, if app.schedule_on { "on" } else { "off" });
+    eprintln!(
+        "fetcherd: store {dir}, {} at once, schedule {}{}",
+        app.parallel,
+        if app.schedule_on { "on" } else { "off" },
+        app.states.as_ref().map_or(String::new(), |l| format!(", states {}", l.iter().map(|s| s.usps()).collect::<Vec<_>>().join(","))),
+    );
     loop {
         if let Err(e) = tick(&app) {
             eprintln!("fetcherd: {e}");
@@ -119,6 +134,9 @@ fn tick(app: &Arc<App>) -> Result<(), String> {
             break;
         }
         if app.only.as_ref().is_some_and(|ids| !ids.contains(&d.area.id)) {
+            continue;
+        }
+        if app.states.as_ref().is_some_and(|list| !d.area.state.is_some_and(|st| list.contains(&st))) {
             continue;
         }
         if st.running.contains_key(&d.area.source) || t.0 < st.not_before.get(&d.area.id).copied().unwrap_or(0) {
@@ -262,20 +280,25 @@ async fn refresh_area(app: &App, d: schedule::Due) -> Result<(), String> {
 async fn housekeeping(app: Arc<App>) {
     let backups = std::env::var("POTHOLE_BACKUP_DIR").ok().map(std::path::PathBuf::from);
     loop {
-        let day = (now().0.div_euclid(86_400_000)) as i32;
-        let pruned = app.store.write().and_then(|mut w| {
-            let n = w.prune_snapshots(day - SNAPSHOT_DAYS)?;
-            w.commit()?;
-            Ok(n)
-        });
-        if let Err(err) = pruned {
-            eprintln!("fetcherd: snapshot pruning failed: {err}");
-        }
-        if let Some(dir) = &backups
-            && let Err(err) = backup(&app.store, dir)
-        {
-            eprintln!("fetcherd: backup failed: {err}");
-        }
+        // The copy takes minutes, so it runs off the runtime's threads.
+        let (app, backups) = (app.clone(), backups.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            let day = (now().0.div_euclid(86_400_000)) as i32;
+            let pruned = app.store.write().and_then(|mut w| {
+                let n = w.prune_snapshots(day - SNAPSHOT_DAYS)?;
+                w.commit()?;
+                Ok(n)
+            });
+            if let Err(err) = pruned {
+                eprintln!("fetcherd: snapshot pruning failed: {err}");
+            }
+            if let Some(dir) = &backups
+                && let Err(err) = backup(&app.store, dir)
+            {
+                eprintln!("fetcherd: backup failed: {err}");
+            }
+        })
+        .await;
         tokio::time::sleep(HOUSEKEEPING).await;
     }
 }
@@ -288,7 +311,7 @@ async fn accuracy(app: Arc<App>) {
         match last {
             Ok(last) if last.is_none_or(|t| now().0 - t >= ACCURACY_EVERY_MS) => {
                 let log = |line: &str| eprintln!("fetcherd: {line}");
-                if let Err(err) = store::accuracy::run_checks(&app.net, &app.store, now(), &log).await {
+                if let Err(err) = store::accuracy::run_checks(&app.net, &app.store, now(), app.states.as_deref(), &log).await {
                     eprintln!("fetcherd: accuracy checks failed: {err}");
                 }
             }
@@ -312,7 +335,10 @@ async fn cameras(app: Arc<App>) {
         }
         let states: Vec<model::State> = match app.store.read() {
             Ok(r) => {
-                let mut v: Vec<model::State> = model::State::all().filter(|st| r.stores_in(*st).is_ok_and(|s| !s.is_empty())).collect();
+                let mut v: Vec<model::State> = model::State::all()
+                    .filter(|st| app.states.as_ref().is_none_or(|l| l.contains(st)))
+                    .filter(|st| r.stores_in(*st).is_ok_and(|s| !s.is_empty()))
+                    .collect();
                 v.sort_by_key(|st| !schedule::CORE_STATES.contains(&st.usps()));
                 v
             }

@@ -46,7 +46,7 @@ async fn accuracy(dir: &str) {
     let net = Net::new().expect("clients");
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     let log = |l: &str| println!("{l}");
-    store::accuracy::run_checks(&net, &store, model::Time(at), &log).await.expect("checks");
+    store::accuracy::run_checks(&net, &store, model::Time(at), None, &log).await.expect("checks");
 }
 
 /// A state's camera squares (`cameras OK DIR`), or the Flock Finder snapshot (`cameras suspected DIR`).
