@@ -1,0 +1,129 @@
+//! Raw menu sizes and prices as numbers that compare across stores (`src/lib/normalize.ts`, top half).
+
+use crate::js::{self, js_re};
+use regex::{Captures, Regex};
+
+/// The industry convention: 1/8 oz = 3.5 g.
+pub const GRAMS_PER_OUNCE: f64 = 28.0;
+
+/// Types where price per gram means something (`WEIGHT_TYPES`).
+pub fn by_weight(product_type: &str) -> bool {
+    matches!(product_type, "Flower" | "Pre-rolls" | "Infused Pre-rolls" | "Concentrates" | "Vape Pens")
+}
+
+/// Types where price per 100 mg THC means something (`DOSE_TYPES`).
+pub fn by_dose(product_type: &str) -> bool {
+    matches!(product_type, "Edibles" | "Drinks")
+}
+
+/// "1/8" -> 0.125, "2.5" -> 2.5, junk -> None (`parseQuantity` on text).
+pub fn parse_quantity(q: &str) -> Option<f64> {
+    let s = js::trim(q);
+    if let Some(m) = js_re!(r"^(\d+)\s*\/\s*(\d+)$").captures(s) {
+        let d = js::number(&m[2]);
+        return if d != 0.0 { Some(js::number(&m[1]) / d) } else { None };
+    }
+    let n = js::number(s);
+    (n.is_finite() && n > 0.0).then_some(n)
+}
+
+/// `parseQuantity` on a number.
+pub fn parse_quantity_number(n: f64) -> Option<f64> {
+    parse_quantity(&js::num_text(n))
+}
+
+// NUMBER in the TypeScript is (?<![\d./])(\d*\.\d+|\d+): a number that doesn't start inside another one, so ".75g" is
+// 0.75, not 75, and the "8 oz" in "1/8 oz" isn't eight ounces. The regex crate has no look-behind, so `find_number`
+// checks the character before each match and looks again one character on, as a backtracking engine would.
+const NUMBER: &str = r"(\d*\.\d+|\d+)";
+const GRAMS: &str = r"\s*(?:g|gr|gram|grams)\b";
+
+/// The first match of `re` (which starts with NUMBER) not preceded by a digit, dot or slash.
+fn find_number<'h>(re: &Regex, text: &'h str) -> Option<Captures<'h>> {
+    let mut at = 0;
+    while at <= text.len() {
+        let m = re.captures_at(text, at)?;
+        let start = m.get(0).unwrap().start();
+        match text[..start].chars().next_back() {
+            Some(c) if c.is_ascii_digit() || c == '.' || c == '/' => {
+                at = start + text[start..].chars().next().map_or(1, char::len_utf8);
+            }
+            _ => return Some(m),
+        }
+    }
+    None
+}
+
+fn n(m: &Captures, i: usize) -> f64 {
+    js::number(&m[i])
+}
+
+/// A weight in grams from a product name: "Badder | 7g" -> 7 (`weightFromName`).
+pub fn weight_from_name(name: &str) -> Option<f64> {
+    static SUM: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| js::re(&format!(r"{NUMBER}{GRAMS}\s*\+\s*{NUMBER}{GRAMS}"), "i"));
+    static TIMES: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| js::re(&format!(r"\b(\d{{1,3}})\s*[x×]\s*{NUMBER}{GRAMS}"), "i"));
+    static ONE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| js::re(&format!(r"{NUMBER}{GRAMS}"), "i"));
+    static OZ: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| js::re(&format!(r"{NUMBER}\s*oz\b"), "i"));
+
+    // "1g+1g", "0.5g + 0.5g": the sum.
+    if let Some(m) = find_number(&SUM, name) {
+        return Some(n(&m, 1) + n(&m, 2));
+    }
+    // "2 x 1g", "(5x.7g)": count times size. The second number follows an x, so its look-behind always holds.
+    if let Some(m) = TIMES.captures(name) {
+        return Some(n(&m, 1) * n(&m, 2));
+    }
+    if let Some(m) = find_number(&ONE, name) {
+        return Some(n(&m, 1));
+    }
+    if let Some(m) = find_number(&OZ, name) {
+        return Some(n(&m, 1) * GRAMS_PER_OUNCE);
+    }
+    if js_re!(r"\b1\/8(?:th)?\b|\beighth\b", "i").is_match(name) {
+        return Some(3.5);
+    }
+    if js_re!(r"\b1\/4(?:th)?\b|\bquarter\b", "i").is_match(name) {
+        return Some(7.0);
+    }
+    if js_re!(r"\b1\/2\s*oz\b|\bhalf\s*oz\b", "i").is_match(name) {
+        return Some(14.0);
+    }
+    if js_re!(r"\boz\b|\bounce\b", "i").is_match(name) {
+        return Some(GRAMS_PER_OUNCE);
+    }
+    None
+}
+
+/// `round(n, places)`: None for a missing or non-finite number.
+pub fn round(n: Option<f64>, places: i32) -> Option<f64> {
+    let n = n.filter(|n| n.is_finite())?;
+    let f = 10f64.powi(places);
+    Some(js::round(n * f) / f)
+}
+
+fn truthy(n: Option<f64>) -> Option<f64> {
+    n.filter(|n| *n != 0.0 && !n.is_nan())
+}
+
+pub fn price_per_gram(price: Option<f64>, grams: Option<f64>, product_type: &str) -> Option<f64> {
+    let (price, grams) = (truthy(price)?, truthy(grams)?);
+    if !by_weight(product_type) {
+        return None;
+    }
+    round(Some(price / grams), 2)
+}
+
+pub fn price_per_100mg(price: Option<f64>, thc_mg: Option<f64>, product_type: &str) -> Option<f64> {
+    let (price, mg) = (truthy(price)?, truthy(thc_mg)?);
+    if !by_dose(product_type) {
+        return None;
+    }
+    round(Some(price / mg * 100.0), 2)
+}
+
+/// True when two weights differ by more than 20%.
+pub fn weights_conflict(a: f64, b: f64) -> bool {
+    (a - b).abs() / a.max(b) > 0.2
+}

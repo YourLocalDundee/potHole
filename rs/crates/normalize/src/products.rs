@@ -1,0 +1,360 @@
+//! Product names: splitting them into parts, multipack sizes, the strain type a name states, and the master product
+//! key that compares one product across stores (`src/lib/products.ts`). The name splitting follows
+//! LJrobinson/MenuGoblinNormalizer: brand first, then category hints, weight aliases, then the rest is the product.
+
+use crate::js::{self, js_re};
+use crate::weights::GRAMS_PER_OUNCE;
+use model::StrainType;
+use regex::Regex;
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confidence {
+    High,
+    Medium,
+    Low,
+}
+
+impl Confidence {
+    pub fn text(self) -> &'static str {
+        match self {
+            Confidence::High => "high",
+            Confidence::Medium => "medium",
+            Confidence::Low => "low",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NameParts {
+    pub brand: Option<String>,
+    pub product: String,
+    pub category: Option<String>,
+    pub weight_g: Option<f64>,
+    pub pack_count: Option<u32>,
+    /// High: brand, product, category and weight all found. Medium: two or three. Low: fewer.
+    pub confidence: Confidence,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pack {
+    pub count: u32,
+    pub piece_g: f64,
+    pub total_g: f64,
+}
+
+static WEIGHT_WORDS: LazyLock<Vec<(Regex, f64)>> = LazyLock::new(|| {
+    [
+        (r"\bhalf\s*(?:a\s*)?gram\b", 0.5),
+        (r"\b(?:1\/8(?:\s*oz)?|eighth)\b", 3.5),
+        (r"\b(?:1\/4(?:\s*oz)?|quarter)\b", 7.0),
+        (r"\b(?:1\/2\s*oz|half\s*(?:an?\s*)?(?:oz|ounce))\b", 14.0),
+        (r"\b(?:1\s*oz|ounce|zip)\b", GRAMS_PER_OUNCE),
+    ]
+    .into_iter()
+    .map(|(p, g)| (js::re(p, "i"), g))
+    .collect()
+});
+
+static CATEGORY_HINTS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
+    [
+        ("Infused Pre-rolls", r"\binfused\s*(?:pre[\s-]*rolls?|joints?|blunts?)\b"),
+        ("Pre-rolls", r"\b(?:pre[\s-]*rolls?|prerolls?|joints?|blunts?|pr)\b"),
+        ("Vape Pens", r"\b(?:carts?|cartridges?|vapes?|disposables?|pods?|aio|all[\s-]*in[\s-]*one|510)\b"),
+        ("Concentrates", r"\b(?:badder|budder|batter|shatter|wax|crumble|diamonds|sauce|rosin|resin|sugar|hash|kief|rso|distillate|concentrates?|dabs?)\b"),
+        ("Edibles", r"\b(?:gumm(?:y|ies)|chocolates?|cookies?|brownies?|edibles?|candies|candy|mints?|chews?|lozenges?|taffy)\b"),
+        ("Drinks", r"\b(?:drinks?|sodas?|seltzers?|beverages?|shots?|tea|lemonade)\b"),
+        ("Flower", r"\b(?:flower|buds?|smalls|shake|popcorn|eighth|1\/8)\b"),
+    ]
+    .into_iter()
+    .map(|(c, p)| (c, js::re(p, "i")))
+    .collect()
+});
+
+/// "5pk 0.5g", "5 x 0.5g", "5x.5g", "(5) 0.5g", "0.5g x 5", "5 pack - 0.5g". None when there's no multipack.
+pub fn pack_size(name: &str) -> Option<Pack> {
+    static PATTERNS: LazyLock<Vec<(Regex, bool)>> = LazyLock::new(|| {
+        let g = r"(\d*\.?\d+)\s*(?:g|grams?)\b";
+        let unit = r"(?:pk|pack|ct|count|pc|pcs|piece|pieces)\b";
+        // true: the count is the first group, the piece weight the second.
+        vec![
+            (js::re(&format!(r"\b(\d+)\s*{unit}[^0-9.]{{0,12}}{g}"), "i"), true),
+            (js::re(&format!(r"{g}[^0-9.]{{0,12}}\b(\d+)\s*{unit}"), "i"), false),
+            (js::re(&format!(r"\b(\d+)\s*[x×]\s*{g}"), "i"), true),
+            (js::re(&format!(r"{g}\s*[x×]\s*(\d+)\b"), "i"), false),
+            (js::re(&format!(r"\((\d+)\)\s*{g}"), "i"), true),
+        ]
+    });
+    for (re, count_first) in PATTERNS.iter() {
+        let Some(m) = re.captures(name) else { continue };
+        let (a, b) = (js::number(&m[1]), js::number(&m[2]));
+        let (count, piece_g) = if *count_first { (a, b) } else { (b, a) };
+        if count > 1.0 && count <= 100.0 && piece_g > 0.0 && piece_g <= 3.5 {
+            return Some(Pack { count: count as u32, piece_g, total_g: js::round(count * piece_g * 1000.0) / 1000.0 });
+        }
+    }
+    None
+}
+
+/// Under this a gram, a multipack's price is one piece's, not the pack's ("Cadillac Rainbow | Infused Joints | 1g
+/// each | 28pk" at $3, sold as "1 g"). The cheapest real packs of joints run about $0.50 a gram.
+const PACK_MIN_PRICE_PER_G: f64 = 0.3;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tier {
+    pub price: f64,
+    pub weight_g: Option<f64>,
+    pub weight_source: String,
+}
+
+/// A multipack listed at one piece's size ("5pk 0.5g" sold as 0.5 g) is usually priced for the pack, so its weight
+/// becomes the pack's; when that makes it implausibly cheap, the price is one piece's and the weight stays.
+pub fn pack_tier(mut tiers: Vec<Tier>, pack: Option<Pack>) -> Vec<Tier> {
+    let Some(pack) = pack else { return tiers };
+    if tiers.len() != 1 {
+        return tiers;
+    }
+    let t = &mut tiers[0];
+    let Some(w) = t.weight_g.filter(|w| *w != 0.0 && !w.is_nan()) else { return tiers };
+    if (w - pack.piece_g).abs() >= 0.01 {
+        return tiers;
+    }
+    if t.price / pack.total_g < PACK_MIN_PRICE_PER_G {
+        t.weight_source = format!("one piece of a {}-pack (too cheap for the whole pack)", pack.count);
+    } else {
+        t.weight_g = Some(pack.total_g);
+        t.weight_source = format!("multipack in name ({} × {} g)", pack.count, js::num_text(pack.piece_g));
+    }
+    tiers
+}
+
+/// A strain type the name states outright: "(Sativa)", "Indica Dominant", "- Hybrid".
+pub fn strain_from_name(name: &str) -> Option<StrainType> {
+    let (mut indica, mut sativa, mut hybrid) = (false, false, false);
+    for m in js_re!(r"\b(indica|sativa|hybrid)\b", "i").captures_iter(name) {
+        match m[1].to_lowercase().as_str() {
+            "indica" => indica = true,
+            "sativa" => sativa = true,
+            _ => hybrid = true,
+        }
+    }
+    // "Indica-dominant hybrid" and "Sativa hybrid" are hybrids.
+    match (hybrid, indica, sativa) {
+        (true, _, _) | (false, true, true) => Some(StrainType::Hybrid),
+        (false, true, false) => Some(StrainType::Indica),
+        (false, false, true) => Some(StrainType::Sativa),
+        _ => None,
+    }
+}
+
+fn title_case(s: &str) -> String {
+    s.split(' ')
+        .map(|w| {
+            let keep = js_re!(r"\d").is_match(w) || (js::len16(w) <= 2 && w == w.to_uppercase());
+            if keep { w.to_owned() } else { js::capitalize(w) }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn weight_in(text: &str) -> Option<f64> {
+    for (re, g) in WEIGHT_WORDS.iter() {
+        if re.is_match(text) {
+            return Some(*g);
+        }
+    }
+    if let Some(m) = js_re!(r"(\d*\.?\d+)\s*(?:g|gr|grams?)\b", "i").captures(text) {
+        return Some(js::number(&m[1]));
+    }
+    js_re!(r"(\d*\.?\d+)\s*oz\b", "i").captures(text).map(|m| js::number(&m[1]) * GRAMS_PER_OUNCE)
+}
+
+/// Where the brand sits in ` name `: after the start or a separator, and followed by a separator or the end. The
+/// TypeScript writes the "followed by" as a look-ahead; here each candidate is checked and the search moves on one
+/// character, as a backtracking engine would. Returns the range that `replace` swaps for a space.
+fn brand_in(rest: &str, brand: &str) -> Option<std::ops::Range<usize>> {
+    let re = js::re(&format!(r"(^|[\s\-|(\[]){}", regex::escape(brand)), "i");
+    let mut at = 0;
+    while at <= rest.len() {
+        let m = re.find_at(rest, at)?;
+        let next = rest[m.end()..].chars().next();
+        if next.is_none_or(|c| js::is_space(c) || "-|)]:,".contains(c)) {
+            return Some(m.range());
+        }
+        at = m.start() + rest[m.start()..].chars().next().map_or(1, char::len_utf8);
+    }
+    None
+}
+
+/// Splits a menu name into brand, product, category and weight. `brand` is the source's brand when it has one; it's
+/// also taken off the name.
+pub fn split_name(name: &str, brand: Option<&str>, product_type: Option<&str>) -> NameParts {
+    let mut rest = format!(" {name} ");
+    let mut found_brand = None;
+    if let Some(b) = brand.filter(|b| !b.is_empty()) {
+        let b = js::trim(b);
+        if let Some(r) = brand_in(&rest, b) {
+            rest.replace_range(r, " ");
+        }
+        found_brand = Some(b.to_owned());
+    }
+    // With no brand from the source, none is guessed from the name: menus put the strain, the brand or the product
+    // type first ("Slurricane | Solvent | Sugar", "Hash Rosin - Fizz Face").
+    let pack = pack_size(name);
+    let weight_g = match pack {
+        Some(p) => Some(p.total_g),
+        None => weight_in(name),
+    };
+    let mut category = CATEGORY_HINTS.iter().find(|(_, re)| re.is_match(name)).map(|(c, _)| (*c).to_owned());
+    if category.is_none() {
+        category = product_type.map(str::to_owned);
+    }
+    if category.is_none() && weight_g == Some(3.5) {
+        category = Some("Flower".into());
+    }
+
+    let steps: [(&Regex, &str); 11] = [
+        (js_re!(r"\b\d+\s*(?:pk|pack|ct|count|pc|pcs)\b", "i"), " "),
+        (js_re!(r"\(\d+\)"), " "),
+        (js_re!(r"\b\d*\.?\d+\s*(?:g|gr|grams?|mg|oz)\b", "i"), " "),
+        (js_re!(r"\b\d+\s*\/\s*\d+(?:\s*oz)?\b", "i"), " "),
+        (js_re!(r"\b(?:eighth|quarter|half\s*(?:a\s*)?gram|half\s*oz|ounce)\b", "i"), " "),
+        (js_re!(r"\(\s*(?:indica|sativa|hybrid)\s*\)", "i"), " "),
+        (js_re!(r"\b(?:pre[\s-]*pack(?:ed|aged)?|prepack(?:ed|aged)?)\b", "i"), " "),
+        (js_re!(r"[|[\]{}()]"), " "),
+        (js_re!(r"\s+[-–:]\s+"), " "),
+        (js_re!(r"^\s*[-–:]+|[-–:]+\s*$"), " "),
+        (js_re!(r"\s+"), " "),
+    ];
+    let mut product = rest;
+    for (re, with) in steps {
+        product = re.replace_all(&product, with).into_owned();
+    }
+    let mut product = js::trim(&product).to_owned();
+    if product.is_empty() {
+        product = js::trim(name).to_owned();
+    }
+    let product = title_case(&product);
+
+    let found = [found_brand.as_deref().is_some_and(|b| !b.is_empty()), !product.is_empty(), category.is_some(),
+        weight_g.is_some()]
+    .iter()
+    .filter(|x| **x)
+    .count();
+    NameParts {
+        brand: found_brand,
+        product,
+        category,
+        weight_g: weight_g.map(|w| js::round(w * 1000.0) / 1000.0),
+        pack_count: pack.map(|p| p.count),
+        confidence: match found {
+            4.. => Confidence::High,
+            2.. => Confidence::Medium,
+            _ => Confidence::Low,
+        },
+    }
+}
+
+// Words that say nothing about which product it is.
+const KEY_STOP: &[&str] = &[
+    "flower", "buds", "bud", "the", "and", "of", "by", "with", "a", "indica", "sativa", "hybrid", "dominant",
+    "cannabis", "marijuana", "thc", "pre", "pack", "prepack", "packaged", "prepackaged", "premium", "med", "medical",
+    "rec", "each", "new", "strain", "x",
+];
+
+fn words(s: &str) -> Vec<String> {
+    let lower = s.to_lowercase();
+    let lower = js_re!(r"[’']").replace_all(&lower, "");
+    js_re!(r"[^a-z0-9]+").split(&lower).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+}
+
+fn squash_brand(b: &str) -> String {
+    b.to_lowercase().chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).collect()
+}
+
+/// Known brand names (ones other menus list as the brand), found inside names that come with none: "Cure Injoy - 2G
+/// Disposable - Green Gusherz" -> "Cure Injoy". A brand matches when all its words appear together, in order; the
+/// longest match wins.
+pub struct BrandFinder {
+    by_first_word: HashMap<String, Vec<(String, Vec<String>)>>,
+}
+
+impl BrandFinder {
+    pub fn new<S: AsRef<str>>(brands: impl IntoIterator<Item = S>) -> BrandFinder {
+        let mut by_first_word: HashMap<String, Vec<(String, Vec<String>)>> = HashMap::new();
+        for name in brands {
+            let w = words(name.as_ref());
+            // Very short one-word brands ("OG", "Gas") would match ordinary words.
+            if w.is_empty() || (w.len() == 1 && js::len16(&w[0]) < 5) {
+                continue;
+            }
+            by_first_word.entry(w[0].clone()).or_default().push((name.as_ref().to_owned(), w));
+        }
+        for list in by_first_word.values_mut() {
+            list.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+        }
+        BrandFinder { by_first_word }
+    }
+
+    pub fn find(&self, name: &str) -> Option<&str> {
+        let w = words(name);
+        let mut best: Option<&(String, Vec<String>)> = None;
+        for i in 0..w.len() {
+            for b in self.by_first_word.get(&w[i]).into_iter().flatten() {
+                let all = b.1.iter().enumerate().all(|(k, x)| w.get(i + k) == Some(x));
+                if all && best.is_none_or(|best| b.1.len() > best.1.len()) {
+                    best = Some(b);
+                }
+            }
+        }
+        best.map(|b| b.0.as_str())
+    }
+}
+
+// Different words menus use for the same thing.
+fn key_synonym(w: &str) -> &str {
+    match w {
+        "cart" | "carts" | "cartridge" | "cartridges" | "510" => "cart",
+        "disposable" | "disposables" | "aio" | "all-in-one" => "disposable",
+        "preroll" | "prerolls" | "pre-roll" | "pre-rolls" | "joint" | "joints" => "preroll",
+        "gummy" | "gummies" => "gummy",
+        "chocolate" | "chocolates" => "chocolate",
+        "budder" | "batter" => "badder",
+        "diamond" => "diamonds",
+        "sauces" => "sauce",
+        "pod" | "pods" => "pod",
+        "og" | "o.g." => "og",
+        _ => w,
+    }
+}
+
+/// The master product key: brand + product words + product type (+ dose for edibles and drinks). The size isn't part
+/// of it, since each price tier has its own weight; word order doesn't matter.
+pub fn product_key(name: &str, brand: Option<&str>, product_type: &str, thc_mg: Option<f64>) -> String {
+    let parts = split_name(name, brand, Some(product_type));
+    let key_brand = brand.or(parts.brand.as_deref()).unwrap_or("");
+    let brand_lower = key_brand.to_lowercase();
+    let brand_words: Vec<&str> = js_re!(r"[^a-z0-9]+").split(&brand_lower).filter(|w| !w.is_empty()).collect();
+    let product = parts.product.to_lowercase();
+    let product = js_re!(r"[’']").replace_all(&product, "");
+    let product = js_re!(r"\bpre[\s-]+rolls?\b").replace_all(&product, "preroll");
+    let product = js_re!(r"\ball[\s-]+in[\s-]+one\b").replace_all(&product, "disposable");
+    let mut unique: Vec<&str> = Vec::new();
+    for w in js_re!(r"[^a-z0-9.]+").split(&product) {
+        let w = key_synonym(w);
+        if !w.is_empty() && !KEY_STOP.contains(&w) && !brand_words.contains(&w) && !unique.contains(&w) {
+            unique.push(w);
+        }
+    }
+    unique.sort_unstable();
+    let dose = if product_type == "Edibles" || product_type == "Drinks" {
+        match thc_mg.filter(|m| *m != 0.0 && !m.is_nan()) {
+            Some(mg) => format!("|{}mg", js::num_text(js::round(mg))),
+            None => js_re!(r"(\d+)\s*mg\b", "i").captures(name).map_or(String::new(), |m| format!("|{}mg", &m[1])),
+        }
+    } else {
+        String::new()
+    };
+    format!("{}|{}|{product_type}{dose}", squash_brand(key_brand), unique.join(" "))
+}

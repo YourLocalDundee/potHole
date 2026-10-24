@@ -6,3 +6,10 @@ publish.workspace = true
 
 [dependencies]
 model.workspace = true
+regex = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
+
+[dev-dependencies]
+flate2 = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
