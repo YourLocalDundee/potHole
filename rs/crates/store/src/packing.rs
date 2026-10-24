@@ -176,6 +176,7 @@ pub fn build(v: &impl View, st: State, seq: u64, now: Time) -> Result<StateFile>
     ids.sort_unstable();
     // Default order keys, by price row.
     let mut keys: Vec<(f64, f64, u64, u8)> = Vec::new();
+    let mut group_ids: HashMap<((u8, u64), u64), u32> = HashMap::new();
     for id in ids {
         let Some(s) = v.store(id)? else { continue };
         let row = f.stores.id.len() as u32;
@@ -364,6 +365,9 @@ pub fn build(v: &impl View, st: State, seq: u64, now: Time) -> Result<StateFile>
                 ps.min30.push(min30);
                 ps.max30.push(max30);
                 ps.sale_since.push(sale_since);
+                let gk = (it.product_key.map_or((1u8, it.id), |k| (0u8, u64::from(k.0))), p.weight_g.unwrap_or(-1.0).to_bits());
+                let next = group_ids.len() as u32;
+                ps.group.push(*group_ids.entry(gk).or_insert(next));
             }
             f.items.prices.push(Run { start: price_start, len: f.prices.item.len() as u32 - price_start });
         }
@@ -379,6 +383,7 @@ pub fn build(v: &impl View, st: State, seq: u64, now: Time) -> Result<StateFile>
         x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)).then(x.2.cmp(&y.2)).then(x.3.cmp(&y.3))
     });
     f.order = order;
+    f.groups = group_ids.len() as u32;
     for r in v.tax_rates(st)? {
         let tax = pack::Tax { city: t.id(r.city)?, layer: t.id(r.layer)?, applies_to: t.id(r.applies_to)?, rate: r.rate };
         f.tax.push(tax);

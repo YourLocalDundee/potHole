@@ -11,7 +11,7 @@
 //! projection, and a shape's centre is near PostGIS's `ST_PointOnSurface`, not the same point.
 
 use model::{Eligibility, Form, License, PotencyUnit, ProductType, Service, Source, StrainType};
-use normalize::pg::{round_f, Dec};
+use normalize::pg::{fast_round, round_f, Dec};
 use pack::{tri_of, ArchivedStateFile, NONE, NO_TIME};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -318,6 +318,14 @@ const FM_TIER: usize = 6;
 
 /// Runs a search on a state file at `now` (ms since 1970).
 pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, SearchError> {
+    // POTHOLE_SEARCH_TIMES=1 prints how long each step takes.
+    let t0 = std::time::Instant::now();
+    let timed = std::env::var_os("POTHOLE_SEARCH_TIMES").is_some();
+    let lap = |label: &str| {
+        if timed {
+            eprintln!("search: {label} at {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+        }
+    };
     if b.q.as_deref().is_some_and(|q| !q.trim().is_empty()) {
         return err("Free-text searches (q) aren't on the phone yet");
     }
@@ -378,6 +386,7 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
         area.sort_by(|a, b| a.2.total_cmp(&b.2).then(by_store_id(a, b)));
     }
 
+    lap("before per-store extras");
     // ---- per-store extras: hours, tax, deals you qualify for ----
     let eligibility: Vec<Eligibility> = b.eligibility.iter().filter_map(|e| Eligibility::from_text(e)).collect();
     let run_of = |r: &pack::ArchivedRun| r.start.to_native() as usize..(r.start.to_native() + r.len.to_native()) as usize;
@@ -441,6 +450,7 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
     }
     let pick: Vec<usize> = (0..stores.len()).filter(|&k| b.filters.open_now != Some(true) || stores[k].open_now == Some(true)).collect();
 
+    lap("before typical prices nearby");
     // ---- typical prices nearby: medians at the stores searched ----
     let it = &f.items;
     let p = &f.prices;
@@ -483,6 +493,7 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
     }
     let (typ_t, typ_f, typ_d) = (medians(by_tw, 3), medians(by_tfw, 5), medians(by_t100, 3));
 
+    lap("before the prices");
     // ---- the prices ----
     let fl = &b.filters;
     let lower_set = |v: &Option<Vec<String>>| v.as_ref().filter(|x| !x.is_empty()).map(|x| x.iter().map(|s| s.to_lowercase()).collect::<HashSet<_>>());
@@ -595,13 +606,19 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
             } else {
                 0.0
             };
-            let factor = Dec::from_float8(1.0 - disc_pct / 100.0);
+            let factor = if disc_pct == 0.0 { Dec::int(1) } else { Dec::from_float8(1.0 - disc_pct / 100.0) };
             let age_h = (now - it.fetched_at[item].to_native()) as f64 / 3_600_000.0;
             let thca = opt(it.thca[item].to_native());
-            // Total THC: THC plus THCa × 0.877 when the source lists THCa, as exact numerics.
-            let total_thc: Option<Dec> = match (thc, thca) {
+            // Total THC: THC plus THCa × 0.877 when the source lists THCa. The SQL works it out as an exact numeric;
+            // the f64 is used unless the result lands near a rounding half.
+            let total_dec = || match (thc, thca) {
                 (t, Some(a)) => Some(Dec::stored(t.unwrap_or(0.0)).add(Dec::stored(a).mul(Dec::stored(0.877)))),
                 (Some(t), None) => Some(Dec::stored(t)),
+                (None, None) => None,
+            };
+            let total_thc: Option<f64> = match (thc, thca) {
+                (t, Some(a)) => Some(t.unwrap_or(0.0) + a * 0.877),
+                (Some(t), None) => Some(t),
                 (None, None) => None,
             };
             let thc_mg = opt(it.thc_mg[item].to_native());
@@ -650,16 +667,24 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
                     }
                 }
                 let base = if b.price_basis == "regular" { original.unwrap_or(price) } else { price };
-                let eff = Dec::stored(base).mul(factor).round(2).to_f64();
+                let eff = if disc_pct == 0.0 {
+                    fast_round(base, 2).unwrap_or_else(|| Dec::stored(base).round(2).to_f64())
+                } else {
+                    Dec::stored(base).mul(factor).round(2).to_f64()
+                };
                 let eff_ppg = match w {
                     Some(w) if is_weight_type(ty) && w > 0.0 => Some(round_f(eff / w, 2)),
                     _ => None,
                 };
                 let eff_per100 = match (thc_mg, w, total_thc) {
                     (Some(mg), _, _) if is_dose_type(ty) && mg > 0.0 => Some(round_f(eff / mg * 100.0, 2)),
-                    (_, Some(w), Some(t)) if !is_dose_type(ty) && is_weight_type(ty) && thc_unit == Some(PotencyUnit::Percent) && w > 0.0 && t.is_positive() => {
-                        let d = Dec::stored(w).mul(Dec::int(10)).mul(t).to_f64();
-                        Some(round_f(eff / d * 100.0, 2))
+                    (_, Some(w), Some(t)) if !is_dose_type(ty) && is_weight_type(ty) && thc_unit == Some(PotencyUnit::Percent) && w > 0.0 && t > -1e-9 => {
+                        let exact = || {
+                            let t = total_dec()?;
+                            t.is_positive().then(|| round_f(eff / Dec::stored(w).mul(Dec::int(10)).mul(t).to_f64() * 100.0, 2))
+                        };
+                        // Near zero the f64 sum may not have the numeric's sign, so that's worked out exactly.
+                        if t < 1e-9 { exact() } else { fast_round(eff / (w * 10.0 * t) * 100.0, 2).or_else(exact) }
                     }
                     _ => None,
                 };
@@ -691,6 +716,7 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
     }
     let hit: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].fm.iter().all(|x| *x)).collect();
 
+    lap("before order");
     // ---- order: the sort, then item id and tier ----
     let desc = b.sort_desc;
     let item_id = |r: &Row| it.id[r.item as usize].to_native();
@@ -720,36 +746,54 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
         };
         o.then(item_id(x).cmp(&item_id(y))).then(tier(x).cmp(&tier(y)))
     };
-    let mut sorted = hit.clone();
-    sorted.sort_by(|&a, &b| order(&rows[a], &rows[b]));
+    // Cheapest per gram first with no discounts is the order the state file keeps: walk it instead of sorting.
+    let default_order = matches!(b.sort.as_str(), "price_per_g") && !desc && b.price_basis != "regular" && rows.iter().all(|r| r.disc_pct == 0.0);
+    let sorted: Vec<usize> = if default_order {
+        let mut at = vec![u32::MAX; p.item.len()];
+        for &i in &hit {
+            at[rows[i].price as usize] = i as u32;
+        }
+        f.order.iter().map(|x| at[x.to_native() as usize]).filter(|&i| i != u32::MAX).map(|i| i as usize).collect()
+    } else {
+        let mut v = hit.clone();
+        v.sort_by(|&a, &b| order(&rows[a], &rows[b]));
+        v
+    };
 
+    lap("before groups");
     // ---- groups: the same product at the same size ----
     let pkey = |r: &Row| {
         let k = it.product_key[r.item as usize].to_native();
         if k == NONE { format!("item:{}", it.id[r.item as usize].to_native()) } else { strings.get(k).to_owned() }
     };
+    #[derive(Clone)]
     struct Group {
         offers: usize,
         min: f64,
         max: f64,
-        stores: HashSet<usize>,
+        /// The stores with it: most groups have a few, so a list beats a set.
+        stores: Vec<usize>,
         first: usize,
     }
-    let mut groups: HashMap<(String, u64), Group> = HashMap::new();
-    let mut key_of: Vec<(String, u64)> = Vec::with_capacity(sorted.len());
+    let mut groups: Vec<Option<Group>> = vec![None; f.groups.to_native() as usize];
+    let mut key_of: Vec<u32> = Vec::with_capacity(sorted.len());
     for (pos, &i) in sorted.iter().enumerate() {
         let r = &rows[i];
-        let k = (pkey(r), opt(p.weight_g[r.price as usize].to_native()).unwrap_or(-1.0).to_bits());
-        let g = groups.entry(k.clone()).or_insert(Group { offers: 0, min: f64::INFINITY, max: f64::NEG_INFINITY, stores: HashSet::new(), first: pos });
+        let k = p.group[r.price as usize].to_native();
+        let g = groups[k as usize].get_or_insert_with(|| Group { offers: 0, min: f64::INFINITY, max: f64::NEG_INFINITY, stores: Vec::new(), first: pos });
         g.offers += 1;
         g.min = g.min.min(r.eff);
         g.max = g.max.max(r.eff);
-        g.stores.insert(r.store);
+        if !g.stores.contains(&r.store) {
+            g.stores.push(r.store);
+        }
         key_of.push(k);
     }
-    let shown: Vec<usize> = (0..sorted.len()).filter(|&pos| !b.group || groups[&key_of[pos]].first == pos).collect();
+    let group_of = |pos: usize| groups[key_of[pos] as usize].as_ref().unwrap();
+    let shown: Vec<usize> = (0..sorted.len()).filter(|&pos| !b.group || group_of(pos).first == pos).collect();
     let limit = b.limit.unwrap_or(usize::MAX);
 
+    lap("before per store");
     // ---- per store: best price per gram and matches ----
     let mut per_store: HashMap<usize, (Option<f64>, usize)> = HashMap::new();
     for &i in &hit {
@@ -761,12 +805,13 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
         }
     }
 
+    lap("before the rows shown");
     // ---- the rows shown ----
     let n = normalize::js::num_text;
     let mut items = Vec::new();
     for &pos in shown.iter().take(limit) {
         let r = &rows[sorted[pos]];
-        let g = &groups[&key_of[pos]];
+        let g = group_of(pos);
         let (ii, pr, sto) = (r.item as usize, r.price as usize, &stores[r.store]);
         let si = sto.row as usize;
         let price = p.price[pr].to_native();
@@ -884,31 +929,33 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
         items.push(Value::Object(o));
     }
 
+    lap("before facets");
     // ---- facets: each one's counts ignore its own choice ----
-    let facet = |own: usize, top: usize, dim: &dyn Fn(&Row) -> Option<String>| -> Vec<Value> {
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        let mut first: Vec<String> = Vec::new();
+    // Counted by a number standing for the value (a string id, a code, a store row), named at the end.
+    let facet = |own: usize, top: usize, dim: &dyn Fn(&Row) -> Option<u32>, name: &dyn Fn(u32) -> String| -> Vec<Value> {
+        let mut counts: HashMap<u32, usize> = HashMap::new();
+        let mut first: Vec<u32> = Vec::new();
         for r in &rows {
             if !(0..7).filter(|&k| k != own).all(|k| r.fm[k]) {
                 continue;
             }
-            let Some(v) = dim(r).filter(|v| !v.is_empty()) else { continue };
-            let c = counts.entry(v.clone()).or_insert(0);
+            let Some(v) = dim(r) else { continue };
+            let c = counts.entry(v).or_insert(0);
             if *c == 0 {
                 first.push(v);
             }
             *c += 1;
         }
-        let mut list: Vec<(String, usize)> = first.into_iter().map(|v| {
-            let c = counts[&v];
-            (v, c)
-        }).collect();
+        let mut list: Vec<(String, usize)> = first.into_iter().map(|v| (name(v), counts[&v])).filter(|(v, _)| !v.is_empty()).collect();
         list.sort_by(|a, b| b.1.cmp(&a.1));
         list.into_iter().take(top).map(|(value, count)| json!({ "value": value, "count": count })).collect()
     };
+    let text_id = |id: u32| (id != NONE).then_some(id);
+    let text_name = |id: u32| strings.get(id).to_owned();
+    let code = |c: u8| (c != 0).then_some(u32::from(c));
     let names: HashMap<String, &str> =
         stores.iter().map(|x| (s.id[x.row as usize].to_native().to_string(), strings.get(s.name[x.row as usize].to_native()))).collect();
-    let store_facet: Vec<Value> = facet(FM_STORE, 200, &|r| Some(s.id[stores[r.store].row as usize].to_native().to_string()))
+    let store_facet: Vec<Value> = facet(FM_STORE, 200, &|r| Some(stores[r.store].row), &|row| s.id[row as usize].to_native().to_string())
         .into_iter()
         .map(|mut x| {
             let label = names.get(x["value"].as_str().unwrap_or("")).copied();
@@ -926,16 +973,17 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
     let mut terps: Vec<(String, usize)> = terps.into_iter().map(|(k, v)| (k, v.len())).collect();
     terps.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let facets = json!({
-        "productTypes": facet(FM_TYPE, 60, &|r| type_text(it.kind[r.item as usize]).map(str::to_owned)),
-        "forms": facet(FM_FORM, 60, &|r| Form::from_code(it.form[r.item as usize]).map(|x| x.text().to_owned())),
-        "strainTypes": facet(FM_STRAIN, 60, &|r| StrainType::from_code(it.strain[r.item as usize]).map(|x| x.text().to_owned())),
-        "brands": facet(FM_BRAND, 80, &|r| strings.opt(it.brand[r.item as usize].to_native()).map(str::to_owned)),
+        "productTypes": facet(FM_TYPE, 60, &|r| code(it.kind[r.item as usize]), &|c| type_text(c as u8).unwrap_or("").to_owned()),
+        "forms": facet(FM_FORM, 60, &|r| code(it.form[r.item as usize]), &|c| Form::from_code(c as u8).map_or("", Form::text).to_owned()),
+        "strainTypes": facet(FM_STRAIN, 60, &|r| code(it.strain[r.item as usize]), &|c| StrainType::from_code(c as u8).map_or("", StrainType::text).to_owned()),
+        "brands": facet(FM_BRAND, 80, &|r| text_id(it.brand[r.item as usize].to_native()), &text_name),
         "stores": store_facet,
-        "flowerKinds": facet(FM_KIND, 60, &|r| strings.opt(it.flower_kind[r.item as usize].to_native()).map(str::to_owned)),
-        "tiers": facet(FM_TIER, 60, &|r| strings.opt(it.shelf[r.item as usize].to_native()).map(str::to_owned)),
+        "flowerKinds": facet(FM_KIND, 60, &|r| text_id(it.flower_kind[r.item as usize].to_native()), &text_name),
+        "tiers": facet(FM_TIER, 60, &|r| text_id(it.shelf[r.item as usize].to_native()), &text_name),
         "terpenes": terps.into_iter().take(20).map(|(value, count)| json!({ "value": value, "count": count })).collect::<Vec<_>>(),
     });
 
+    lap("before the stores");
     // ---- the stores ----
     let mut fetched: Vec<i64> = Vec::new();
     let mut store_list = Vec::new();
@@ -988,7 +1036,12 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
         let events: Vec<Value> = f.events[run_of(&s.events[i])]
             .iter()
             .filter(|e| e.at.to_native() as f64 > now as f64 - 60.0 * DAY_MS)
-            .map(|e| json!({ "kind": strings.get(e.kind.to_native()), "detail": strings.get(e.detail.to_native()), "at": iso(e.at.to_native()) }))
+            .map(|e| json!({
+                "kind": strings.get(e.kind.to_native()),
+                // An event with no detail is stored with an empty one.
+                "detail": Some(strings.get(e.detail.to_native())).filter(|d| !d.is_empty()),
+                "at": iso(e.at.to_native()),
+            }))
             .collect();
         let services: Option<Vec<&str>> =
             (s.services[i] != 0xFF).then(|| Service::ALL.iter().filter(|x| s.services[i] & (1 << (x.code() - 1)) != 0).map(|x| x.text()).collect());
@@ -1023,6 +1076,7 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
         }));
     }
     fetched.sort_unstable();
+    lap("done");
     let distinct: HashSet<usize> = hit.iter().map(|&i| rows[i].store).collect();
     let area_json =
         if shapes.len() == 1 { shape_json(&shapes[0]) } else { json!({ "type": "GeometryCollection", "geometries": shapes.iter().map(shape_json).collect::<Vec<_>>() }) };

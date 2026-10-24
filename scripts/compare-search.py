@@ -31,7 +31,8 @@ STORE_FIELDS = [
 def ms(t):
     if t is None:
         return None
-    return datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp() * 1000
+    # To the millisecond: the store keeps times in milliseconds, Postgres in microseconds.
+    return math.floor(round(datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp() * 1e6) / 1000)
 
 
 def same(a, b):
@@ -92,7 +93,12 @@ def compare(name, ts, rs):
     for sid in sorted(t_stores.keys() & r_stores.keys()):
         t, r = t_stores[sid], r_stores[sid]
         diffs = [f for f in STORE_FIELDS if not same(t.get(f), r.get(f))]
-        deal = lambda x: json.dumps(dict(x, endsAt=ms(x["endsAt"]), detail=x.get("detail")), sort_keys=True)
+        # The listings come in table order today, so their paid placements may join in another order.
+        paid = lambda x: sorted((x or "").split(", "))
+        if "paidPlacement" in diffs and paid(t.get("paidPlacement")) == paid(r.get("paidPlacement")):
+            diffs.remove("paidPlacement")
+        num = lambda v: float(v) if isinstance(v, int) and not isinstance(v, bool) else v
+        deal = lambda x: json.dumps({k: num(v) for k, v in dict(x, endsAt=ms(x["endsAt"]), detail=x.get("detail")).items()}, sort_keys=True)
         if sorted(map(deal, t["deals"])) != sorted(map(deal, r["deals"])):
             diffs.append("deals")
         listing = lambda x: json.dumps(dict(x, menuFetchedAt=ms(x["menuFetchedAt"])), sort_keys=True)
@@ -100,11 +106,14 @@ def compare(name, ts, rs):
             diffs.append("sources")
         if sorted(t.get("flags") or []) != sorted(r.get("flags") or []):
             diffs.append("flags")
+        event = lambda x: (x["kind"], x["detail"], ms(x["at"]))
+        if list(map(event, t["events"])) != list(map(event, r["events"])):
+            diffs.append("events")
         if diffs:
             problems.append(f"store {sid}: " + ", ".join(f"{f} {t.get(f)!r} vs {r.get(f)!r}" for f in diffs[:5]))
     if remapped:
         print(f"  {remapped} rows filed under Seeds or Clones instead of Other or Cultivation")
-    for p in problems[:25]:
+    for p in problems[:int(__import__('os').environ.get('SHOW', 25))]:
         print("  " + p)
     if len(problems) > 25:
         print(f"  ... {len(problems) - 25} more")

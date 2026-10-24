@@ -13,7 +13,7 @@
 use rkyv::{Archive, Deserialize, Serialize};
 
 /// Bumped whenever the layout changes; a phone with an older file downloads a new full one.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 /// No string, no row.
 pub const NONE: u32 = u32::MAX;
 /// No time.
@@ -208,6 +208,9 @@ pub struct Prices {
     pub min30: Vec<f64>,
     pub max30: Vec<f64>,
     pub sale_since: Vec<i64>,
+    /// The same product at the same size (product key, or the item when it has none, and weight), numbered from 0:
+    /// grouped results fold by it.
+    pub group: Vec<u32>,
 }
 
 #[derive(Archive, Serialize, Deserialize, Debug, Clone)]
@@ -260,6 +263,8 @@ pub struct StateFile {
     /// Price rows cheapest first: by price per gram (none last), then price, item id and tier, as the search sorts
     /// with no discounts.
     pub order: Vec<u32>,
+    /// How many groups `Prices::group` numbers.
+    pub groups: u32,
     /// The store grid: (0.02° cell as lat << 16 | lon, sign bits flipped, store row), sorted.
     pub grid: Vec<(u32, u32)>,
     pub tax: Vec<Tax>,

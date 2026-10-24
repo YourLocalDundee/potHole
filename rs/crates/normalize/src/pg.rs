@@ -73,7 +73,27 @@ pub fn pg_float8(x: f64) -> String {
 
 /// `round(x::numeric, places)::float8`.
 pub fn round_f(x: f64, places: usize) -> f64 {
-    pg_round(x, places).parse().unwrap_or(f64::NAN)
+    fast_round(x, places as u32).unwrap_or_else(|| pg_round(x, places).parse().unwrap_or(f64::NAN))
+}
+
+const TENS: [f64; 7] = [1.0, 10.0, 100.0, 1e3, 1e4, 1e5, 1e6];
+
+/// Rounding without text when `x` isn't near a half: then the 15 digits Postgres keeps (or the digits a stored
+/// numeric had) can't change which way it rounds, and an integer over a power of ten is the nearest f64 to the
+/// rounded decimal, as reading its text gives. None near a half, or for numbers too big to scale exactly.
+pub fn fast_round(x: f64, places: u32) -> Option<f64> {
+    let scale = *TENS.get(places as usize)?;
+    let y = x * scale;
+    if !y.is_finite() || y.abs() >= 1e9 {
+        return None;
+    }
+    let frac = y.abs().fract();
+    if (frac - 0.5).abs() < 1e-6 {
+        return None;
+    }
+    let n = y.round();
+    // round(-0.4) is -0; Postgres gives 0.
+    Some(if n == 0.0 { 0.0 } else { n / scale })
 }
 
 /// A Postgres numeric: `digits / 10^scale`, exact.
@@ -191,5 +211,15 @@ mod tests {
         assert_eq!(Dec::stored(3.5).mul(Dec::int(10)).text(), "35");
         assert_eq!(Dec::from_float8(1234567.0).text(), "1234567");
         assert_eq!(round_f(12.004999999999999, 2), 12.01);
+        // The fast path gives what the text path gives.
+        let mut x = 0.001f64;
+        while x < 5000.0 {
+            for p in 0..3 {
+                let text: f64 = pg_round(x, p).parse().unwrap();
+                assert_eq!(round_f(x, p), text, "{x} to {p}");
+                assert_eq!(round_f(-x, p), if text == 0.0 { 0.0 } else { -text }, "-{x} to {p}");
+            }
+            x = x * 1.000_37 + 0.000_013;
+        }
     }
 }

@@ -14,8 +14,9 @@ use std::io::BufRead;
 /// The tables the import reads, in the order it needs them.
 pub const TABLES: [&str; 7] = ["states", "stores", "store_sources", "menu_items", "prices", "price_history", "store_deals"];
 
-/// The schedule's tables and the tax rates, which an import can take on their own (they're small).
-pub const SCHEDULE_TABLES: [&str; 5] = ["refresh_areas", "source_pauses", "state_use", "ingest_runs", "tax_rates"];
+/// The schedule's tables, the tax rates and the stores' flags and events, which an import can take on their own (they're small).
+pub const SCHEDULE_TABLES: [&str; 7] =
+    ["refresh_areas", "source_pauses", "state_use", "ingest_runs", "tax_rates", "store_flags", "store_events"];
 
 /// Rows per write transaction.
 const BATCH: usize = 50_000;
@@ -147,6 +148,8 @@ impl<'s> Run<'s> {
             "state_use" => self.state_use_row(t, f),
             "ingest_runs" => self.run_row(t, f),
             "tax_rates" => self.tax_row(t, f),
+            "store_flags" => self.flag_row(t, f),
+            "store_events" => self.event_row(t, f),
             _ => Ok(()),
         }
     }
@@ -382,6 +385,22 @@ impl<'s> Run<'s> {
         let p = model::Pause { until: self.time(t, f, "until").unwrap_or(Time(0)), reason: self.s(get(t, f, "reason"))?.ok_or("pause with no reason")? };
         self.w()?.put_pause(source, Some(&p)).map_err(|e| e.to_string())?;
         self.wrote("source_pauses")
+    }
+
+    fn flag_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
+        let id: u32 = get(t, f, "store_id").and_then(|v| v.parse().ok()).ok_or("flag with no store")?;
+        let flag = get(t, f, "flag").ok_or("flag with no text")?.to_owned();
+        self.w()?.add_flag(id, &flag).map_err(|e| e.to_string())?;
+        self.wrote("store_flags")
+    }
+
+    fn event_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
+        let id: u32 = get(t, f, "store_id").and_then(|v| v.parse().ok()).ok_or("event with no store")?;
+        let source = get(t, f, "source").and_then(Source::from_ingest_name);
+        let at = self.time(t, f, "at").unwrap_or(Time(0));
+        let (kind, detail) = (get(t, f, "kind").unwrap_or("").to_owned(), get(t, f, "detail").unwrap_or("").to_owned());
+        self.w()?.add_event(id, at, source, &kind, &detail).map_err(|e| e.to_string())?;
+        self.wrote("store_events")
     }
 
     fn tax_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {

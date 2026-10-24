@@ -114,7 +114,9 @@ fn pack_state(st: &str, dir: &str, out: &str, at: Option<&str>) {
 
 /// A search on a state file (`search FILE QUERY.json AT OUT.json`): the search API's body, at an ISO time.
 fn search_file(file: &str, query: &str, at: &str, out: &str) {
-    let bytes = pack::aligned(&std::fs::read(file).expect("can't read the state file"));
+    let raw = std::fs::read(file).expect("can't read the state file");
+    let raw = if file.ends_with(".zst") { zstd::decode_all(&raw[..]).expect("zstd") } else { raw };
+    let bytes = pack::aligned(&raw);
     let t = std::time::Instant::now();
     let f = pack::open(&bytes).expect("not a state file");
     let opened = t.elapsed().as_secs_f64() * 1000.0;
