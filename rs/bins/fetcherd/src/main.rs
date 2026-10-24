@@ -1,5 +1,278 @@
-//! minime service: refresh schedule, accuracy checks, backups and the camera loads.
+//! minime service: the refresh schedule (`src/server/scheduler.ts`), with the price flags after each refresh. Backups,
+//! accuracy checks and the camera loads are still to come (PLAN-REWRITE.md milestone 6).
+//!
+//! Settings from the environment:
+//! - `POTHOLE_LMDB`: the store's folder (default /data/lmdb).
+//! - `POTHOLE_REFRESH_PARALLEL`: how many sources may refresh at once (default 3).
+//! - `POTHOLE_SCHEDULE`: "off" runs only areas someone asked for.
+//! - `POTHOLE_STATUS`: where the status page listens (default 127.0.0.1:8390).
+//! - `POTHOLE_AREAS`: refresh only these area ids (comma-separated), for trying it on a few small areas.
 
-fn main() {
-    eprintln!("fetcherd: not built yet (PLAN-REWRITE.md, build order)");
+use model::{Source, Time};
+use net::Net;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use store::{schedule, Store, View};
+
+const TICK: Duration = Duration::from_secs(15);
+/// A refresh that failed waits this long before its area is tried again, doubling with each failure in a row up to
+/// six hours.
+const RETRY_MS: i64 = 5 * 60_000;
+const MAX_RETRY_MS: i64 = 6 * 3_600_000;
+
+fn now() -> Time {
+    Time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64)
+}
+
+#[derive(Default)]
+struct State {
+    /// Source -> the area it's refreshing.
+    running: HashMap<Source, u32>,
+    /// Area -> the earliest time it's tried again.
+    not_before: HashMap<u32, i64>,
+    failed_in_a_row: HashMap<u32, u32>,
+    last_error: Option<String>,
+}
+
+struct App {
+    store: Store,
+    net: Net,
+    state: Mutex<State>,
+    parallel: usize,
+    schedule_on: bool,
+    only: Option<Vec<u32>>,
+}
+
+#[tokio::main]
+async fn main() {
+    let dir = std::env::var("POTHOLE_LMDB").unwrap_or_else(|_| "/data/lmdb".into());
+    let store = Store::open(std::path::Path::new(&dir), 256 << 30).unwrap_or_else(|e| {
+        eprintln!("fetcherd: can't open the store in {dir}: {e}");
+        std::process::exit(1);
+    });
+    let app = Arc::new(App {
+        store,
+        net: Net::new().expect("clients"),
+        state: Mutex::default(),
+        parallel: std::env::var("POTHOLE_REFRESH_PARALLEL").ok().and_then(|v| v.parse().ok()).unwrap_or(3).max(1),
+        schedule_on: std::env::var("POTHOLE_SCHEDULE").map_or(true, |v| v != "off"),
+        only: std::env::var("POTHOLE_AREAS").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()),
+    });
+    let status_addr = std::env::var("POTHOLE_STATUS").unwrap_or_else(|_| "127.0.0.1:8390".into());
+    tokio::spawn(status_page(app.clone(), status_addr));
+    eprintln!("fetcherd: store {dir}, {} at once, schedule {}", app.parallel, if app.schedule_on { "on" } else { "off" });
+    loop {
+        if let Err(e) = tick(&app) {
+            eprintln!("fetcherd: {e}");
+            app.state.lock().unwrap().last_error = Some(e);
+        }
+        tokio::time::sleep(TICK).await;
+    }
+}
+
+fn tick(app: &Arc<App>) -> Result<(), String> {
+    let e = |e: store::Error| e.to_string();
+    let t = now();
+    // Each area's state, for its refresh tier.
+    {
+        let mut w = app.store.write().map_err(e)?;
+        for mut a in w.areas().map_err(e)? {
+            if a.state.is_none() {
+                let args: Value = serde_json::from_str(&w.text(a.args).map_err(e)?.unwrap_or_default()).unwrap_or(Value::Null);
+                if let Some(st) = schedule::state_of(&w, &args).map_err(e)? {
+                    a.state = Some(st);
+                    w.put_area(&a).map_err(e)?;
+                }
+            }
+        }
+        w.commit().map_err(e)?;
+    }
+    let due = schedule::due(&app.store.read().map_err(e)?, t, app.schedule_on).map_err(e)?;
+    let mut st = app.state.lock().unwrap();
+    for d in due {
+        if st.running.len() >= app.parallel {
+            break;
+        }
+        if app.only.as_ref().is_some_and(|ids| !ids.contains(&d.area.id)) {
+            continue;
+        }
+        if st.running.contains_key(&d.area.source) || t.0 < st.not_before.get(&d.area.id).copied().unwrap_or(0) {
+            continue;
+        }
+        st.running.insert(d.area.source, d.area.id);
+        let app = app.clone();
+        tokio::spawn(async move {
+            let (source, id) = (d.area.source, d.area.id);
+            let result = refresh_area(&app, d).await;
+            let mut st = app.state.lock().unwrap();
+            st.running.remove(&source);
+            match result {
+                Ok(()) => {
+                    st.not_before.remove(&id);
+                    st.failed_in_a_row.remove(&id);
+                    st.last_error = None;
+                }
+                Err(err) => {
+                    let n = st.failed_in_a_row.entry(id).or_default();
+                    *n += 1;
+                    let wait = (RETRY_MS * 2i64.pow(*n - 1)).min(MAX_RETRY_MS);
+                    st.not_before.insert(id, now().0 + wait);
+                    eprintln!("fetcherd: area {id} ({}) failed: {err}", source.text());
+                    st.last_error = Some(err);
+                }
+            }
+        });
+    }
+    Ok(())
+}
+
+/// The area's args as the refresh functions take them.
+fn bbox_of(args: &Value) -> Option<sources::Bbox> {
+    let n: Vec<f64> = args.get("bbox")?.as_str()?.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+    (n.len() == 4).then(|| sources::Bbox { min_lat: n[0], min_lon: n[1], max_lat: n[2], max_lon: n[3] })
+}
+
+/// One area's refresh: its run report, the refresh, the flags after it, and the area's schedule.
+async fn refresh_area(app: &App, d: schedule::Due) -> Result<(), String> {
+    let e = |e: store::Error| e.to_string();
+    let started = now();
+    let args_text = d.args.to_string();
+    let source = d.area.source;
+    let in_state = d.args.get("inState").and_then(Value::as_str).and_then(model::State::parse);
+    // A known area: this source has refreshed it before, so a new listing is a newly opened store.
+    let (run_id, known_area) = {
+        let mut w = app.store.write().map_err(e)?;
+        let key = schedule::canonical(&args_text);
+        let known = w.recent_runs(usize::MAX).map_err(e)?.iter().any(|r| {
+            r.source == source
+                && w.text(r.args).ok().flatten().is_some_and(|t| schedule::canonical(&t) == key)
+                && w.text(r.status).ok().flatten().is_some_and(|s| s == "ok" || s == "partial")
+        });
+        let id = w.new_run_id().map_err(e)?;
+        let run = model::Run {
+            id, source, args: w.string(&args_text).map_err(e)?,
+            trigger: w.string(if d.requested { "manual" } else { "schedule" }).map_err(e)?,
+            started_at: started, finished_at: None, status: w.string("running").map_err(e)?,
+            stores_total: 0, stores_ok: 0, stores_kept: 0, stores_failed: 0, items: 0,
+            failures: w.string("[]").map_err(e)?, log: w.string("").map_err(e)?,
+        };
+        w.put_run(&run).map_err(e)?;
+        w.commit().map_err(e)?;
+        (id, known)
+    };
+    let skip = Some(d.skip_got_within_hours());
+    let no_menus = d.args.get("noMenus").and_then(Value::as_bool).unwrap_or(false);
+    let result = match source {
+        Source::Leafly => {
+            let args = store::run::LeaflyArgs {
+                state: d.args.get("state").and_then(Value::as_str).map(str::to_owned),
+                towns: d.args.get("towns").and_then(Value::as_str).map_or(vec![], |t| t.split(',').map(|x| x.trim().to_owned()).filter(|x| !x.is_empty()).collect()),
+                bbox: bbox_of(&d.args),
+                in_state, no_menus, skip_got_within_hours: skip, known_area,
+            };
+            store::run::leafly(&app.net, &app.store, &args).await
+        }
+        Source::Registry => match in_state {
+            Some(st) => store::run::registry(&app.net, &app.store, st, known_area).await,
+            None => Err("a license list needs inState".into()),
+        },
+        _ => match bbox_of(&d.args) {
+            Some(bbox) => {
+                let args = store::run::Args { bbox, in_state, no_menus, skip_got_within_hours: skip, known_area };
+                match source {
+                    Source::Dutchie => store::run::dutchie(&app.net, &app.store, &args).await,
+                    Source::Weedmaps => store::run::weedmaps(&app.net, &app.store, &args).await,
+                    Source::Jane => store::run::jane(&app.net, &app.store, &args).await,
+                    _ => store::run::websites(&app.net, &app.store, &args).await,
+                }
+            }
+            None => Err("--bbox minLat,minLon,maxLat,maxLon is required".into()),
+        },
+    };
+    let finished = now();
+    let mut w = app.store.write().map_err(e)?;
+    let (status, sum) = match &result {
+        Ok(sum) => (sum.status(), Some(sum)),
+        Err(_) => ("failed", None),
+    };
+    // The flags after a refresh: pins outside their state, and the price flags of the area's state.
+    if result.is_ok() {
+        store::flags::flag_pins_outside_state(&mut w).map_err(e)?;
+        if let Some(st) = d.area.state {
+            store::flags::flag_prices(&mut w, &[st], finished).map_err(e)?;
+        }
+    }
+    let mut failures: Vec<Value> = sum.map_or(vec![], |s| s.failures.iter().map(|(store, error)| json!({ "store": store, "error": error })).collect());
+    if let Err(err) = &result {
+        failures.push(json!({ "store": "(whole run)", "error": err }));
+    }
+    let log = sum.map_or_else(|| format!("FAILED: {}", result.as_ref().err().unwrap()), |s| s.log.join("\n"));
+    let log: String = log.lines().rev().take(400).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
+    if let Some(mut run) = w.run(run_id).map_err(e)? {
+        run.finished_at = Some(finished);
+        run.status = w.string(status).map_err(e)?;
+        if let Some(s) = sum {
+            (run.stores_total, run.stores_ok, run.stores_kept, run.stores_failed, run.items) =
+                (s.stores_total as u32, s.stores_ok as u32, s.stores_kept as u32, s.stores_failed as u32, s.items as u32);
+        }
+        run.failures = w.string(&Value::Array(failures).to_string()).map_err(e)?;
+        run.log = w.string(&log).map_err(e)?;
+        w.put_run(&run).map_err(e)?;
+    }
+    if let Some(mut a) = w.area(d.area.id).map_err(e)? {
+        if result.is_ok() {
+            a.last_run_at = Some(finished);
+            a.pass_requested_at = None;
+        }
+        a.requested_at = None;
+        w.put_area(&a).map_err(e)?;
+    }
+    w.commit().map_err(e)?;
+    result.map(|_| ())
+}
+
+/// A small status page on minime's own network: what's running, the last error, and the latest runs.
+async fn status_page(app: Arc<App>, addr: String) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = match tokio::net::TcpListener::bind(&addr).await {
+        Ok(l) => l,
+        Err(err) => {
+            eprintln!("fetcherd: no status page on {addr}: {err}");
+            return;
+        }
+    };
+    loop {
+        let Ok((mut sock, _)) = listener.accept().await else { continue };
+        let mut buf = [0u8; 1024];
+        let _ = sock.read(&mut buf).await;
+        let body = status_json(&app).unwrap_or_else(|err| json!({ "error": err })).to_string();
+        let reply = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        let _ = sock.write_all(reply.as_bytes()).await;
+    }
+}
+
+fn status_json(app: &App) -> Result<Value, String> {
+    let e = |e: store::Error| e.to_string();
+    let r = app.store.read().map_err(e)?;
+    let (running, last_error) = {
+        let st = app.state.lock().unwrap();
+        (st.running.iter().map(|(s, a)| json!({ "source": s.text(), "area": a })).collect::<Vec<_>>(), st.last_error.clone())
+    };
+    let runs: Vec<Value> = r
+        .recent_runs(20)
+        .map_err(e)?
+        .iter()
+        .map(|run| json!({
+            "id": run.id, "source": run.source.text(), "args": r.text(run.args).ok().flatten(),
+            "status": r.text(run.status).ok().flatten(), "started": normalize::deals::iso(run.started_at.0),
+            "finished": run.finished_at.map(|t| normalize::deals::iso(t.0)), "stores": run.stores_total, "items": run.items,
+        }))
+        .collect();
+    let counts = r.counts().map_err(e)?;
+    Ok(json!({
+        "running": running, "lastError": last_error, "runs": runs,
+        "store": { "stores": counts.stores, "items": counts.items, "prices": counts.prices },
+    }))
 }

@@ -837,9 +837,9 @@ pub async fn registry(net: &Net, store: &Store, st: State, known_area: bool) -> 
     if !sources::registry::STATES.contains(&st.usps()) {
         return Err(format!("No license list for {st} yet"));
     }
-    let log = std::cell::RefCell::new(Vec::new());
-    let mut list = sources::registry::list_registry(net, st.usps(), &|l: &str| log.borrow_mut().push(l.to_owned())).await.map_err(|e| e.to_string())?;
-    sum.log.extend(log.borrow_mut().drain(..));
+    let log = std::sync::Mutex::new(Vec::new());
+    let mut list = sources::registry::list_registry(net, st.usps(), &|l: &str| log.lock().unwrap().push(l.to_owned())).await.map_err(|e| e.to_string())?;
+    sum.log.extend(log.lock().unwrap().drain(..));
     if list.is_empty() {
         return Err(format!("{st}'s license list came back empty"));
     }
@@ -862,8 +862,8 @@ pub async fn registry(net: &Net, store: &Store, st: State, known_area: bool) -> 
             }
         }
     }
-    sources::registry::geocode(net, &mut list, &|l: &str| log.borrow_mut().push(l.to_owned())).await.map_err(|e| e.to_string())?;
-    sum.log.extend(log.borrow_mut().drain(..));
+    sources::registry::geocode(net, &mut list, &|l: &str| log.lock().unwrap().push(l.to_owned())).await.map_err(|e| e.to_string())?;
+    sum.log.extend(log.lock().unwrap().drain(..));
     sum.stores_total = list.len();
     let (mut added, mut matched, mut unplaced) = (0, 0, 0);
     let t = now();

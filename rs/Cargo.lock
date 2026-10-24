@@ -427,6 +427,12 @@ name = "fetcherd"
 version = "0.1.0"
 dependencies = [
  "model",
+ "net",
+ "normalize",
+ "serde_json",
+ "sources",
+ "store",
+ "tokio",
 ]
 
 [[package]]

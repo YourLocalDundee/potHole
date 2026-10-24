@@ -27,6 +27,7 @@ pub mod flags;
 pub mod migrate;
 pub mod run;
 pub mod save;
+pub mod schedule;
 
 use heed::types::Bytes;
 use heed::{Database, Env, EnvOpenOptions, RoTxn, RwTxn, WithTls};

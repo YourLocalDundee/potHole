@@ -369,7 +369,7 @@ fn us_date(d: &str) -> Option<String> {
     js_re!(r"^(\d{1,2})\/(\d{1,2})\/(\d{4})$").captures(d).map(|m| format!("{}-{:0>2}-{:0>2}", &m[3], &m[1], &m[2]))
 }
 
-async fn michigan(net: &Net, log: &dyn Fn(&str)) -> Result<Vec<RegistryStore>, Error> {
+async fn michigan(net: &Net, log: &(dyn Fn(&str) + Sync)) -> Result<Vec<RegistryStore>, Error> {
     let mut rows = Vec::new();
     // Adult-use first, so a store with both licenses keeps its adult-use name.
     for kind in ["Adult_Use", "Licenses"] {
@@ -551,7 +551,7 @@ pub async fn omma_list_all(net: &Net, session: &mut Option<(String, String)>, se
     Ok(out)
 }
 
-async fn oklahoma(net: &Net, log: &dyn Fn(&str)) -> Result<Vec<RegistryStore>, Error> {
+async fn oklahoma(net: &Net, log: &(dyn Fn(&str) + Sync)) -> Result<Vec<RegistryStore>, Error> {
     // OMMA's search pages no further than 2,000 results (Salesforce's limit), so it's split by the license number's next
     // characters ("DAAA-A", "DAAA-B", ...), and a piece that reaches the limit is split again. 100 a page (it refuses 200).
     let chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
@@ -640,7 +640,7 @@ async fn socrata(net: &Net, base: &str, filter: &str) -> Result<Vec<Value>, Erro
     Ok(out)
 }
 
-async fn new_york(net: &Net, log: &dyn Fn(&str)) -> Result<Vec<RegistryStore>, Error> {
+async fn new_york(net: &Net, log: &(dyn Fn(&str) + Sync)) -> Result<Vec<RegistryStore>, Error> {
     let rows = socrata(net, "https://data.ny.gov/resource/jskf-tt3q.json", "operational_status = 'Active' AND license_type like '%Dispensary%'").await?;
     log(&format!("registry NY: {} open dispensary licenses", rows.len()));
     Ok(by_address("NY", rows.iter().map(|r| {
@@ -685,7 +685,7 @@ async fn connecticut(net: &Net) -> Result<Vec<RegistryStore>, Error> {
 
 // ---- Massachusetts: CCC's licenses that have started operating (masscannabiscontrol.com open data) ----
 
-async fn massachusetts(net: &Net, log: &dyn Fn(&str)) -> Result<Vec<RegistryStore>, Error> {
+async fn massachusetts(net: &Net, log: &(dyn Fn(&str) + Sync)) -> Result<Vec<RegistryStore>, Error> {
     let all = json_of(&get_ok(net, "https://masscannabiscontrol.com/resource/l_licenses_commence_ops.json", "masscannabiscontrol.com").await?)?;
     let all = all.as_array().cloned().unwrap_or_default();
     let open: Vec<&Value> = all
@@ -759,7 +759,7 @@ pub fn xlsx_rows(data: &[u8]) -> Result<Vec<Vec<String>>, Error> {
         .collect())
 }
 
-async fn washington(net: &Net, log: &dyn Fn(&str)) -> Result<Vec<RegistryStore>, Error> {
+async fn washington(net: &Net, log: &(dyn Fn(&str) + Sync)) -> Result<Vec<RegistryStore>, Error> {
     let page = net.get("https://lcb.wa.gov/node/1438", DELAY).await?.text();
     let Some(href) = js_re!(r#"href="([^"]*CannabisApplicants[^"]*\.xlsx)""#, "i").captures(&page).map(|c| c[1].to_owned()) else {
         return Err(Error("Washington's lists page changed: no CannabisApplicants .xlsx link".into()));
@@ -804,7 +804,7 @@ async fn washington(net: &Net, log: &dyn Fn(&str)) -> Result<Vec<RegistryStore>,
 
 // ---- California: DCC's license search, its retailer map call (map positions included) ----
 
-async fn california(net: &Net, log: &dyn Fn(&str)) -> Result<Vec<RegistryStore>, Error> {
+async fn california(net: &Net, log: &(dyn Fn(&str) + Sync)) -> Result<Vec<RegistryStore>, Error> {
     let base = "https://as-dcc-pub-cann-w-p-002.azurewebsites.net/licenses/RetailerLocationSearch";
     let bbox = "minLatitude=32.4&maxLatitude=42.1&minLongitude=-124.5&maxLongitude=-114.0";
     let mut all = Vec::new();
@@ -838,7 +838,7 @@ async fn california(net: &Net, log: &dyn Fn(&str)) -> Result<Vec<RegistryStore>,
 }
 
 /// One state's open storefronts from its license list.
-pub async fn list_registry(net: &Net, state: &str, log: &dyn Fn(&str)) -> Result<Vec<RegistryStore>, Error> {
+pub async fn list_registry(net: &Net, state: &str, log: &(dyn Fn(&str) + Sync)) -> Result<Vec<RegistryStore>, Error> {
     match state {
         "MO" => missouri(net).await,
         "MI" => michigan(net, log).await,
@@ -856,7 +856,7 @@ pub async fn list_registry(net: &Net, state: &str, log: &dyn Fn(&str)) -> Result
 const CENSUS_BATCH: &str = "https://geocoding.geo.census.gov/geocoder/locations/addressbatch";
 
 /// Fills in lat/lon for stores without one. Addresses the Census can't place stay without (and aren't saved).
-pub async fn geocode(net: &Net, stores: &mut [RegistryStore], log: &dyn Fn(&str)) -> Result<(), Error> {
+pub async fn geocode(net: &Net, stores: &mut [RegistryStore], log: &(dyn Fn(&str) + Sync)) -> Result<(), Error> {
     let need: Vec<usize> = (0..stores.len()).filter(|&i| stores[i].lat.is_none() && stores[i].address.is_some() && stores[i].city.is_some()).collect();
     for (chunk, part) in need.chunks(1000).enumerate() {
         let q = |v: Option<&str>| format!("\"{}\"", v.unwrap_or("").replace('"', ""));
