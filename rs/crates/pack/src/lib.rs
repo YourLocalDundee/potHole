@@ -296,18 +296,48 @@ impl ArchivedStrings {
 pub struct StringTable {
     ids: std::collections::HashMap<String, u32>,
     strings: Strings,
+    /// Which strings this build used; the rest are carried over from the previous file.
+    used: Vec<bool>,
 }
 
 impl StringTable {
+    /// Starts from the previous file's table, so every text keeps its id and new texts go on the end: a delta between
+    /// the two files then carries only what changed, not every id shifted by one new string.
+    pub fn from_previous(s: &ArchivedStrings) -> Self {
+        let mut t = StringTable::default();
+        t.strings.blob = s.blob.to_vec();
+        t.strings.ends = s.ends.iter().map(|e| e.to_native()).collect();
+        t.used = vec![false; t.strings.ends.len()];
+        for i in 0..t.strings.ends.len() as u32 {
+            t.ids.entry(s.get(i).to_owned()).or_insert(i);
+        }
+        t
+    }
+
     pub fn id(&mut self, text: &str) -> u32 {
-        if let Some(id) = self.ids.get(text) {
-            return *id;
+        if let Some(&id) = self.ids.get(text) {
+            self.used[id as usize] = true;
+            return id;
         }
         let id = self.strings.ends.len() as u32;
         self.strings.blob.extend_from_slice(text.as_bytes());
         self.strings.ends.push(self.strings.blob.len() as u32);
+        self.used.push(true);
         self.ids.insert(text.to_owned(), id);
         id
+    }
+
+    /// The share of the table's bytes no row uses any more, carried over from earlier files.
+    pub fn unused_share(&self) -> f64 {
+        let mut unused = 0usize;
+        let mut start = 0usize;
+        for (i, &end) in self.strings.ends.iter().enumerate() {
+            if !self.used[i] {
+                unused += end as usize - start + 4;
+            }
+            start = end as usize;
+        }
+        unused as f64 / (self.strings.blob.len() + 4 * self.strings.ends.len()).max(1) as f64
     }
 
     pub fn opt(&mut self, text: Option<&str>) -> u32 {

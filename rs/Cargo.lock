@@ -1234,6 +1234,7 @@ dependencies = [
  "net",
  "normalize",
  "pack",
+ "rkyv",
  "search",
  "serde_json",
  "sources",

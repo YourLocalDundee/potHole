@@ -167,16 +167,47 @@ fn history_badges(points: &[model::PricePoint], now: Time) -> (i64, f64, f64, i6
     (tracked, min30, max30, sale_since)
 }
 
-/// One state's file as of `now`, at refresh sequence `seq`.
-pub fn build(v: &impl View, st: State, seq: u64, now: Time) -> Result<StateFile> {
-    let mut t = Texts { v, table: StringTable::default(), seen: HashMap::new() };
+/// A file built on the previous one is rebuilt from scratch once this share of its string table is text nothing uses.
+pub const REBUILD_UNUSED: f64 = 0.25;
+
+/// One state's file as of `now`, at refresh sequence `seq`. With `base` (the state's previous file), texts keep their
+/// string ids and products their group numbers, so a delta between the two files is only what changed.
+pub fn build(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::ArchivedStateFile>) -> Result<StateFile> {
+    let base = base.filter(|b| b.state == st.code() && b.version.to_native() == pack::FORMAT_VERSION);
+    let (f, unused) = build_on(v, st, seq, now, base)?;
+    if base.is_some() && unused > REBUILD_UNUSED {
+        return Ok(build_on(v, st, seq, now, None)?.0);
+    }
+    Ok(f)
+}
+
+/// A product group's key: the product (its product key's text, or the item when it has none) and the weight.
+type GroupKey = ((u8, u64), u64);
+
+fn group_key(product_key: u32, item: u64, weight_g: f64) -> GroupKey {
+    let product = if product_key == NONE { (1u8, item) } else { (0u8, u64::from(product_key)) };
+    (product, if weight_g.is_nan() { -1.0f64 } else { weight_g }.to_bits())
+}
+
+fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::ArchivedStateFile>) -> Result<(StateFile, f64)> {
+    let table = base.map_or_else(StringTable::default, |b| StringTable::from_previous(&b.strings));
+    let mut t = Texts { v, table, seen: HashMap::new() };
     let mut f = StateFile { version: pack::FORMAT_VERSION, state: st.code(), seq, built_at: now.0, ..Default::default() };
     let nan = |x: Option<f64>| x.unwrap_or(f64::NAN);
     let mut ids = v.stores_in(st)?;
     ids.sort_unstable();
     // Default order keys, by price row.
     let mut keys: Vec<(f64, f64, u64, u8)> = Vec::new();
-    let mut group_ids: HashMap<((u8, u64), u64), u32> = HashMap::new();
+    let mut group_ids: HashMap<GroupKey, u32> = HashMap::new();
+    let mut groups = 0u32;
+    if let Some(b) = base {
+        for r in 0..b.prices.item.len() {
+            let i = b.prices.item[r].to_native() as usize;
+            let g = b.prices.group[r].to_native();
+            group_ids.insert(group_key(b.items.product_key[i].to_native(), b.items.id[i].to_native(), b.prices.weight_g[r].to_native()), g);
+            groups = groups.max(g + 1);
+        }
+    }
     for id in ids {
         let Some(s) = v.store(id)? else { continue };
         let row = f.stores.id.len() as u32;
@@ -365,9 +396,11 @@ pub fn build(v: &impl View, st: State, seq: u64, now: Time) -> Result<StateFile>
                 ps.min30.push(min30);
                 ps.max30.push(max30);
                 ps.sale_since.push(sale_since);
-                let gk = (it.product_key.map_or((1u8, it.id), |k| (0u8, u64::from(k.0))), p.weight_g.unwrap_or(-1.0).to_bits());
-                let next = group_ids.len() as u32;
-                ps.group.push(*group_ids.entry(gk).or_insert(next));
+                let g = *group_ids.entry(group_key(x.8, it.id, nan(p.weight_g))).or_insert_with(|| {
+                    groups += 1;
+                    groups - 1
+                });
+                ps.group.push(g);
             }
             f.items.prices.push(Run { start: price_start, len: f.prices.item.len() as u32 - price_start });
         }
@@ -383,7 +416,7 @@ pub fn build(v: &impl View, st: State, seq: u64, now: Time) -> Result<StateFile>
         x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)).then(x.2.cmp(&y.2)).then(x.3.cmp(&y.3))
     });
     f.order = order;
-    f.groups = group_ids.len() as u32;
+    f.groups = groups;
     for r in v.tax_rates(st)? {
         let tax = pack::Tax { city: t.id(r.city)?, layer: t.id(r.layer)?, applies_to: t.id(r.applies_to)?, rate: r.rate };
         f.tax.push(tax);
@@ -409,8 +442,9 @@ pub fn build(v: &impl View, st: State, seq: u64, now: Time) -> Result<StateFile>
             }
         }
     }
+    let unused = t.table.unused_share();
     f.strings = t.table.finish();
-    Ok(f)
+    Ok((f, unused))
 }
 
 #[cfg(test)]

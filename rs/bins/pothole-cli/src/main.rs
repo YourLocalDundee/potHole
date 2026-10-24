@@ -4,6 +4,7 @@
 //!   pothole-cli refresh SOURCE AREA DIR [ST]    one area's refresh into the store in DIR: dutchie, weedmaps, jane or
 //!                                              websites with a BBOX, leafly with STATE[/TOWN,...], registry with ST into the LMDB store in DIR (the Rust fetcher)
 //!   pothole-cli request AREA_ID DIR            asks fetcherd for one area's refresh now, as "Refresh now" does
+//!   pothole-cli pack-diff OLD NEW               how big a zstd --patch-from delta is for each column of two state files
 //!   pothole-cli probe                          which of net's clients each source answers (one request each, 5 s apart)
 //!   pothole-cli capture SOURCE BBOX OUT.gz     a source's raw answers for an area, for the parity tests
 //!                                              (dutchie, weedmaps, jane, leafly:STATE/TOWN, shopify:URL)
@@ -29,7 +30,8 @@ async fn main() {
         ["accuracy", dir] => accuracy(dir).await,
         ["request", id, dir] => request(id, dir),
         ["cameras", what, dir] => cameras(what, dir).await,
-        ["pack", st, dir, out, rest @ ..] => pack_state(st, dir, out, rest.first().copied()),
+        ["pack", st, dir, out, rest @ ..] => pack_state(st, dir, out, rest.first().copied(), rest.get(1).copied()),
+        ["pack-diff", old, new] => pack_diff(old, new),
         ["search", file, query, at, out] => search_file(file, query, at, out),
         ["refresh", source @ ("dutchie" | "weedmaps" | "jane" | "websites" | "leafly" | "registry"), area, dir, rest @ ..] => {
             refresh(source, area, dir, rest).await
@@ -84,7 +86,60 @@ async fn cameras(what: &str, dir: &str) {
 }
 
 /// A state file from the store (`pack OK DIR OUT [AT]`), as of AT (an ISO time) or now; prints its sizes.
-fn pack_state(st: &str, dir: &str, out: &str, at: Option<&str>) {
+/// Where a delta's bytes come from: each column of NEW compressed against the same column of OLD (zstd level 3, the
+/// old column as the reference prefix, as `zstd --patch-from` does), beside the column compressed on its own.
+fn pack_diff(old: &str, new: &str) {
+    let read = |p: &str| {
+        let bytes = pack::aligned(&std::fs::read(p).expect("can't read the file"));
+        rkyv::deserialize::<pack::StateFile, rkyv::rancor::Error>(pack::open(&bytes).expect("a state file")).expect("read")
+    };
+    let (a, b) = (read(old), read(new));
+    let patch = |reference: &[u8], data: &[u8]| -> usize {
+        let mut enc = zstd::stream::Encoder::with_ref_prefix(Vec::new(), 3, reference).expect("zstd");
+        let log = (usize::BITS - reference.len().max(data.len()).max(1024).leading_zeros()).clamp(10, 30);
+        enc.long_distance_matching(true).expect("zstd");
+        enc.window_log(log).expect("zstd");
+        enc.write_all(data).expect("zstd");
+        enc.finish().expect("zstd").len()
+    };
+    let mut rows: Vec<(String, usize, usize, usize)> = Vec::new();
+    macro_rules! cols {
+        ($($($p:ident).+),* $(,)?) => {$(
+            let one = |f: &pack::StateFile| {
+                let mut o = pack::StateFile::default();
+                o.$($p).+ = f.$($p).+.clone();
+                pack::write(&o).expect("write")
+            };
+            let (x, y) = (one(&a), one(&b));
+            rows.push((stringify!($($p).+).replace(' ', ""), y.len(), zstd::bulk::compress(&y, 3).expect("zstd").len(), patch(&x, &y)));
+        )*};
+    }
+    cols!(
+        strings.blob, strings.ends,
+        stores.id, stores.name, stores.address, stores.city, stores.zip, stores.phone, stores.lat_e6, stores.lon_e6,
+        stores.lat, stores.lon, stores.hours, stores.closed_days, stores.timezone, stores.license, stores.license_number,
+        stores.services, stores.website, stores.flags, stores.listings, stores.events, stores.deals, stores.menu_items,
+        stores.items,
+        items.id, items.store, items.source, items.source_item_id, items.name, items.brand, items.brand_lower,
+        items.product_type, items.kind, items.subtype, items.strain, items.strain_source, items.form, items.infused,
+        items.license, items.thc, items.thc_unit, items.thca, items.thc_mg, items.cbd, items.cbd_unit, items.item_url,
+        items.image_url, items.fetched_at, items.deal_title, items.deal_kind, items.product_key, items.flower_kind,
+        items.shelf, items.terpenes, items.prices,
+        prices.item, prices.tier, prices.price, prices.original, prices.on_sale, prices.label, prices.weight_g,
+        prices.weight_source, prices.price_per_g, prices.price_per_100mg, prices.flags, prices.auto_flags, prices.stock,
+        prices.tracked_since, prices.min30, prices.max30, prices.sale_since, prices.group,
+        spans, listings, deals, events, flags, terpenes, order, grid, tax, outline, cameras, suspected,
+    );
+    rows.sort_by_key(|r| std::cmp::Reverse(r.3));
+    let total: usize = rows.iter().map(|r| r.3).sum();
+    println!("{:<26} {:>10} {:>10} {:>10}", "column", "bytes", "zstd -3", "delta");
+    for (name, len, alone, delta) in &rows {
+        println!("{name:<26} {len:>10} {alone:>10} {delta:>10}");
+    }
+    println!("deltas added up: {total} bytes; {} -> {} items, {} -> {} prices", a.items.id.len(), b.items.id.len(), a.prices.item.len(), b.prices.item.len());
+}
+
+fn pack_state(st: &str, dir: &str, out: &str, at: Option<&str>, base: Option<&str>) {
     let st = model::State::parse(st).expect("a state code");
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     let at = at.map_or(model::Time(now), |a| store::save::parse_time(a).expect("an ISO time"));
@@ -92,7 +147,9 @@ fn pack_state(st: &str, dir: &str, out: &str, at: Option<&str>) {
     let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");
     let t = std::time::Instant::now();
     let r = store.read().expect("read");
-    let file = store::packing::build(&r, st, 1, at).expect("build");
+    let base = base.map(|p| pack::aligned(&std::fs::read(p).expect("can't read the base file")));
+    let base = base.as_deref().map(|b| pack::open(b).expect("a state file"));
+    let file = store::packing::build(&r, st, base.map_or(1, |b| b.seq.to_native() + 1), at, base).expect("build");
     let built = t.elapsed().as_secs_f64();
     let bytes = pack::write(&file).expect("write");
     std::fs::write(out, &bytes).expect("can't write the file");
