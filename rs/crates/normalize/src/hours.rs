@@ -3,7 +3,7 @@
 //! `WeekHours` holds minutes after local midnight, Sunday first. A close above 1440 means the store closes after
 //! midnight; an empty day is closed; a missing day means the source didn't say.
 
-use crate::js::{self, js_re};
+use crate::js::{self, js_re, string_of as js_string, truthy};
 use model::{Span, WeekHours};
 use serde_json::Value;
 
@@ -13,34 +13,6 @@ fn full_day(name: &str) -> Option<usize> {
     ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
         .iter()
         .position(|d| *d == name.to_lowercase())
-}
-
-/// JavaScript truthiness of a JSON value.
-fn truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        _ => true,
-    }
-}
-
-/// `String(v)` for a JSON value (undefined is a missing value).
-fn js_string(v: Option<&Value>) -> String {
-    match v {
-        None => "undefined".into(),
-        Some(Value::Null) => "null".into(),
-        Some(Value::Bool(b)) => b.to_string(),
-        Some(Value::Number(n)) => js::num_text(n.as_f64().unwrap_or(f64::NAN)),
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Array(a)) => a
-            .iter()
-            .map(|x| if x.is_null() { String::new() } else { js_string(Some(x)) })
-            .collect::<Vec<_>>()
-            .join(","),
-        Some(Value::Object(_)) => "[object Object]".into(),
-    }
 }
 
 /// "9:00am" -> 540, "12:00pm" -> 720, "19:00" -> 1140. None when it can't be read.

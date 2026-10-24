@@ -144,8 +144,13 @@ export async function fetchSpecials(store: Raw): Promise<SourceStore["deals"]> {
   const d = await gql<{ filteredSpecials: { specials: Raw[] } }>(SPECIALS_QUERY, {
     specialsFilter: { dispensaryId: store.id, current: true },
   });
+  return specialsToDeals(d.filteredSpecials?.specials ?? [], store);
+}
+
+/** Dutchie's specials for a store as potHole deals. */
+export function specialsToDeals(specials: Raw[], store: Raw): SourceStore["deals"] {
   const hybrid = storeLicense(store) === "hybrid";
-  return (d.filteredSpecials?.specials ?? []).filter((x) => x.active !== false && (x.menuDisplayName || x.name)).map((x) => {
+  return specials.filter((x) => x.active !== false && (x.menuDisplayName || x.name)).map((x) => {
     const title = String(x.menuDisplayName || x.name).trim();
     const info = classifyDeal(title, null, x.specialType === "bogo" ? "bogo" : null);
     const days = [...new Set<number>((x.isRecurring ? x.recurring?.days ?? [] : [])

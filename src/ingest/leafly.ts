@@ -25,7 +25,11 @@ export async function cityPage(stateSlug: string, town: string, page: number):
   Promise<{ stores: Raw[]; maxMiles: number; total: number | null }> {
   const url = `https://www.leafly.com/dispensaries/${stateSlug}${town ? `/${town}` : ""}${page > 1 ? `?page=${page}` : ""}`;
   const d = nextData(await getText(url));
-  const results = d?.props?.pageProps?.storeLocatorResults ?? {};
+  return storesOnPage(d?.props?.pageProps?.storeLocatorResults ?? {});
+}
+
+/** A city page's `storeLocatorResults` as its stores, how far they reach, and the total Leafly gives. */
+export function storesOnPage(results: Raw): { stores: Raw[]; maxMiles: number; total: number | null } {
   const data = results.data ?? {};
   // Sponsored and spotlight results are paid placements; they're tagged, never ranked higher.
   const stores: Raw[] = [

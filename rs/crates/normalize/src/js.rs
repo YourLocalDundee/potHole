@@ -1,7 +1,7 @@
 //! The bits of JavaScript behavior the TypeScript version leans on, so the port gives the same answers: its regex
 //! classes, `trim`, `Number(text)`, number printing, `Math.round` and string lengths in UTF-16 units.
 
-use regex::Regex;
+pub use regex::Regex;
 
 /// JavaScript's `\s` (and what `trim` removes), which differs a little from Unicode's White_Space.
 const SPACE: &str = r"\t\n\x0B\x0C\r \u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}";
@@ -56,8 +56,12 @@ pub fn re(pattern: &str, flags: &str) -> Regex {
                 };
                 match (in_class, negated) {
                     (true, false) => out.push_str(set),
-                    // A negated class inside a class ([^\S]) isn't used by the TypeScript patterns.
-                    (true, true) => panic!("negated \\{e} inside a class: {pattern}"),
+                    // Inside a class ([\s\S]) a negated set is a nested class, which Rust's regex takes.
+                    (true, true) => {
+                        out.push_str("[^");
+                        out.push_str(set);
+                        out.push(']');
+                    }
                     (false, false) => {
                         out.push('[');
                         out.push_str(set);
@@ -96,16 +100,18 @@ pub fn re(pattern: &str, flags: &str) -> Regex {
 }
 
 /// Compiles a JavaScript regex once, on first use.
+#[macro_export]
 macro_rules! js_re {
     ($pattern:expr) => {
-        js_re!($pattern, "")
+        $crate::js_re!($pattern, "")
     };
     ($pattern:expr, $flags:expr) => {{
-        static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| crate::js::re($pattern, $flags));
+        static RE: std::sync::LazyLock<$crate::js::Regex> =
+            std::sync::LazyLock::new(|| $crate::js::re($pattern, $flags));
         &*RE
     }};
 }
-pub(crate) use js_re;
+pub use js_re;
 
 /// `Math.round`: halves go up, toward positive infinity.
 pub fn round(x: f64) -> f64 {
@@ -174,6 +180,81 @@ pub fn num_text(n: f64) -> String {
     format!("{sign}{body}")
 }
 
+/// Every match of `re` the way a JavaScript global regex with a look-behind at its start finds them: a match whose
+/// text before it fails `allowed` is skipped, and the search goes on one character later.
+pub fn captures_not_after<'h>(re: &Regex, text: &'h str, allowed: impl Fn(&str) -> bool) -> Vec<regex::Captures<'h>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at <= text.len() {
+        let Some(m) = re.captures_at(text, at) else { break };
+        let whole = m.get(0).unwrap();
+        if allowed(&text[..whole.start()]) {
+            at = if whole.end() > whole.start() { whole.end() } else { whole.end() + 1 };
+            out.push(m);
+        } else {
+            at = whole.start() + text[whole.start()..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    out
+}
+
+/// JavaScript truthiness of a JSON value.
+pub fn truthy(v: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+/// Truthiness of a property that may be missing (undefined is falsy).
+pub fn truthy_at(v: Option<&serde_json::Value>) -> bool {
+    v.is_some_and(truthy)
+}
+
+/// `String(v)` for a JSON value; None is undefined.
+pub fn string_of(v: Option<&serde_json::Value>) -> String {
+    use serde_json::Value;
+    match v {
+        None => "undefined".into(),
+        Some(Value::Null) => "null".into(),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(Value::Number(n)) => num_text(n.as_f64().unwrap_or(f64::NAN)),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(a)) => a
+            .iter()
+            .map(|x| if x.is_null() { String::new() } else { string_of(Some(x)) })
+            .collect::<Vec<_>>()
+            .join(","),
+        Some(Value::Object(_)) => "[object Object]".into(),
+    }
+}
+
+/// `v ?? ""` then `String()`: missing and null are the empty string.
+pub fn string_or_empty(v: Option<&serde_json::Value>) -> String {
+    match v {
+        None | Some(serde_json::Value::Null) => String::new(),
+        x => string_of(x),
+    }
+}
+
+/// `Number(v)` for a JSON value; None is undefined (NaN).
+pub fn number_of(v: Option<&serde_json::Value>) -> f64 {
+    use serde_json::Value;
+    match v {
+        None => f64::NAN,
+        Some(Value::Null) => 0.0,
+        Some(Value::Bool(b)) => f64::from(u8::from(*b)),
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(f64::NAN),
+        Some(Value::String(s)) => number(s),
+        Some(a @ Value::Array(_)) => number(&string_of(Some(a))),
+        Some(Value::Object(_)) => f64::NAN,
+    }
+}
+
 /// `s.length`: UTF-16 code units.
 pub fn len16(s: &str) -> usize {
     s.encode_utf16().count()
@@ -217,5 +298,7 @@ mod tests {
         assert!(re(r"^\d+$", "").is_match("123") && !re(r"^\d+$", "").is_match("١٢٣"));
         assert!(re(r"[\s\-|]x", "").is_match("\u{FEFF}x"));
         assert_eq!(trim("\u{FEFF} a \u{A0}"), "a");
+        assert!(re(r"^[\s\S]*$", "").is_match("a\nb"));
+        assert!(re(r"^[^\D]+$", "").is_match("42") && !re(r"^[^\D]+$", "").is_match("4a"));
     }
 }

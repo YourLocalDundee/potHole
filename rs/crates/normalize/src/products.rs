@@ -108,23 +108,29 @@ pub struct Tier {
     pub weight_source: String,
 }
 
-/// A multipack listed at one piece's size ("5pk 0.5g" sold as 0.5 g) is usually priced for the pack, so its weight
-/// becomes the pack's; when that makes it implausibly cheap, the price is one piece's and the weight stays.
-pub fn pack_tier(mut tiers: Vec<Tier>, pack: Option<Pack>) -> Vec<Tier> {
-    let Some(pack) = pack else { return tiers };
-    if tiers.len() != 1 {
-        return tiers;
+/// What `packTier` does to an item's only tier: Some((weight, source)) when it changes it. A multipack listed at one
+/// piece's size ("5pk 0.5g" sold as 0.5 g) is usually priced for the pack, so its weight becomes the pack's; when that
+/// makes it implausibly cheap, the price is one piece's and the weight stays.
+pub fn pack_change(tier_count: usize, price: f64, weight_g: Option<f64>, pack: Option<Pack>) -> Option<(Option<f64>, String)> {
+    let pack = pack?;
+    let w = weight_g.filter(|w| *w != 0.0 && !w.is_nan())?;
+    if tier_count != 1 || (w - pack.piece_g).abs() >= 0.01 {
+        return None;
     }
-    let t = &mut tiers[0];
-    let Some(w) = t.weight_g.filter(|w| *w != 0.0 && !w.is_nan()) else { return tiers };
-    if (w - pack.piece_g).abs() >= 0.01 {
-        return tiers;
-    }
-    if t.price / pack.total_g < PACK_MIN_PRICE_PER_G {
-        t.weight_source = format!("one piece of a {}-pack (too cheap for the whole pack)", pack.count);
+    Some(if price / pack.total_g < PACK_MIN_PRICE_PER_G {
+        (weight_g, format!("one piece of a {}-pack (too cheap for the whole pack)", pack.count))
     } else {
-        t.weight_g = Some(pack.total_g);
-        t.weight_source = format!("multipack in name ({} × {} g)", pack.count, js::num_text(pack.piece_g));
+        (Some(pack.total_g), format!("multipack in name ({} × {} g)", pack.count, js::num_text(pack.piece_g)))
+    })
+}
+
+/// `packTier` on tiers of price, weight and weight source.
+pub fn pack_tier(mut tiers: Vec<Tier>, pack: Option<Pack>) -> Vec<Tier> {
+    if let Some(t) = tiers.first()
+        && let Some((w, source)) = pack_change(tiers.len(), t.price, t.weight_g, pack)
+    {
+        tiers[0].weight_g = w;
+        tiers[0].weight_source = source;
     }
     tiers
 }

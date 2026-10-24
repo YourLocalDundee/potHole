@@ -1,20 +1,99 @@
 //! Hand runs: one area, one store, explain-search, migrate.
 //!
-//!   pothole-cli probe    which of net's clients each source answers (one request each, 5 s apart)
+//!   pothole-cli probe                          which of net's clients each source answers (one request each, 5 s apart)
+//!   pothole-cli capture SOURCE BBOX OUT.gz     a source's raw answers for an area, for the parity tests
+//!                                              (dutchie, weedmaps, jane, leafly:STATE/TOWN)
+//!                                              (BBOX is minLat,minLon,maxLat,maxLon, as `npm run ingest` takes it)
 
 use net::{Body, Net};
 use serde_json::json;
+use std::io::Write;
 use std::time::Duration;
 
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        Some("probe") => probe().await,
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["probe"] => probe().await,
+        ["capture", source, bbox, out] => capture(source, bbox, out).await,
+        ["migrate", dir] => migrate(dir),
         _ => {
-            eprintln!("usage: pothole-cli probe");
+            eprintln!("usage: pothole-cli probe | capture SOURCE BBOX OUT.gz | migrate LMDB_DIR < pg_restore output");
             std::process::exit(2);
         }
+    }
+}
+
+/// The one-time import (PLAN-REWRITE.md milestone 5): `pg_restore --data-only -f -` of `store::migrate::TABLES`, in
+/// that order, on stdin. The check: each table's count in LMDB is the number of rows the dump had.
+fn migrate(dir: &str) {
+    let store = store::Store::open(std::path::Path::new(dir), 256 << 30).expect("can't open the store");
+    let input = std::io::BufReader::with_capacity(1 << 20, std::io::stdin().lock());
+    let report = store::migrate::import(&store, input).unwrap_or_else(|e| {
+        eprintln!("import failed: {e}");
+        std::process::exit(1);
+    });
+    let counts = store.read().and_then(|r| r.counts()).expect("counts");
+    let stored = [
+        ("stores", counts.stores), ("store_sources", counts.store_sources), ("menu_items", counts.items),
+        ("prices", counts.prices), ("price_history", counts.price_history), ("store_deals", counts.deals),
+    ];
+    println!("{:<14} {:>12} {:>12} {:>12}", "table", "in dump", "written", "in LMDB");
+    let mut all_match = true;
+    for (table, n) in stored {
+        let (read, wrote) = report.rows.get(table).copied().unwrap_or_default();
+        all_match &= read == n;
+        println!("{table:<14} {read:>12} {wrote:>12} {n:>12}{}", if read == n { "" } else { "  <- differs" });
+    }
+    println!("strings: {}", counts.strings);
+    for (kind, (n, examples)) in &report.problems {
+        println!("problem: {kind}: {n} (e.g. {})", examples.join(" | "));
+    }
+    println!("{}", if all_match { "every count matches the dump" } else { "COUNTS DIFFER" });
+}
+
+fn parse_bbox(s: &str) -> sources::Bbox {
+    let n: Vec<f64> = s.split(',').map(|x| x.trim().parse().expect("BBOX is minLat,minLon,maxLat,maxLon")).collect();
+    assert_eq!(n.len(), 4, "BBOX is minLat,minLon,maxLat,maxLon");
+    sources::Bbox { min_lat: n[0], min_lon: n[1], max_lat: n[2], max_lon: n[3] }
+}
+
+async fn capture(source: &str, bbox: &str, out: &str) {
+    let net = Net::new().expect("clients");
+    let t = std::time::Instant::now();
+    let bbox = parse_bbox(bbox);
+    let raw = match source {
+        "dutchie" => sources::dutchie::capture(&net, &bbox).await,
+        "weedmaps" => sources::weedmaps::capture(&net, &bbox).await,
+        "jane" => sources::jane::capture(&net, &bbox).await,
+        // leafly:STATE/TOWN, as Leafly's city pages name them (leafly:oklahoma/miami).
+        s if s.starts_with("leafly:") => {
+            let (state, town) = s["leafly:".len()..].split_once('/').unwrap_or((&s["leafly:".len()..], ""));
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+            sources::leafly::capture(&net, state, town, &bbox, now).await
+        }
+        _ => {
+            eprintln!("capture takes dutchie, weedmaps, jane or leafly:STATE/TOWN");
+            std::process::exit(2);
+        }
+    };
+    let raw = raw.unwrap_or_else(|e| {
+        eprintln!("capture failed: {e}");
+        std::process::exit(1);
+    });
+    let stores = raw["stores"].as_array().or(raw["listings"].as_array()).map_or(0, Vec::len);
+    let items: usize = raw["menus"].as_object().map_or(0, |m| {
+        m.values().filter_map(|v| v.as_array().or(v["items"].as_array())).map(Vec::len).sum()
+    });
+    let file = std::fs::File::create(out).expect("can't write OUT");
+    let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+    gz.write_all(serde_json::to_string(&raw).unwrap().as_bytes()).unwrap();
+    gz.finish().unwrap();
+    let failed = raw["failures"].as_object().map_or(0, |f| f.len());
+    println!("{source}: {stores} stores ({failed} failed), {items} products in {:.0} s, saved to {out}", t.elapsed().as_secs_f64());
+    for (id, e) in raw["failures"].as_object().into_iter().flatten() {
+        println!("  {id}: {}", e.as_str().unwrap_or(""));
     }
 }
 

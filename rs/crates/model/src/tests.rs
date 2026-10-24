@@ -54,40 +54,12 @@ fn codes_round_trip_and_skip_zero() {
 }
 
 #[test]
-fn pack_weight_sources_keep_their_numbers() {
-    for text in ["multipack in name (5 × 0.5 g)", "multipack in name (2 × 1 g)", "multipack in name (5 × 0.7 g)"] {
-        let (ws, n) = WeightSource::parse(text).unwrap();
-        let piece: f64 = text.split(" × ").nth(1).unwrap().trim_end_matches(" g)").parse().unwrap();
-        let p = Price {
-            tier: 1, cents: 2500, original_cents: None, on_sale: None, label: None,
-            weight_mg: Some(mg(piece * n.unwrap() as f64)), weight_source: Some(ws), pack_count: n,
-            name_weight_mg: None, stock: None,
-        };
-        assert_eq!(p.weight_source_text(), text);
-    }
+fn pack_weight_sources_read_their_numbers() {
+    let text = "multipack in name (5 × 0.5 g)";
+    assert_eq!(WeightSource::parse(text), Some((WeightSource::Multipack, Some(5))));
     let one = "one piece of a 28-pack (too cheap for the whole pack)";
     assert_eq!(WeightSource::parse(one), Some((WeightSource::OnePieceOfPack, Some(28))));
     assert_eq!(WeightSource::parse(""), None);
-}
-
-#[test]
-fn grams_print_like_javascript() {
-    assert_eq!(grams(500), "0.5");
-    assert_eq!(grams(28000), "28");
-    assert_eq!(grams(2830), "2.83");
-    assert_eq!(grams(1), "0.001");
-    assert_eq!(grams(875), "0.875");
-    assert_eq!(mg(0.7), 700);
-    assert_eq!(cents(29.99), 2999);
-}
-
-#[test]
-fn flag_text_matches_today() {
-    let p = Price {
-        tier: 1, cents: 1000, original_cents: None, on_sale: None, label: None, weight_mg: Some(2500),
-        weight_source: Some(WeightSource::SizeOption), pack_count: None, name_weight_mg: Some(500), stock: None,
-    };
-    assert_eq!(p.flags(), ["name says 0.5 g but price is for 2.5 g"]);
 }
 
 #[test]
@@ -107,22 +79,36 @@ fn bits_and_weekdays() {
     assert!(b.has(Service::Pickup) && b.has(Service::Curbside) && !b.has(Service::Delivery));
     let w = Weekdays::of([0, 6]);
     assert_eq!(w.days().collect::<Vec<_>>(), [0, 6]);
+    assert_eq!(e6(-94.880001), -94_880_001);
 }
 
 #[test]
 fn records_survive_rkyv() {
     let item = Item {
-        store_id: 7, source: Source::Dutchie, name: StrId(1), brand: Some(StrId(2)),
-        product_type: ProductType::Concentrates, subtype: None, strain: Some(StrainType::Hybrid),
+        id: 42, store_id: 7, source: Source::Dutchie, name: StrId(1), brand: Some(StrId(2)),
+        product_type: Some(ProductType::Concentrates), subtype: None, strain: Some(StrainType::Hybrid),
         strain_source: Some(StrainSource::Name), form: Some(Form::LiveRosin), infused: None,
-        thc: Some(Potency { value: 78.5, unit: PotencyUnit::Percent }), thc_mg: None, thca: None, cbd: None,
-        license: Some(License::Medical), product_key: StrId(3), catalog_id: None, item_url: None, image_url: None,
-        deal_title: None, pack_count: None, source_updated_at: Some(Time(1_761_000_000_000)),
+        thc: Some(Potency { value: 78.5, unit: Some(PotencyUnit::Percent) }), thc_mg: None, thca: None, cbd: None,
+        license: Some(License::Medical), product_key: Some(StrId(3)), catalog_id: None, item_url: None,
+        image_url: None,
+        name_parts: Some(NameParts {
+            brand: Some(StrId(2)), product: StrId(4), category: None, weight_g: Some(1.0), pack_count: None, confidence: 2,
+        }),
+        terpenes: Some(vec![Terpene { name: StrId(5), value: Some(0.8), unit: None }]),
+        deal_title: None, pack_count: None, source_updated_at: Some(Time(1_761_000_000_000)), first_seen_at: None,
         fetched_at: Time(1_761_000_000_000), removed_at: None,
     };
     let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&item).unwrap();
-    let back = rkyv::from_bytes::<Item, rkyv::rancor::Error>(&bytes).unwrap();
-    assert_eq!(back, item);
+    assert_eq!(rkyv::from_bytes::<Item, rkyv::rancor::Error>(&bytes).unwrap(), item);
+
+    // Today's odd values come back exactly: a price finer than a cent and a weight past u32 milligrams.
+    let price = Price {
+        tier: 1, price: 20.00005, original_price: None, on_sale: Some(false), label: None,
+        weight_g: Some(810_271_035_683.0), weight_source: Some(StrId(9)), price_per_g: None, price_per_100mg_thc: None,
+        flags: vec![], auto_flags: vec![StrId(3)], stock: Some(4),
+    };
+    let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&price).unwrap();
+    assert_eq!(rkyv::from_bytes::<Price, rkyv::rancor::Error>(&bytes).unwrap(), price);
 
     let mut hours = WeekHours::default();
     hours.days[1] = Some(vec![Span { open: 540, close: 1260 }]);
