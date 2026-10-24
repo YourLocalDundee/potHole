@@ -20,6 +20,20 @@ pub struct Args {
     pub skip_got_within_hours: Option<f64>,
     /// This source has refreshed the area before, so a new listing is a newly opened store.
     pub known_area: bool,
+    /// The stores fetched are spread over this many minutes (0: one after another).
+    pub spread_minutes: f64,
+}
+
+/// The time each store gets when an area's stores are spread out (`spreadMs`).
+fn spread_each(minutes: f64, stores: usize, skipping: usize) -> std::time::Duration {
+    std::time::Duration::from_secs_f64(minutes.max(0.0) * 60.0 / stores.saturating_sub(skipping).max(1) as f64)
+}
+
+/// Waits out the rest of a store's share of the spread, counted from when it started.
+async fn wait_spread(each: std::time::Duration, started: std::time::Instant) {
+    if !each.is_zero() {
+        tokio::time::sleep(each.saturating_sub(started.elapsed())).await;
+    }
 }
 
 #[derive(Debug, Default)]
@@ -159,7 +173,9 @@ pub async fn dutchie(net: &Net, store: &Store, args: &Args) -> Result<Summary, S
     if skipping > 0 {
         sum.say(format!("dutchie: {skipping} stores were got by a refresh in the last {} h, skipped", args.skip_got_within_hours.unwrap_or(0.0)));
     }
+    let each = spread_each(args.spread_minutes, stores.len(), skipping);
     for (n, s) in stores.iter().enumerate() {
+        let store_started = std::time::Instant::now();
         let sid = normalize::js::string_of(s.get("id"));
         let name = normalize::js::string_of(s.get("name"));
         let tag = format!("[{}/{}] {name}", n + 1, stores.len());
@@ -185,6 +201,7 @@ pub async fn dutchie(net: &Net, store: &Store, args: &Args) -> Result<Summary, S
                 sum.say(format!("  {tag} FAILED: {e}"));
             }
         }
+        wait_spread(each, store_started).await;
     }
     let seen: Vec<String> = all.iter().map(|s| normalize::js::string_of(s.get("id"))).collect();
     let mut w = store.write().map_err(|e| e.to_string())?;
@@ -267,6 +284,11 @@ pub async fn weedmaps(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
         let r = store.read().map_err(|e| e.to_string())?;
         (known_brands(&r).map_err(|e| e.to_string())?, got_recently(&r, Source::Weedmaps, args.skip_got_within_hours, started).map_err(|e| e.to_string())?)
     };
+    let skipping = listings.iter().filter(|l| got.contains_key(&normalize::js::string_of(l.get("id")))).count();
+    if skipping > 0 {
+        sum.say(format!("weedmaps: {skipping} stores were got by a refresh in the last {} h, skipped", args.skip_got_within_hours.unwrap_or(0.0)));
+    }
+    let each = spread_each(args.spread_minutes, listings.len(), skipping);
     // Weedmaps' own deals, by store. When the feed can't be read, stores keep their last feed deals.
     let feed: Option<HashMap<String, Vec<sources::SourceDeal>>> = match sources::weedmaps::fetch_deals(net, &args.bbox).await {
         Ok(deals) => {
@@ -286,6 +308,7 @@ pub async fn weedmaps(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
         }
     };
     for (n, l) in listings.iter().enumerate() {
+        let store_started = std::time::Instant::now();
         net.check_open("https://weedmaps.com/").map_err(|e| e.to_string())?;
         let sid = normalize::js::string_of(l.get("id"));
         let name = normalize::js::string_of(l.get("name"));
@@ -370,6 +393,7 @@ pub async fn weedmaps(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
                 sum.say(format!("  {tag} FAILED: {e}"));
             }
         }
+        wait_spread(each, store_started).await;
     }
     // Stores listed here before but not now: count toward "closed".
     let seen: Vec<String> = all.iter().map(|l| normalize::js::string_of(l.get("id"))).collect();
@@ -1133,6 +1157,13 @@ fn save_text(v: &serde_json::Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spread() {
+        assert_eq!(spread_each(30.0, 70, 10), std::time::Duration::from_secs(30));
+        assert_eq!(spread_each(30.0, 5, 5), std::time::Duration::from_secs(1800));
+        assert!(spread_each(0.0, 70, 0).is_zero());
+    }
 
     #[test]
     fn leafly_slugs() {

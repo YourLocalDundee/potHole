@@ -7,6 +7,8 @@
 //! - `POTHOLE_SCHEDULE`: "off" runs only areas someone asked for.
 //! - `POTHOLE_STATUS`: where the status page listens (default 127.0.0.1:8390).
 //! - `POTHOLE_AREAS`: refresh only these area ids (comma-separated), for trying it on a few small areas.
+//! - `POTHOLE_SPREAD_MINUTES`: a scheduled Dutchie or Weedmaps refresh spreads its stores over this many minutes
+//!   (default 30, the `spreadMinutes` setting's default).
 //! - `POTHOLE_BACKUP_DIR`: where the daily compacted copies go (none when unset); the newest 14 are kept.
 
 use model::{Source, Time};
@@ -53,6 +55,7 @@ struct App {
     parallel: usize,
     schedule_on: bool,
     only: Option<Vec<u32>>,
+    spread_minutes: f64,
 }
 
 #[tokio::main]
@@ -68,6 +71,7 @@ async fn main() {
         state: Mutex::default(),
         parallel: std::env::var("POTHOLE_REFRESH_PARALLEL").ok().and_then(|v| v.parse().ok()).unwrap_or(3).max(1),
         schedule_on: std::env::var("POTHOLE_SCHEDULE").map_or(true, |v| v != "off"),
+        spread_minutes: std::env::var("POTHOLE_SPREAD_MINUTES").ok().and_then(|v| v.parse().ok()).unwrap_or(30.0),
         only: std::env::var("POTHOLE_AREAS").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()),
     });
     let status_addr = std::env::var("POTHOLE_STATUS").unwrap_or_else(|_| "127.0.0.1:8390".into());
@@ -195,7 +199,8 @@ async fn refresh_area(app: &App, d: schedule::Due) -> Result<(), String> {
         },
         _ => match bbox_of(&d.args) {
             Some(bbox) => {
-                let args = store::run::Args { bbox, in_state, no_menus, skip_got_within_hours: skip, known_area };
+                let spread_minutes = d.spread_minutes(app.spread_minutes);
+                let args = store::run::Args { bbox, in_state, no_menus, skip_got_within_hours: skip, known_area, spread_minutes };
                 match source {
                     Source::Dutchie => store::run::dutchie(&app.net, &app.store, &args).await,
                     Source::Weedmaps => store::run::weedmaps(&app.net, &app.store, &args).await,
