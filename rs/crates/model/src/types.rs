@@ -226,6 +226,24 @@ archived! {
         pub log: StrId,
     }
 
+    /// `accuracy_checks`: a random store's menu (or a town's stores) against a fresh copy from the source.
+    pub struct AccuracyCheck {
+        pub checked_at: Time,
+        /// "store" or "town".
+        pub kind: StrId,
+        pub source: Source,
+        pub store_id: Option<u32>,
+        pub label: StrId,
+        pub matched: u32,
+        pub missing: u32,
+        pub extra: u32,
+        pub price_diff: u32,
+        pub changed: u32,
+        pub score: Option<f64>,
+        /// The mismatches kept for the Data screen, as JSON text.
+        pub samples: StrId,
+    }
+
     /// `source_pauses`: a source resting after its site refused potHole.
     pub struct Pause {
         pub until: Time,

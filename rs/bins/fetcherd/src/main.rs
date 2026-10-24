@@ -1,5 +1,5 @@
-//! minime service: the refresh schedule (`src/server/scheduler.ts`), with the price flags after each refresh. Backups,
-//! accuracy checks and the camera loads are still to come (PLAN-REWRITE.md milestone 6).
+//! minime service: the refresh schedule (`src/server/scheduler.ts`), with the price flags after each refresh, the daily
+//! backups and the daily accuracy checks. The camera loads are still to come (PLAN-REWRITE.md milestone 6).
 //!
 //! Settings from the environment:
 //! - `POTHOLE_LMDB`: the store's folder (default /data/lmdb).
@@ -28,6 +28,9 @@ const HOUSEKEEPING: Duration = Duration::from_secs(5 * 60);
 const SNAPSHOT_DAYS: i32 = 7;
 const BACKUP_EVERY: Duration = Duration::from_secs(24 * 3600);
 const BACKUPS_KEPT: usize = 14;
+/// The first accuracy checks wait this long after a start, then run a day after the last ones (`src/server/accuracy.ts`).
+const ACCURACY_FIRST: Duration = Duration::from_secs(3600);
+const ACCURACY_EVERY_MS: i64 = 24 * 3_600_000;
 
 fn now() -> Time {
     Time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64)
@@ -70,6 +73,10 @@ async fn main() {
     let status_addr = std::env::var("POTHOLE_STATUS").unwrap_or_else(|_| "127.0.0.1:8390".into());
     tokio::spawn(status_page(app.clone(), status_addr));
     tokio::spawn(housekeeping(app.clone()));
+    // Trying it on a few areas (POTHOLE_AREAS) or with the schedule off: no checks against live menus elsewhere.
+    if app.schedule_on && app.only.is_none() {
+        tokio::spawn(accuracy(app.clone()));
+    }
     eprintln!("fetcherd: store {dir}, {} at once, schedule {}", app.parallel, if app.schedule_on { "on" } else { "off" });
     loop {
         if let Err(e) = tick(&app) {
@@ -259,6 +266,25 @@ async fn housekeeping(app: Arc<App>) {
             && let Err(err) = backup(&app.store, dir)
         {
             eprintln!("fetcherd: backup failed: {err}");
+        }
+        tokio::time::sleep(HOUSEKEEPING).await;
+    }
+}
+
+/// The daily accuracy checks: 10 random stores and a town against fresh copies from their sources.
+async fn accuracy(app: Arc<App>) {
+    tokio::time::sleep(ACCURACY_FIRST).await;
+    loop {
+        let last = app.store.read().and_then(|r| r.accuracy_checks(1)).map(|c| c.first().map(|c| c.checked_at.0));
+        match last {
+            Ok(last) if last.is_none_or(|t| now().0 - t >= ACCURACY_EVERY_MS) => {
+                let log = |line: &str| eprintln!("fetcherd: {line}");
+                if let Err(err) = store::accuracy::run_checks(&app.net, &app.store, now(), &log).await {
+                    eprintln!("fetcherd: accuracy checks failed: {err}");
+                }
+            }
+            Ok(_) => {}
+            Err(err) => eprintln!("fetcherd: accuracy checks: {err}"),
         }
         tokio::time::sleep(HOUSEKEEPING).await;
     }

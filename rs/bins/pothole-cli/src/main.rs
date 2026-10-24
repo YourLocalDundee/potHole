@@ -25,6 +25,7 @@ async fn main() {
         ["registry", rest @ ..] => registry(rest).await,
         ["dump", source, dir] => dump(source, dir),
         ["check-flags", st, at, dir] => check_flags(st, at, dir),
+        ["accuracy", dir] => accuracy(dir).await,
         ["refresh", source @ ("dutchie" | "weedmaps" | "jane" | "websites" | "leafly" | "registry"), area, dir, rest @ ..] => {
             refresh(source, area, dir, rest).await
         }
@@ -33,6 +34,16 @@ async fn main() {
             std::process::exit(2);
         }
     }
+}
+
+/// One round of the daily accuracy checks, written to the store as fetcherd would.
+async fn accuracy(dir: &str) {
+    let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
+    let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");
+    let net = Net::new().expect("clients");
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let log = |l: &str| println!("{l}");
+    store::accuracy::run_checks(&net, &store, model::Time(at), &log).await.expect("checks");
 }
 
 /// Each state's license list as the Rust reader gives it, for the live check against scripts/parity-registry.ts.

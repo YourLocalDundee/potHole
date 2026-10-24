@@ -17,11 +17,13 @@
 //! - `websites`: store id to the last look at the store's website (`model::Website`).
 //! - `areas`: refresh area id (u32) to `model::RefreshArea`. `runs`: run id (u32) to `model::Run`. `pauses`: source
 //!   code to `model::Pause`. `state_use`: state code to when someone last searched it (i64 ms).
+//! - `accuracy`: check time (i64, sign flipped) + a counter to `model::AccuracyCheck`.
 //! - `strings`: string id (u32) to the text; `string_ids`: the text's xxh3-128 hash to its id.
 //! - `meta`: the format version and the id counters.
 //!
 //! One writer owns all writes (`Writer`); readers open their own read transactions. Both read through `View`.
 
+pub mod accuracy;
 pub mod copy;
 pub mod flags;
 pub mod migrate;
@@ -90,12 +92,13 @@ pub struct Dbs {
     runs: Db,
     pauses: Db,
     state_use: Db,
+    accuracy: Db,
     strings: Db,
     string_ids: Db,
     meta: Db,
 }
 
-const DB_COUNT: u32 = 24;
+const DB_COUNT: u32 = 25;
 
 pub struct Store {
     env: Env,
@@ -259,6 +262,7 @@ impl Store {
             runs: db("runs")?,
             pauses: db("pauses")?,
             state_use: db("state_use")?,
+            accuracy: db("accuracy")?,
             strings: db("strings")?,
             string_ids: db("string_ids")?,
             meta: db("meta")?,
@@ -567,6 +571,18 @@ pub trait View {
         Ok(out)
     }
 
+    /// The newest accuracy checks first, up to `n`.
+    fn accuracy_checks(&self, n: usize) -> Result<Vec<model::AccuracyCheck>> {
+        let mut out = Vec::new();
+        for kv in self.dbs().accuracy.rev_iter(self.txn())? {
+            out.push(decode(kv?.1)?);
+            if out.len() >= n {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
     fn pause(&self, source: Source) -> Result<Option<model::Pause>> {
         self.dbs().pauses.get(self.txn(), &[source.code()])?.map(decode).transpose()
     }
@@ -808,6 +824,14 @@ impl Writer<'_> {
             Some((k, _)) => u32::from_be_bytes(k.try_into().unwrap_or([0; 4])) + 1,
             None => 1,
         })
+    }
+
+    pub fn add_accuracy_check(&mut self, c: &model::AccuracyCheck) -> Result<()> {
+        let seq = self.next[3];
+        self.next[3] += 1;
+        let k = [&time_bytes(c.checked_at)[..], &seq.to_be_bytes()].concat();
+        self.dbs.accuracy.put(&mut self.txn, &k, &encode(c)?)?;
+        Ok(())
     }
 
     pub fn put_pause(&mut self, source: Source, p: Option<&model::Pause>) -> Result<()> {
