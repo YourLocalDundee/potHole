@@ -17,6 +17,7 @@ const HAND = [
   "cheaper than 15/g", "less than 9 a gram", "sugar cones", "Cookies Gary Payton", "O.G. Kush", "GG#4 smalls",
   "ground flower without trim", "not infused edibles", "craft mids", "mid-shelf premium", "", "   ", "日本 vape",
   "ſativa", "Indicas", "joints & blunts", "under 10 per g", "under$10/g", "show me the price of any wax",
+  "1.7g", "2.5g", "10.5g", "1.28g", "13.5g", "1.14g", "eighth 3.5g", "3.5.5g", "a 3.5g eighth",
 ];
 
 const PIECES = [

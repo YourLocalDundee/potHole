@@ -33,12 +33,13 @@ const TYPE_WORDS: [RegExp, string][] = [
   [/\b(?:flower|buds?|eighths?|ounces?|zips?|quarters?)\b/i, "Flower"],
 ];
 
+// None starts inside a number: "3.5g" isn't ".5g" (half a gram), nor "1.7g" "7g" (2026-10-25).
 const SIZE_WORDS: [RegExp, number][] = [
-  [/\b(?:half\s*(?:a\s*)?gram|\.5\s*g|0\.5\s*g)\b/i, 0.5],
-  [/\b(?:eighths?|1\/8(?:\s*oz)?|3\.5\s*g)\b/i, 3.5],
-  [/\b(?:quarters?|1\/4(?:\s*oz)?|7\s*g)\b/i, 7],
-  [/\b(?:half\s*(?:an?\s*)?(?:oz|ounce)|1\/2\s*oz|14\s*g)\b/i, 14],
-  [/\b(?:ounces?|zips?|1\s*oz|28\s*g)\b/i, 28],
+  [/(?<![\d.])\b(?:half\s*(?:a\s*)?gram|\.5\s*g|0\.5\s*g)\b/i, 0.5],
+  [/(?<![\d.])\b(?:eighths?|1\/8(?:\s*oz)?|3\.5\s*g)\b/i, 3.5],
+  [/(?<![\d.])\b(?:quarters?|1\/4(?:\s*oz)?|7\s*g)\b/i, 7],
+  [/(?<![\d.])\b(?:half\s*(?:an?\s*)?(?:oz|ounce)|1\/2\s*oz|14\s*g)\b/i, 14],
+  [/(?<![\d.])\b(?:ounces?|zips?|1\s*oz|28\s*g)\b/i, 28],
   [/(?<![\d.])(?:1\s*g|one\s+gram|a\s+gram)\b/i, 1],
   [/(?<![\d.])2\s*g\b/i, 2],
 ];

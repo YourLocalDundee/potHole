@@ -114,19 +114,20 @@ const TYPE_WORDS: [(&str, &str); 7] = [
     (r"\b(?:flower|buds?|eighths?|ounces?|zips?|quarters?)\b", "Flower"),
 ];
 
-/// The sizes; `true` when the pattern starts with `(?<![\d.])`, which is checked by hand.
-const SIZE_WORDS: [(&str, f64, bool); 7] = [
-    (r"\b(?:half\s*(?:a\s*)?gram|\.5\s*g|0\.5\s*g)\b", 0.5, false),
-    (r"\b(?:eighths?|1\/8(?:\s*oz)?|3\.5\s*g)\b", 3.5, false),
-    (r"\b(?:quarters?|1\/4(?:\s*oz)?|7\s*g)\b", 7.0, false),
-    (r"\b(?:half\s*(?:an?\s*)?(?:oz|ounce)|1\/2\s*oz|14\s*g)\b", 14.0, false),
-    (r"\b(?:ounces?|zips?|1\s*oz|28\s*g)\b", 28.0, false),
-    (r"(?:1\s*g|one\s+gram|a\s+gram)\b", 1.0, true),
-    (r"2\s*g\b", 2.0, true),
+/// The sizes. Each pattern starts with `(?<![\d.])`, checked by hand: none starts inside a number, so "3.5g" isn't
+/// ".5g" (half a gram), nor "1.7g" "7g" (2026-10-25).
+const SIZE_WORDS: [(&str, f64); 7] = [
+    (r"\b(?:half\s*(?:a\s*)?gram|\.5\s*g|0\.5\s*g)\b", 0.5),
+    (r"\b(?:eighths?|1\/8(?:\s*oz)?|3\.5\s*g)\b", 3.5),
+    (r"\b(?:quarters?|1\/4(?:\s*oz)?|7\s*g)\b", 7.0),
+    (r"\b(?:half\s*(?:an?\s*)?(?:oz|ounce)|1\/2\s*oz|14\s*g)\b", 14.0),
+    (r"\b(?:ounces?|zips?|1\s*oz|28\s*g)\b", 28.0),
+    (r"(?:1\s*g|one\s+gram|a\s+gram)\b", 1.0),
+    (r"2\s*g\b", 2.0),
 ];
 
 static TYPE_RES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| TYPE_WORDS.iter().map(|(p, t)| (js::re(p, "i"), *t)).collect());
-static SIZE_RES: LazyLock<Vec<(Regex, f64, bool)>> = LazyLock::new(|| SIZE_WORDS.iter().map(|(p, g, lb)| (js::re(p, "i"), *g, *lb)).collect());
+static SIZE_RES: LazyLock<Vec<(Regex, f64)>> = LazyLock::new(|| SIZE_WORDS.iter().map(|(p, g)| (js::re(p, "i"), *g)).collect());
 static STRAIN_RES: LazyLock<Vec<(Regex, &'static str)>> =
     LazyLock::new(|| ["Indica", "Sativa", "Hybrid"].into_iter().map(|t| (js::re(&format!(r"\b{t}s?\b"), "i"), t)).collect());
 
@@ -272,10 +273,9 @@ pub fn parse(input: &str) -> Parsed {
             }
         }
     }
-    for (re, g, look_behind) in SIZE_RES.iter() {
+    for (re, g) in SIZE_RES.iter() {
         // These patterns have no group, so what's taken is the whole match.
-        let m = if *look_behind { s.take_not_after(re, not_after("0123456789.")) } else { s.take(re) };
-        let Some(whole) = m else { continue };
+        let Some(whole) = s.take_not_after(re, not_after("0123456789.")) else { continue };
         out.sizes_g.get_or_insert_with(Vec::new).push(*g);
         // "eighth", "ounce" and "quarter" also say flower.
         if js_re!("eighth|ounce|zip|quarter", "i").is_match(&whole) && out.product_types.is_none() {
@@ -337,9 +337,11 @@ mod tests {
         // The look-ahead backs off to the whole number.
         assert_eq!(parse("under 2.5%").max_price, Some(2.0));
         assert_eq!(parse("under 25%").max_price, None);
-        // As in the TypeScript, ".5g" inside "3.5g" is read as half a gram and the 3 is left as text.
+        // A size doesn't start inside a number.
         let p = parse("blue dream 3.5g");
-        assert_eq!((p.sizes_g, p.text.as_deref()), (Some(vec![0.5]), Some("blue dream 3")));
+        assert_eq!((p.sizes_g, p.text.as_deref()), (Some(vec![3.5]), Some("blue dream")));
+        assert_eq!(parse("1.7g").sizes_g, Some(vec![1.7]));
+        assert_eq!(parse("2.5g").sizes_g, Some(vec![2.5]));
         assert_eq!(parse("find me some Blue Dream").text.as_deref(), Some("Blue Dream"));
         assert_eq!(parse("21g").sizes_g, Some(vec![21.0]));
     }
