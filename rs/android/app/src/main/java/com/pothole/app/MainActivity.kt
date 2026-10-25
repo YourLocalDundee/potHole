@@ -186,8 +186,17 @@ class MainActivity : Activity() {
             Mode.FREEHAND -> {}
             Mode.MOVE -> {
                 val hit = m.queryRenderedFeatures(m.projection.toScreenLocation(at), "stores-dot").firstOrNull() ?: return false
-                status.text = listOf(hit.getStringProperty("name"), hit.getStringProperty("label"), hit.getStringProperty("matches"))
-                    .filter { !it.isNullOrEmpty() }.joinToString(" · ")
+                val id = hit.getNumberProperty("id").toInt()
+                val about = listOf(hit.getStringProperty("label"), hit.getStringProperty("matches")).filter { !it.isNullOrEmpty() }.joinToString(" · ")
+                AlertDialog.Builder(this).setTitle(hit.getStringProperty("name")).setMessage(about)
+                    .setPositiveButton("Only this store") { _, _ -> filters["storeIds"] = Filter.Ids(listOf(id)); showFilterCount(); search() }
+                    .setNeutralButton("Hide store") { _, _ ->
+                        val hidden = (filters["excludeStoreIds"] as? Filter.Ids)?.values.orEmpty()
+                        filters["excludeStoreIds"] = Filter.Ids(hidden + id)
+                        showFilterCount()
+                        search()
+                    }
+                    .setNegativeButton("Close", null).show()
             }
         }
         return true
@@ -299,6 +308,7 @@ class MainActivity : Activity() {
             Feature.fromGeometry(Point.fromLngLat(p.lon, p.lat)).apply {
                 addStringProperty("color", String.format("#%06X", p.argb and 0xFFFFFF))
                 addStringProperty("name", p.name)
+                addNumberProperty("id", p.id)
                 addStringProperty("label", p.label)
                 addStringProperty("matches", "${p.matches} matches")
             }
@@ -364,13 +374,25 @@ class MainActivity : Activity() {
         }.onFailure { status.text = it.message }
     }
 
+    /** A row as today's results show it: M or R, the product, size and stock, the price (was, per gram, after tax),
+     *  the typical price nearby, the store and source with its trust, the deal's reasons and any notes. */
     private fun line(r: Row): String {
         fun money(x: Double) = String.format(Locale.US, "$%.2f", x)
+        val who = when (r.license) { "medical" -> "M · "; "recreational" -> "R · "; else -> "" }
         val size = r.label.ifEmpty { if (r.weightG.isNaN()) "" else String.format(Locale.US, "%s g", r.weightG) }
-        val perG = if (r.pricePerG.isNaN()) "" else " (${money(r.pricePerG)}/g)"
+        val stock = when { r.stock == 0L -> " · sold out"; r.stock in 1..5 -> " · ${r.stock} left"; else -> "" }
+        val thc = if (r.thc.isNaN()) "" else String.format(Locale.US, " · THC %s%s", r.thc, if (r.thcUnit == "percent") "%" else " ${r.thcUnit}")
+        val was = if (!r.original.isNaN() && r.original > r.effPrice) " was ${money(r.original)}" else ""
+        val perG = if (r.pricePerG.isNaN()) "" else " · ${money(r.pricePerG)}/g"
+        val tax = if (r.afterTax.isNaN()) "" else " · ${money(r.afterTax)} after tax"
+        val typical = if (r.typicalPerG.isNaN()) "" else " · typical ${money(r.typicalPerG)}/g"
         val others = if (r.groupOffers > 1) "\n${r.groupOffers} offers at ${r.groupStores} stores" else ""
         val brand = if (r.brand.isEmpty()) "" else "${r.brand} · "
-        return "${r.name}\n$brand$size  ${money(r.effPrice)}$perG\n${r.store}, ${r.city} · ${r.miles} mi · ${r.source}$others"
+        val trust = if (r.trust.isNaN()) "" else String.format(Locale.US, " · trust %.0f%%", r.trust)
+        val reasons = if (r.reasons.isEmpty()) "" else "\n${r.reasons}"
+        val notes = if (r.notes.isEmpty()) "" else "\nNotes: ${r.notes}"
+        return "$who${r.name}\n$brand$size$stock$thc\n${money(r.effPrice)}$was$perG$tax$typical\n" +
+            "${r.store}, ${r.city} · ${r.miles} mi · ${r.source}$trust$others$reasons$notes"
     }
 
     // ---- the Filters dialog ----

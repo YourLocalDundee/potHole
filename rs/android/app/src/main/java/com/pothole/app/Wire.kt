@@ -45,7 +45,9 @@ fun readStates(answer: ByteArray): Result<List<Kept>> {
 data class Row(
     val name: String, val brand: String, val store: String, val city: String, val weightG: Double, val label: String,
     val price: Double, val effPrice: Double, val pricePerG: Double, val miles: Double, val source: String,
-    val groupOffers: Int, val groupStores: Int,
+    val groupOffers: Int, val groupStores: Int, val itemId: Long, val storeId: Int, val original: Double, val afterTax: Double,
+    val typicalPerG: Double, val trust: Double, val license: String, val thc: Double, val thcUnit: String, val stock: Long,
+    val reasons: String, val notes: String,
 )
 
 /** A store's pin, coloured by Rust from its cheapest matching price per gram. */
@@ -132,7 +134,10 @@ object Search {
         val (offers, stores) = r.u32() to r.u32()
         val (ms, sq) = r.f64() to r.f64()
         val rows = List(r.u32()) {
-            Row(r.text(), r.text(), r.text(), r.text(), r.f64(), r.text(), r.f64(), r.f64(), r.f64(), r.f64(), r.text(), r.u32(), r.u32())
+            Row(
+                r.text(), r.text(), r.text(), r.text(), r.f64(), r.text(), r.f64(), r.f64(), r.f64(), r.f64(), r.text(), r.u32(), r.u32(),
+                r.i64(), r.u32(), r.f64(), r.f64(), r.f64(), r.f64(), r.text(), r.f64(), r.text(), r.i64(), r.text(), r.text(),
+            )
         }
         val pins = List(r.u32()) { Pin(r.u32(), r.f64(), r.f64(), r.text(), r.u32(), r.u32(), r.text()) }
         val facets = (0 until r.u32()).associate { r.text() to List(r.u32()) { Choice(r.text(), r.u32(), r.text()) } }
