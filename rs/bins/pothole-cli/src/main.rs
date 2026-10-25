@@ -6,6 +6,8 @@
 //!   pothole-cli request AREA_ID DIR            asks fetcherd for one area's refresh now, as "Refresh now" does
 //!   pothole-cli pack-diff OLD NEW               how big a zstd --patch-from delta is for each column of two state files
 //!   pothole-cli check-states DIR               checks packd's folder as a phone would: every hash, every delta applied
+//!   pothole-cli trend DAY DIR                  one Central-time day's price trend (YYYY-MM-DD), worked out, as JSON lines
+//!   pothole-cli weedbuddy DIR                  loads WeedBuddy's medians now, as fetcherd does weekly, and lists them
 //!   pothole-cli probe                          which of net's clients each source answers (one request each, 5 s apart)
 //!   pothole-cli capture SOURCE BBOX OUT.gz     a source's raw answers for an area, for the parity tests
 //!                                              (dutchie, weedmaps, jane, leafly:STATE/TOWN, shopify:URL)
@@ -33,6 +35,8 @@ async fn main() {
         ["merge", from, to, dir] => merge(Some((from, to)), None, dir),
         ["unmerge", from, dir] => merge(None, Some(from), dir),
         ["merges", dir] => merge(None, None, dir),
+        ["trend", day, dir] => trend(day, dir),
+        ["weedbuddy", dir] => weedbuddy(dir).await,
         ["cameras", what, dir] => cameras(what, dir).await,
         ["pack", st, dir, out, rest @ ..] => pack_state(st, dir, out, rest.first().copied(), rest.get(1).copied()),
         ["pack-diff", old, new] => pack_diff(old, new),
@@ -65,6 +69,34 @@ fn request(id: &str, dir: &str) {
 
 /// The Products screen's merges by hand: `merge FROM TO` makes product key FROM the same product as TO, `unmerge FROM`
 /// undoes it, and `merges` lists them. packd builds every state's file again after a change.
+fn trend(day: &str, dir: &str) {
+    let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
+    let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");
+    let day: jiff::civil::Date = day.parse().expect("a day as YYYY-MM-DD");
+    let t = std::time::Instant::now();
+    let rows = store.read().and_then(|r| store::trend::day_rows(&r, store::trend::day_number(day))).expect("the trend");
+    for (st, cat, d) in rows {
+        let row = json!({
+            "state": st.map_or("US", model::State::usps), "category": store::trend::CATEGORIES[cat as usize],
+            "items": d.items, "up": d.up, "down": d.down, "log_paid": d.log_paid, "log_shelf": d.log_shelf,
+        });
+        println!("{row}");
+    }
+    eprintln!("{day} in {:.1} s", t.elapsed().as_secs_f64());
+}
+
+async fn weedbuddy(dir: &str) {
+    let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
+    let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");
+    let net = Net::new().expect("client");
+    let now = model::Time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64);
+    eprintln!("{}", store::trend::load_weedbuddy(&net, &store, now).await.unwrap_or_else(|e| e));
+    for (source, st, city, size, m) in store.read().and_then(|r| r.outside_medians()).expect("medians") {
+        let as_of = jiff::Timestamp::from_millisecond(m.as_of.0).map(|t| t.to_string()[..10].to_owned()).unwrap_or_default();
+        println!("{}", json!({ "source": source, "state": st.usps(), "city": city, "size": size, "median": m.median, "sample": m.sample, "as_of": as_of }));
+    }
+}
+
 fn merge(merge: Option<(&str, &str)>, unmerge: Option<&str>, dir: &str) {
     let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
     let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");

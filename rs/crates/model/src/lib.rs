@@ -11,7 +11,7 @@ pub use codes::{
 };
 pub use geo::Outline;
 pub use states::State;
-pub use types::{
+pub use types::{OutsideMedian, TrendDay, 
     e6, Deal, Event, Item, NameParts, Potency, Price, PricePoint, Span, Store, StoreSource, StrId, Terpene, Time, WeekHours,
     AccuracyCheck, Camera, CameraCell, SuspectedCamera, TaxRate, Pause, RefreshArea, Run, Website, Weekdays,
 };

@@ -226,6 +226,25 @@ archived! {
         pub log: StrId,
     }
 
+    /// `price_index`: how the prices of the same items moved over one Central-time day, for a state (or the whole US)
+    /// and a category (`src/server/price-index.ts`): the average log change of what's paid and of the regular price.
+    pub struct TrendDay {
+        /// Prices that existed the whole day.
+        pub items: u32,
+        pub up: u32,
+        pub down: u32,
+        pub log_paid: f64,
+        pub log_shelf: f64,
+    }
+
+    /// `outside_medians`: another site's published median price (WeedBuddy's open dataset), to check potHole's against.
+    pub struct OutsideMedian {
+        pub as_of: Time,
+        pub median: f64,
+        pub sample: Option<u32>,
+        pub loaded_at: Time,
+    }
+
     /// `accuracy_checks`: a random store's menu (or a town's stores) against a fresh copy from the source.
     pub struct AccuracyCheck {
         pub checked_at: Time,

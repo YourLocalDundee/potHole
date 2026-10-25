@@ -21,6 +21,8 @@
 //! - `camera_cells`: the 0.25° square (lat and lon square, i16 each, sign bit flipped) to its OpenStreetMap cameras
 //!   (`model::CameraCell`). `suspected_cameras`: the square + the network id to `model::SuspectedCamera`.
 //! - `tax_rates`: state code + city + 0 + layer + 0 + applies to, to `model::TaxRate`.
+//! - `trend`: day (days since 1970, i32 sign-flipped) + state code (0 for the whole US) + category (`trend::CATEGORIES`)
+//!   to `model::TrendDay`. `outside_medians`: source + 0 + state code + city + 0 + size to `model::OutsideMedian`.
 //! - `strings`: string id (u32) to the text; `string_ids`: the text's xxh3-128 hash to its id.
 //! - `meta`: the format version and the id counters.
 //!
@@ -28,6 +30,7 @@
 
 pub mod accuracy;
 pub mod cameras;
+pub mod trend;
 pub mod copy;
 pub mod flags;
 pub mod migrate;
@@ -102,12 +105,14 @@ pub struct Dbs {
     suspected_cameras: Db,
     tax_rates: Db,
     merges: Db,
+    trend: Db,
+    outside_medians: Db,
     strings: Db,
     string_ids: Db,
     meta: Db,
 }
 
-const DB_COUNT: u32 = 29;
+const DB_COUNT: u32 = 31;
 
 pub struct Store {
     env: Env,
@@ -150,6 +155,11 @@ fn source_key(source: Source, id: &str) -> Result<Vec<u8>> {
 
 fn time_bytes(t: Time) -> [u8; 8] {
     ((t.0 as u64) ^ (1 << 63)).to_be_bytes()
+}
+
+fn trend_key(day: i32, st: Option<State>, category: u8) -> [u8; 6] {
+    let d = ((day as u32) ^ (1 << 31)).to_be_bytes();
+    [d[0], d[1], d[2], d[3], st.map_or(0, State::code), category]
 }
 
 fn price_key(item: &[u8], tier: u8) -> Vec<u8> {
@@ -291,6 +301,8 @@ impl Store {
             suspected_cameras: db("suspected_cameras")?,
             tax_rates: db("tax_rates")?,
             merges: db("merges")?,
+            trend: db("trend")?,
+            outside_medians: db("outside_medians")?,
             strings: db("strings")?,
             string_ids: db("string_ids")?,
             meta: db("meta")?,
@@ -498,6 +510,95 @@ pub trait View {
             if k.len() == prefix.len() + 8 {
                 out.push(decode(v)?);
             }
+        }
+        Ok(out)
+    }
+
+    /// Every price's history, one tier at a time (item key, tier, points oldest first).
+    fn each_history(&self, f: &mut dyn FnMut(&[u8], u8, &[PricePoint]) -> Result<()>) -> Result<()> {
+        let mut key: Vec<u8> = Vec::new();
+        let mut points: Vec<PricePoint> = Vec::new();
+        for kv in self.dbs().price_history.iter(self.txn())? {
+            let (k, v) = kv?;
+            let series = &k[..k.len() - 8];
+            if series != key.as_slice() {
+                if let Some((&tier, item)) = key.split_last() {
+                    f(item, tier, &points)?;
+                }
+                key = series.to_vec();
+                points.clear();
+            }
+            points.push(decode(v)?);
+        }
+        if let Some((&tier, item)) = key.split_last() {
+            f(item, tier, &points)?;
+        }
+        Ok(())
+    }
+
+    /// The earliest price history time.
+    fn history_since(&self) -> Result<Option<Time>> {
+        let mut first: Option<i64> = None;
+        for kv in self.dbs().price_history.iter(self.txn())? {
+            let (k, _) = kv?;
+            let t = (u64::from_be_bytes(k[k.len() - 8..].try_into().unwrap()) ^ (1 << 63)) as i64;
+            first = Some(first.map_or(t, |x| x.min(t)));
+        }
+        Ok(first.map(Time))
+    }
+
+    /// Every item with its prices, read side by side (an item's price keys sort right after its own key).
+    fn each_item_with_prices(&self, f: &mut dyn FnMut(&[u8], Item, &[Price]) -> Result<()>) -> Result<()> {
+        let mut prices = self.dbs().prices.iter(self.txn())?.peekable();
+        let mut list: Vec<Price> = Vec::new();
+        for kv in self.dbs().items.iter(self.txn())? {
+            let (k, v) = kv?;
+            list.clear();
+            while let Some(Ok((pk, _))) = prices.peek() {
+                if pk.len() == k.len() + 1 && pk.starts_with(k) {
+                    let (_, pv) = prices.next().unwrap()?;
+                    list.push(decode(pv)?);
+                } else if *pk < k {
+                    prices.next();
+                } else {
+                    break;
+                }
+            }
+            f(k, decode(v)?, &list)?;
+        }
+        Ok(())
+    }
+
+    /// The price trend's days, oldest first: (day, state or none for the US, category, the day's moves).
+    fn trend(&self) -> Result<Vec<(i32, Option<State>, u8, model::TrendDay)>> {
+        let mut out = Vec::new();
+        for kv in self.dbs().trend.iter(self.txn())? {
+            let (k, v) = kv?;
+            let day = (u32::from_be_bytes(k[..4].try_into().unwrap()) ^ (1 << 31)) as i32;
+            out.push((day, State::from_code(k[4]), k[5], decode(v)?));
+        }
+        Ok(out)
+    }
+
+    /// Whether the trend has a day's US row.
+    fn trend_has(&self, day: i32) -> Result<bool> {
+        Ok(self.dbs().trend.get(self.txn(), &trend_key(day, None, 0))?.is_some())
+    }
+
+    /// Other sites' medians: (source, state, city ("" for the whole state), size, the median).
+    fn outside_medians(&self) -> Result<Vec<(String, State, String, String, model::OutsideMedian)>> {
+        let mut out = Vec::new();
+        for kv in self.dbs().outside_medians.iter(self.txn())? {
+            let (k, v) = kv?;
+            let mut parts = k.splitn(2, |b| *b == 0);
+            let source = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+            let rest = parts.next().unwrap_or_default();
+            let Some((&code, rest)) = rest.split_first() else { continue };
+            let Some(st) = State::from_code(code) else { continue };
+            let mut parts = rest.splitn(2, |b| *b == 0);
+            let city = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+            let size = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+            out.push((source, st, city, size, decode(v)?));
         }
         Ok(out)
     }
@@ -987,6 +1088,30 @@ impl Writer<'_> {
             let k = [&cell_key(camera_cell(c.lat, c.lon))[..], id.as_bytes()].concat();
             self.dbs.suspected_cameras.put(&mut self.txn, &k, &encode(c)?)?;
         }
+        Ok(())
+    }
+
+    pub fn put_trend(&mut self, day: i32, st: Option<State>, category: u8, d: &model::TrendDay) -> Result<()> {
+        self.dbs.trend.put(&mut self.txn, &trend_key(day, st, category), &encode(d)?)?;
+        Ok(())
+    }
+
+    /// Replaces one source's medians with these: (state, city, size, the median).
+    pub fn replace_outside_medians(&mut self, source: &str, rows: &[(State, String, String, model::OutsideMedian)]) -> Result<()> {
+        let old: Vec<Vec<u8>> =
+            self.dbs.outside_medians.prefix_iter(&self.txn, &[source.as_bytes(), &[0]].concat())?.filter_map(|kv| kv.ok()).map(|(k, _)| k.to_vec()).collect();
+        for k in old {
+            self.dbs.outside_medians.delete(&mut self.txn, &k)?;
+        }
+        for (st, city, size, m) in rows {
+            self.put_outside_median(source, *st, city, size, m)?;
+        }
+        Ok(())
+    }
+
+    pub fn put_outside_median(&mut self, source: &str, st: State, city: &str, size: &str, m: &model::OutsideMedian) -> Result<()> {
+        let k = [source.as_bytes(), &[0, st.code()], city.as_bytes(), &[0], size.as_bytes()].concat();
+        self.dbs.outside_medians.put(&mut self.txn, &k, &encode(m)?)?;
         Ok(())
     }
 

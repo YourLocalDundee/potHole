@@ -1,5 +1,6 @@
 //! minime service: the refresh schedule (`src/server/scheduler.ts`), with the price flags after each refresh, the daily
-//! backups, the daily accuracy checks and the camera loads (PLAN-REWRITE.md milestone 6).
+//! backups, the daily accuracy checks, the camera loads, and the daily price trend with WeedBuddy's weekly medians
+//! (PLAN-REWRITE.md milestone 6).
 //!
 //! Settings from the environment:
 //! - `POTHOLE_LMDB`: the store's folder (default /data/lmdb).
@@ -38,6 +39,9 @@ const ACCURACY_EVERY_MS: i64 = 24 * 3_600_000;
 /// The camera loads start this long after a start (as the suspected cameras' load today), then look daily.
 const CAMERAS_FIRST: Duration = Duration::from_secs(10 * 60);
 const CAMERAS_EVERY: Duration = Duration::from_secs(24 * 3600);
+/// The price trend looks for finished days this long after a start, then hourly (`startPriceIndex`).
+const TREND_FIRST: Duration = Duration::from_secs(5 * 60);
+const TREND_EVERY: Duration = Duration::from_secs(3600);
 
 fn now() -> Time {
     Time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64)
@@ -99,6 +103,7 @@ async fn main() {
     if app.schedule_on && app.only.is_none() {
         tokio::spawn(accuracy(app.clone()));
         tokio::spawn(cameras(app.clone()));
+        tokio::spawn(trend(app.clone()));
     }
     eprintln!(
         "fetcherd: store {dir}, {} at once, schedule {}{}",
@@ -326,6 +331,27 @@ async fn housekeeping(app: Arc<App>) {
         })
         .await;
         tokio::time::sleep(HOUSEKEEPING).await;
+    }
+}
+
+/// The price trend for each finished day, then WeedBuddy's medians once they're a week old.
+async fn trend(app: Arc<App>) {
+    tokio::time::sleep(TREND_FIRST).await;
+    loop {
+        let a = app.clone();
+        let done = tokio::task::spawn_blocking(move || store::trend::run_due(&a.store, now(), &|line| eprintln!("fetcherd: {line}"))).await;
+        match done {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => eprintln!("fetcherd: price trend: {err}"),
+            Err(err) => eprintln!("fetcherd: price trend: {err}"),
+        }
+        if app.store.read().and_then(|r| store::trend::weedbuddy_due(&r, now())).unwrap_or(false) {
+            match store::trend::load_weedbuddy(&app.net, &app.store, now()).await {
+                Ok(line) => eprintln!("fetcherd: {line}"),
+                Err(err) => eprintln!("fetcherd: price trend: {err}"),
+            }
+        }
+        tokio::time::sleep(TREND_EVERY).await;
     }
 }
 

@@ -15,8 +15,10 @@ use std::io::BufRead;
 pub const TABLES: [&str; 7] = ["states", "stores", "store_sources", "menu_items", "prices", "price_history", "store_deals"];
 
 /// The schedule's tables, the tax rates and the stores' flags and events, which an import can take on their own (they're small).
-pub const SCHEDULE_TABLES: [&str; 8] =
-    ["refresh_areas", "source_pauses", "state_use", "ingest_runs", "tax_rates", "store_flags", "store_events", "product_merges"];
+pub const SCHEDULE_TABLES: [&str; 10] = [
+    "refresh_areas", "source_pauses", "state_use", "ingest_runs", "tax_rates", "store_flags", "store_events", "product_merges",
+    "price_index", "outside_medians",
+];
 
 /// Rows per write transaction.
 const BATCH: usize = 50_000;
@@ -151,6 +153,8 @@ impl<'s> Run<'s> {
             "store_flags" => self.flag_row(t, f),
             "store_events" => self.event_row(t, f),
             "product_merges" => self.merge_row(t, f),
+            "price_index" => self.trend_row(t, f),
+            "outside_medians" => self.outside_median_row(t, f),
             _ => Ok(()),
         }
     }
@@ -410,6 +414,36 @@ impl<'s> Run<'s> {
         let at = self.time(t, f, "merged_at").unwrap_or(Time(0));
         self.w()?.put_merge(&from, &to, at).map_err(|e| e.to_string())?;
         self.wrote("product_merges")
+    }
+
+    fn trend_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
+        let day: jiff::civil::Date = get(t, f, "day").and_then(|d| d.parse().ok()).ok_or("trend day with no day")?;
+        let state = get(t, f, "state").unwrap_or("");
+        let st = if state == "US" { None } else { Some(State::parse(state).ok_or("trend day with no state")?) };
+        let category = get(t, f, "category").unwrap_or("");
+        let cat = crate::trend::CATEGORIES.iter().position(|c| *c == category).ok_or("trend day with an unknown category")?;
+        let int = |name: &str| num(t, f, name).unwrap_or(0.0) as u32;
+        let d = model::TrendDay {
+            items: int("items"), up: int("up"), down: int("down"),
+            log_paid: num(t, f, "log_paid").unwrap_or(0.0), log_shelf: num(t, f, "log_shelf").unwrap_or(0.0),
+        };
+        self.w()?.put_trend(crate::trend::day_number(day), st, cat as u8, &d).map_err(|e| e.to_string())?;
+        self.wrote("price_index")
+    }
+
+    fn outside_median_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
+        let Some(st) = self.code(t, f, "state", State::parse) else { return Ok(()) };
+        let as_of: jiff::civil::Date = get(t, f, "as_of").and_then(|d| d.parse().ok()).ok_or("median with no date")?;
+        let as_of = as_of.to_zoned(jiff::tz::TimeZone::UTC).map_err(|e| e.to_string())?.timestamp().as_millisecond();
+        let m = model::OutsideMedian {
+            as_of: Time(as_of),
+            median: num(t, f, "median").ok_or("median with no median")?,
+            sample: num(t, f, "sample").map(|x| x as u32),
+            loaded_at: self.time(t, f, "loaded_at").unwrap_or(Time(0)),
+        };
+        let (source, city, size) = (get(t, f, "source").unwrap_or(""), get(t, f, "city").unwrap_or(""), get(t, f, "size").unwrap_or(""));
+        self.w()?.put_outside_median(source, st, city, size, &m).map_err(|e| e.to_string())?;
+        self.wrote("outside_medians")
     }
 
     fn tax_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
