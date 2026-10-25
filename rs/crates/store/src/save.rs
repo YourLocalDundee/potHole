@@ -440,23 +440,39 @@ pub fn drop_menu(w: &mut Writer, store_id: u32, source: Source, status: &str, no
     Ok(())
 }
 
-/// The higher-priority source (`MENU_PRIORITY`) that already has a menu for the store.
-pub fn menu_from_higher(w: &impl View, store_id: u32, source: Source) -> Result<Option<Source>> {
+fn has_menu(w: &impl View, store_id: u32, source: Source) -> Result<bool> {
+    Ok(w.items_of_source(store_id, source)?.iter().any(|(_, i)| i.removed_at.is_none()))
+}
+
+/// A source's menu for the store was fetched within `KEEP_WHILE_YOUNGER_THAN_HOURS`. An older one is a menu its source
+/// keeps failing to refresh ("kept") or a listing the source dropped, and stops standing in for the other sources'.
+fn menu_is_current(w: &impl View, store_id: u32, source: Source, now: Time) -> Result<bool> {
+    let newest = w.sources_of(store_id)?.into_iter().filter(|(_, l)| l.source == source).filter_map(|(_, l)| l.menu_fetched_at).max();
+    Ok(newest.is_some_and(|t| ((now.0 - t.0) as f64 / 3_600_000.0) < KEEP_WHILE_YOUNGER_THAN_HOURS))
+}
+
+/// The higher-priority source (`MENU_PRIORITY`) that already has a current menu for the store.
+pub fn menu_from_higher(w: &impl View, store_id: u32, source: Source, now: Time) -> Result<Option<Source>> {
     let at = MENU_PRIORITY.iter().position(|s| *s == source).unwrap_or(MENU_PRIORITY.len());
     for higher in &MENU_PRIORITY[..at] {
-        if w.items_of_source(store_id, *higher)?.iter().any(|(_, i)| i.removed_at.is_none()) {
+        if has_menu(w, store_id, *higher)? && menu_is_current(w, store_id, *higher, now)? {
             return Ok(Some(*higher));
         }
     }
     Ok(None)
 }
 
-/// After a fresh menu from `source`: takes down the store's menus from lower-priority sources.
-pub fn drop_lower_menus(w: &mut Writer, store_id: u32, source: Source, now: Time) -> Result<()> {
-    let at = MENU_PRIORITY.iter().position(|s| *s == source).map_or(MENU_PRIORITY.len(), |i| i + 1);
-    for lower in &MENU_PRIORITY[at..] {
-        if w.items_of_source(store_id, *lower)?.iter().any(|(_, i)| i.removed_at.is_none()) {
-            drop_menu(w, store_id, *lower, "elsewhere", &format!("menu taken from {}", source_name(source)), now)?;
+/// After a fresh menu from `source`: takes down the store's menus from lower-priority sources, and from higher ones
+/// whose menus are no longer current, so the store is listed once.
+pub fn drop_other_menus(w: &mut Writer, store_id: u32, source: Source, now: Time) -> Result<()> {
+    let at = MENU_PRIORITY.iter().position(|s| *s == source).unwrap_or(MENU_PRIORITY.len());
+    let note = format!("menu taken from {}", source_name(source));
+    for (i, other) in MENU_PRIORITY.iter().enumerate() {
+        if i == at || !has_menu(w, store_id, *other)? {
+            continue;
+        }
+        if i > at || !menu_is_current(w, store_id, *other, now)? {
+            drop_menu(w, store_id, *other, "elsewhere", &note, now)?;
         }
     }
     Ok(())
@@ -622,5 +638,53 @@ mod tests {
         let mut c = candidate("Green Leaf", "123 N Main St", "Miami", None, 0.0);
         c.sources.push(Source::Dutchie);
         assert_eq!(match_score(&l, &c).0, 0.0);
+    }
+
+    const HOUR: i64 = 3_600_000;
+
+    /// A store's listing from `source` whose menu was fetched at `menu_at`, with one live item.
+    fn listed(w: &mut Writer, store_id: u32, source: Source, menu_at: Time) {
+        let listing = StoreSource {
+            store_id, source, slug: None, name: None, address: None, city: None, state: None, zip: None, phone: None,
+            lat: None, lon: None, hours: None, timezone: None, license: None, license_number: None, services: None,
+            website: None, menu_url: None, has_menu: Some(true), taxes_included_flag: None, says_out_the_door: None,
+            paid_placement: None, menu_status: None, menu_note: None, fetched_at: menu_at, menu_fetched_at: Some(menu_at),
+            last_seen_at: Some(menu_at), got_at: None, missing_count: 0,
+        };
+        w.put_store_source(&format!("{}-{store_id}", source.text()), &listing).unwrap();
+        let item = Item {
+            id: w.new_item_id(), store_id, source, name: w.string("Blue Dream").unwrap(), brand: None, product_type: None,
+            subtype: None, strain: None, strain_source: None, form: None, infused: None, thc: None, thc_mg: None,
+            thca: None, cbd: None, license: None, product_key: None, catalog_id: None, item_url: None, image_url: None,
+            name_parts: None, terpenes: None, deal_title: None, pack_count: None, source_updated_at: None,
+            first_seen_at: None, fetched_at: menu_at, removed_at: None,
+        };
+        w.put_item(&format!("{}-item", source.text()), &item).unwrap();
+    }
+
+    #[test]
+    fn a_higher_menu_stands_in_only_while_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::Store::open(dir.path(), 16 << 20).unwrap();
+        let mut w = store.write().unwrap();
+        let now = Time(1_792_600_000_000);
+        // Store 1: Dutchie's menu is a day old, so Weedmaps' isn't fetched.
+        listed(&mut w, 1, Source::Dutchie, Time(now.0 - 24 * HOUR));
+        assert_eq!(menu_from_higher(&w, 1, Source::Weedmaps, now).unwrap(), Some(Source::Dutchie));
+        // Store 2: Dutchie has kept a 5-day-old menu (its refreshes fail, or it stopped listing the store).
+        listed(&mut w, 2, Source::Dutchie, Time(now.0 - 5 * 24 * HOUR));
+        listed(&mut w, 2, Source::Jane, now);
+        listed(&mut w, 2, Source::Weedmaps, now);
+        assert_eq!(menu_from_higher(&w, 2, Source::Weedmaps, now).unwrap(), None);
+        // A fresh Weedmaps menu takes down Dutchie's old one and Jane's lower one: the store is listed once.
+        drop_other_menus(&mut w, 2, Source::Weedmaps, now).unwrap();
+        assert!(!has_menu(&w, 2, Source::Dutchie).unwrap());
+        assert!(!has_menu(&w, 2, Source::Jane).unwrap());
+        assert!(has_menu(&w, 2, Source::Weedmaps).unwrap());
+        // But a current higher menu stays, even if another source saved over it in the meantime.
+        listed(&mut w, 3, Source::Dutchie, now);
+        listed(&mut w, 3, Source::Jane, now);
+        drop_other_menus(&mut w, 3, Source::Jane, now).unwrap();
+        assert!(has_menu(&w, 3, Source::Dutchie).unwrap());
     }
 }

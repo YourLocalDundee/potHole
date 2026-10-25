@@ -232,7 +232,7 @@ async fn save_dutchie_store(
     let (store_id, higher) = {
         let mut w = store.write().map_err(|e| e.to_string())?;
         let id = save::upsert_linked(&mut w, &src, Source::Dutchie, args.known_area, link_to, t).map_err(|e| e.to_string())?;
-        let higher = if args.no_menus { None } else { save::menu_from_higher(&w, id, Source::Dutchie).map_err(|e| e.to_string())? };
+        let higher = if args.no_menus { None } else { save::menu_from_higher(&w, id, Source::Dutchie, now()).map_err(|e| e.to_string())? };
         w.commit().map_err(|e| e.to_string())?;
         (id, higher)
     };
@@ -253,7 +253,7 @@ async fn save_dutchie_store(
     } else if let Some(m) = &menu {
         let what = save::save_menu(&mut w, store_id, Source::Dutchie, &src.source_store_id, m, t).map_err(|e| e.to_string())?;
         if matches!(what, Saved::Fresh(n) if n > 0) {
-            save::drop_lower_menus(&mut w, store_id, Source::Dutchie, t).map_err(|e| e.to_string())?;
+            save::drop_other_menus(&mut w, store_id, Source::Dutchie, t).map_err(|e| e.to_string())?;
         }
         what
     } else {
@@ -331,7 +331,7 @@ pub async fn weedmaps(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
         let higher_before = {
             let r = store.read().map_err(|e| e.to_string())?;
             match r.store_source(Source::Weedmaps, &sid).map_err(|e| e.to_string())? {
-                Some(linked) => save::menu_from_higher(&r, linked.store_id, Source::Weedmaps).map_err(|e| e.to_string())?,
+                Some(linked) => save::menu_from_higher(&r, linked.store_id, Source::Weedmaps, now()).map_err(|e| e.to_string())?,
                 None => None,
             }
         };
@@ -358,7 +358,7 @@ pub async fn weedmaps(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
         let saved: Result<Saved, String> = (|| {
             let mut w = store.write().map_err(|e| e.to_string())?;
             let id = save::upsert_source_store(&mut w, &src, Source::Weedmaps, args.known_area, t).map_err(|e| e.to_string())?;
-            let higher = if args.no_menus { None } else { save::menu_from_higher(&w, id, Source::Weedmaps).map_err(|e| e.to_string())? };
+            let higher = if args.no_menus { None } else { save::menu_from_higher(&w, id, Source::Weedmaps, now()).map_err(|e| e.to_string())? };
             let what = if let Some(h) = higher {
                 let note = format!("menu taken from {}", save::source_name(h));
                 save::drop_menu(&mut w, id, Source::Weedmaps, "elsewhere", &note, t).map_err(|e| e.to_string())?;
@@ -368,7 +368,7 @@ pub async fn weedmaps(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
                 let what = save::save_menu(&mut w, id, Source::Weedmaps, &sid, m, t).map_err(|e| e.to_string())?;
                 // A store with a Weedmaps menu doesn't also list its menu from lower sources.
                 if matches!(what, Saved::Fresh(n) if n > 0) {
-                    save::drop_lower_menus(&mut w, id, Source::Weedmaps, t).map_err(|e| e.to_string())?;
+                    save::drop_other_menus(&mut w, id, Source::Weedmaps, t).map_err(|e| e.to_string())?;
                 }
                 what
             } else {
@@ -421,7 +421,7 @@ fn save_store_menu(
     let Some(m) = menu.as_ref() else { return Ok(Saved::None("no menu".into())) };
     let what = save::save_menu(w, store_id, source, sid, m, t).map_err(e)?;
     if matches!(what, Saved::Fresh(n) if n > 0) {
-        save::drop_lower_menus(w, store_id, source, t).map_err(e)?;
+        save::drop_other_menus(w, store_id, source, t).map_err(e)?;
     }
     Ok(what)
 }
@@ -473,7 +473,7 @@ pub async fn jane(net: &Net, store: &Store, args: &Args) -> Result<Summary, Stri
         let (store_id, higher) = {
             let mut w = store.write().map_err(e)?;
             let id = save::upsert_source_store(&mut w, &first, Source::Jane, args.known_area, t).map_err(e)?;
-            let higher = if args.no_menus { None } else { save::menu_from_higher(&w, id, Source::Jane).map_err(e)? };
+            let higher = if args.no_menus { None } else { save::menu_from_higher(&w, id, Source::Jane, now()).map_err(e)? };
             w.commit().map_err(e)?;
             (id, higher)
         };
@@ -755,7 +755,7 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
                     let t = now();
                     src = sources::leafly::with_menu_page(src, &dispensary, &deals, t.0, year(t));
                     let age = sources::leafly::menu_age_days(&dispensary, t.0);
-                    let higher = save::menu_from_higher(&store.read().map_err(e)?, store_id, Source::Leafly).map_err(e)?;
+                    let higher = save::menu_from_higher(&store.read().map_err(e)?, store_id, Source::Leafly, now()).map_err(e)?;
                     if let Some(h) = higher {
                         skip = Some(("elsewhere".into(), format!("menu taken from {}", save::source_name(h))));
                     } else if age.is_some_and(|a| a > sources::leafly::STALE_MENU_DAYS) {
@@ -779,7 +779,12 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
                 save::drop_menu(&mut w, store_id, Source::Leafly, status, note, t).map_err(e)?;
                 Saved::None(note.clone())
             } else if let Some(m) = &menu {
-                save::save_menu(&mut w, store_id, Source::Leafly, &src.source_store_id, m, t).map_err(e)?
+                let what = save::save_menu(&mut w, store_id, Source::Leafly, &src.source_store_id, m, t).map_err(e)?;
+                // Leafly is last in MENU_PRIORITY, so this only takes down higher menus that stopped being refreshed.
+                if matches!(what, Saved::Fresh(n) if n > 0) {
+                    save::drop_other_menus(&mut w, store_id, Source::Leafly, t).map_err(e)?;
+                }
+                what
             } else {
                 Saved::None("no menu".into())
             };
@@ -1082,7 +1087,7 @@ pub async fn websites(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
                 }
             } else if (check.storefront_url.is_some() || check.platform == "Sweed" || check.platform == "Shopify") && !args.no_menus {
                 // The site's own menu, for a store with no menu from a higher source.
-                let higher = save::menu_from_higher(&store.read().map_err(e)?, st.id, Source::Website).map_err(e)?;
+                let higher = save::menu_from_higher(&store.read().map_err(e)?, st.id, Source::Website, now()).map_err(e)?;
                 if let Some(h) = higher {
                     text.push_str(&format!(", menu taken from {}", save::source_name(h)));
                 } else {
@@ -1111,7 +1116,7 @@ pub async fn websites(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
                     save::upsert_linked(&mut w, &src, Source::Website, args.known_area, Some(st.id), t).map_err(e)?;
                     what = save::save_menu(&mut w, st.id, Source::Website, &src.source_store_id, &m, t).map_err(e)?;
                     if matches!(what, Saved::Fresh(n) if n > 0) {
-                        save::drop_lower_menus(&mut w, st.id, Source::Website, t).map_err(e)?;
+                        save::drop_other_menus(&mut w, st.id, Source::Website, t).map_err(e)?;
                     }
                     w.commit().map_err(e)?;
                     text.push_str(&format!(", menu from the site: {}", saved_text(&what)));

@@ -25,7 +25,7 @@ fn refresh(store: &Store, raw: &Value, finder: &BrandFinder, now: Time) -> Vec<(
         let src = sources::dutchie::to_source_store(s, deals);
         let mut w = store.write().unwrap();
         let store_id = save::upsert_source_store(&mut w, &src, Source::Dutchie, false, now).unwrap();
-        let higher = save::menu_from_higher(&w, store_id, Source::Dutchie).unwrap();
+        let higher = save::menu_from_higher(&w, store_id, Source::Dutchie, now).unwrap();
         assert_eq!(higher, None);
         let saved = match raw["menus"].get(&id).and_then(Value::as_array) {
             Some(menu) => {
