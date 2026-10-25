@@ -370,7 +370,7 @@ pub fn locale(n: f64) -> String {
     let frac = frac.trim_end_matches('0');
     let mut grouped = String::new();
     for (i, c) in int.chars().enumerate() {
-        if i > 0 && (int.len() - i) % 3 == 0 {
+        if i > 0 && (int.len() - i).is_multiple_of(3) {
             grouped.push(',');
         }
         grouped.push(c);

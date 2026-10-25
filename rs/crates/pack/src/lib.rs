@@ -13,7 +13,7 @@
 use rkyv::{Archive, Deserialize, Serialize};
 
 /// Bumped whenever the layout changes; a phone with an older file downloads a new full one.
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 /// No string, no row.
 pub const NONE: u32 = u32::MAX;
 /// No time.
@@ -272,6 +272,88 @@ pub struct Rules {
     pub programs_as_of: u32,
 }
 
+/// One day of the price trend (`model::TrendDay`), for the file's state or the whole US.
+#[derive(Archive, Serialize, Deserialize, Debug, Clone)]
+pub struct TrendRow {
+    /// Days since 1970 (Central time).
+    pub day: i32,
+    pub us: bool,
+    /// `store::trend::CATEGORIES`.
+    pub category: u8,
+    pub items: u32,
+    pub up: u32,
+    pub down: u32,
+    pub log_paid: f64,
+    pub log_shelf: f64,
+}
+
+/// A median price per gram at one size (the Reports screen's medians): for the state, or one of its cities.
+#[derive(Archive, Serialize, Deserialize, Debug, Clone)]
+pub struct Median {
+    /// NONE for the whole state.
+    pub city: u32,
+    pub product_type: u8,
+    pub weight_g: f64,
+    pub median_ppg: f64,
+    pub prices: u32,
+    pub stores: u32,
+}
+
+/// potHole's median eighth against another site's (WeedBuddy's) for the state or one of its cities.
+#[derive(Archive, Serialize, Deserialize, Debug, Clone)]
+pub struct Compare {
+    /// NONE for the whole state.
+    pub city: u32,
+    pub theirs: f64,
+    /// -1 when they don't say.
+    pub sample: i64,
+    pub as_of: i64,
+    pub ours: f64,
+    pub prices: u32,
+    pub stores: u32,
+}
+
+/// Price changes on one local day of the week, across the US.
+#[derive(Archive, Serialize, Deserialize, Debug, Clone)]
+pub struct Weekday {
+    /// 0 is Sunday.
+    pub dow: u8,
+    pub drops: u32,
+    pub rises: u32,
+    pub sales_started: u32,
+    /// NaN when no price changed.
+    pub avg_change_pct: f64,
+}
+
+/// A store event anywhere in the US, for the Reports screen's newest list.
+#[derive(Archive, Serialize, Deserialize, Debug, Clone)]
+pub struct UsEvent {
+    pub kind: u32,
+    pub detail: u32,
+    pub at: i64,
+    pub store_id: u32,
+    pub store_name: u32,
+    pub city: u32,
+}
+
+/// The Reports screen (`/api/stats`, `/api/price-index`): this state's numbers and the US-wide ones.
+#[derive(Archive, Serialize, Deserialize, Debug, Default, Clone)]
+pub struct Reports {
+    pub trend: Vec<TrendRow>,
+    pub medians: Vec<Median>,
+    pub compare: Vec<Compare>,
+    pub weekdays: Vec<Weekday>,
+    /// The first price history row anywhere, and how many price changes it holds.
+    pub tracked_since: i64,
+    pub changes: u64,
+    /// When the day-of-week numbers were worked out.
+    pub weekdays_at: i64,
+    /// Stores per state (state code, count).
+    pub store_counts: Vec<(u8, u32)>,
+    /// The newest 100 store events in the US, newest first.
+    pub events: Vec<UsEvent>,
+}
+
 /// The words of item names, subtypes and brands, for typed text: each text in lower case split at JavaScript's spaces.
 /// A search word (which has no spaces) is in a text exactly when it is inside one of the text's words, so this finds
 /// what the SQL's `name ILIKE '%word%'` finds by looking through the words, not every item.
@@ -313,6 +395,7 @@ pub struct StateFile {
     pub text: TextIndex,
     pub tax: Vec<Tax>,
     pub rules: Rules,
+    pub reports: Reports,
     /// The state's outline: polygons, rings, (lon, lat) points.
     pub outline: Vec<Vec<Vec<[f64; 2]>>>,
     pub cameras: Vec<Camera>,

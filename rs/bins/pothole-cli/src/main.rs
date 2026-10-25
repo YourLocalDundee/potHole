@@ -8,6 +8,8 @@
 //!   pothole-cli check-states DIR               checks packd's folder as a phone would: every hash, every delta applied
 //!   pothole-cli trend DAY DIR                  one Central-time day's price trend (YYYY-MM-DD), worked out, as JSON lines
 //!   pothole-cli weedbuddy DIR                  loads WeedBuddy's medians now, as fetcherd does weekly, and lists them
+//!   pothole-cli weekdays DIR                   works out the day-of-week price patterns now, as fetcherd does daily
+//!   pothole-cli reports FILE                   a state file's Reports numbers as JSON, in /api/stats's shapes
 //!   pothole-cli probe                          which of net's clients each source answers (one request each, 5 s apart)
 //!   pothole-cli capture SOURCE BBOX OUT.gz     a source's raw answers for an area, for the parity tests
 //!                                              (dutchie, weedmaps, jane, leafly:STATE/TOWN, shopify:URL)
@@ -37,6 +39,8 @@ async fn main() {
         ["merges", dir] => merge(None, None, dir),
         ["trend", day, dir] => trend(day, dir),
         ["weedbuddy", dir] => weedbuddy(dir).await,
+        ["weekdays", dir] => weekdays(dir),
+        ["reports", file] => reports(file),
         ["cameras", what, dir] => cameras(what, dir).await,
         ["pack", st, dir, out, rest @ ..] => pack_state(st, dir, out, rest.first().copied(), rest.get(1).copied()),
         ["pack-diff", old, new] => pack_diff(old, new),
@@ -83,6 +87,70 @@ fn trend(day: &str, dir: &str) {
         println!("{row}");
     }
     eprintln!("{day} in {:.1} s", t.elapsed().as_secs_f64());
+}
+
+fn weekdays(dir: &str) {
+    let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
+    let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");
+    let now = model::Time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64);
+    let w = store.read().and_then(|r| store::trend::weekdays(&r, now)).expect("the patterns");
+    let mut wr = store.write().expect("write");
+    wr.put_meta_text("weekdays", &w.to_string()).expect("write");
+    wr.commit().expect("commit");
+    println!("{w}");
+}
+
+/// A state file's Reports section, in the shapes `/api/stats` and `/api/price-index` give.
+fn reports(file: &str) {
+    let raw = std::fs::read(file).expect("can't read the state file");
+    let raw = if file.ends_with(".zst") { zstd::decode_all(&raw[..]).expect("zstd") } else { raw };
+    let bytes = pack::aligned(&raw);
+    let f = pack::open(&bytes).expect("a state file");
+    let s = &f.strings;
+    let r = &f.reports;
+    let st = model::State::from_code(f.state).map_or("", model::State::usps);
+    let iso = |ms: i64| if ms == pack::NO_TIME { serde_json::Value::Null } else { json!(normalize::deals::iso(ms)) };
+    let num = |x: f64| if x.is_nan() { serde_json::Value::Null } else { json!(x) };
+    let medians: Vec<_> = r.medians.iter().map(|m| {
+        let city = m.city.to_native();
+        json!({
+            "state": st, "city": s.opt(city).unwrap_or(""),
+            "product_type": model::ProductType::from_code(m.product_type).map(model::ProductType::text),
+            "weight_g": m.weight_g.to_native(), "median_ppg": m.median_ppg.to_native(), "prices": m.prices.to_native(),
+            "stores": m.stores.to_native(), "state_total": u8::from(city == pack::NONE),
+        })
+    }).collect();
+    let compare: Vec<_> = r.compare.iter().map(|c| {
+        let sample = c.sample.to_native();
+        let as_of = jiff::Timestamp::from_millisecond(c.as_of.to_native()).map(|t| t.to_string()[..10].to_owned()).unwrap_or_default();
+        json!({
+            "state": st, "city": s.opt(c.city.to_native()).unwrap_or(""), "theirs": c.theirs.to_native(),
+            "sample": if sample < 0 { serde_json::Value::Null } else { json!(sample) }, "as_of": as_of,
+            "ours": c.ours.to_native(), "prices": c.prices.to_native(), "stores": c.stores.to_native(),
+        })
+    }).collect();
+    let weekdays: Vec<_> = r.weekdays.iter().map(|d| json!({
+        "dow": d.dow, "drops": d.drops.to_native(), "rises": d.rises.to_native(), "sales_started": d.sales_started.to_native(),
+        "avg_change_pct": num(d.avg_change_pct.to_native()),
+    })).collect();
+    let events: Vec<_> = r.events.iter().map(|e| json!({
+        "kind": s.get(e.kind.to_native()), "detail": s.opt(e.detail.to_native()), "at": iso(e.at.to_native()),
+        "store_id": e.store_id.to_native(), "store_name": s.opt(e.store_name.to_native()), "city": s.opt(e.city.to_native()),
+    })).collect();
+    let counts: serde_json::Map<String, serde_json::Value> = r.store_counts.iter()
+        .filter_map(|x| model::State::from_code(x.0).map(|st| (st.usps().to_owned(), json!(x.1.to_native()))))
+        .collect();
+    let trend: Vec<_> = r.trend.iter().map(|t| json!({
+        "day": store::trend::date_of(t.day.to_native()).to_string(), "state": if t.us { "US" } else { st },
+        "category": store::trend::CATEGORIES[t.category as usize], "items": t.items.to_native(), "up": t.up.to_native(),
+        "down": t.down.to_native(), "log_paid": t.log_paid.to_native(), "log_shelf": t.log_shelf.to_native(),
+    })).collect();
+    let out = json!({
+        "state": st, "medians": medians, "weedbuddy": compare, "weekdays": weekdays,
+        "tracking": { "since": iso(r.tracked_since.to_native()), "changes": r.changes.to_native() },
+        "events": events, "storeCounts": counts, "trend": trend,
+    });
+    println!("{out}");
 }
 
 async fn weedbuddy(dir: &str) {

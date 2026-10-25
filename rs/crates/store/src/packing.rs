@@ -180,6 +180,117 @@ fn index_text(index: &mut BTreeMap<u32, Vec<u32>>, words: &mut StringTable, id: 
     index.insert(id, ws);
 }
 
+/// The sizes the Reports screen's medians compare (`SIZES` in `/api/stats`).
+const MEDIAN_SIZES: [(ProductType, f64); 9] = [
+    (ProductType::Flower, 1.0), (ProductType::Flower, 3.5), (ProductType::Flower, 7.0), (ProductType::Flower, 14.0),
+    (ProductType::Flower, 28.0), (ProductType::PreRolls, 1.0), (ProductType::Concentrates, 1.0), (ProductType::VapePens, 0.5),
+    (ProductType::VapePens, 1.0),
+];
+
+/// `percentile_cont(0.5)` over values sorted ascending.
+fn median(sorted: &[f64]) -> f64 {
+    let pos = 0.5 * (sorted.len() - 1) as f64;
+    let (lo, hi) = (pos.floor() as usize, pos.ceil() as usize);
+    if lo == hi { sorted[lo] } else { sorted[lo] + (pos - lo as f64) * (sorted[hi] - sorted[lo]) }
+}
+
+/// Prices gathered for a median: the values and the stores they came from.
+#[derive(Default)]
+struct Gathered {
+    values: Vec<f64>,
+    stores: std::collections::HashSet<u32>,
+}
+
+impl Gathered {
+    fn add(&mut self, value: f64, store: u32) {
+        self.values.push(value);
+        self.stores.insert(store);
+    }
+
+    fn median(&mut self) -> f64 {
+        self.values.sort_by(f64::total_cmp);
+        median(&self.values)
+    }
+}
+
+/// A median's place: none for the whole state, or a city (none inside for stores with no city).
+type Place = Option<Option<String>>;
+
+/// The Reports screen's numbers for a state: the price trend (with the US's), the medians by size for the state and
+/// each city, potHole's median eighth against WeedBuddy's, and the US-wide day-of-week patterns, store counts and
+/// newest events.
+fn reports<V: View>(v: &V, st: State, t: &mut Texts<'_, V>, medians: HashMap<(Place, u8, u64), Gathered>,
+    mut eighths: HashMap<Place, Gathered>) -> Result<pack::Reports> {
+    let mut r = pack::Reports::default();
+    for (day, s, category, d) in v.trend()? {
+        if s.is_none() || s == Some(st) {
+            r.trend.push(pack::TrendRow {
+                day, us: s.is_none(), category, items: d.items, up: d.up, down: d.down, log_paid: d.log_paid, log_shelf: d.log_shelf,
+            });
+        }
+    }
+    // HAVING count(*) >= 3; the state's rows first, then each city's.
+    let mut rows: Vec<_> = medians.into_iter().filter(|(_, g)| g.values.len() >= 3).collect();
+    rows.sort_by(|a, b| (a.0.0.is_some(), &a.0.0, a.0.1, a.0.2).cmp(&(b.0.0.is_some(), &b.0.0, b.0.1, b.0.2)));
+    for ((city, ty, w), mut g) in rows {
+        let m = pack::Median {
+            // A store with no city is shown under "" among the cities.
+            city: city.map_or(NONE, |c| t.text(c.as_deref().unwrap_or(""))),
+            product_type: ty, weight_g: f64::from_bits(w), median_ppg: round_f(g.median(), 2),
+            prices: g.values.len() as u32, stores: g.stores.len() as u32,
+        };
+        r.medians.push(m);
+    }
+    // WeedBuddy's rules: recreational menus, an eighth between $8 and $120, at least 50 prices for a state and 15 for
+    // a city.
+    for (source, s, city, size, o) in v.outside_medians()? {
+        if source != "weedbuddy" || s != st || size != "3.5 g" {
+            continue;
+        }
+        let key = if city.is_empty() { None } else { Some(Some(city.to_lowercase())) };
+        let least = if city.is_empty() { 50 } else { 15 };
+        let Some(g) = eighths.get_mut(&key).filter(|g| g.values.len() >= least) else { continue };
+        let c = pack::Compare {
+            city: if city.is_empty() { NONE } else { t.text(&city) },
+            theirs: o.median, sample: o.sample.map_or(-1, i64::from), as_of: o.as_of.0,
+            ours: g.median(), prices: g.values.len() as u32, stores: g.stores.len() as u32,
+        };
+        r.compare.push(c);
+    }
+    (r.tracked_since, r.weekdays_at) = (NO_TIME, NO_TIME);
+    if let Some(w) = v.meta_text("weekdays")?.and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()) {
+        for d in w["days"].as_array().into_iter().flatten() {
+            let n = |k: &str| d[k].as_u64().unwrap_or(0) as u32;
+            r.weekdays.push(pack::Weekday {
+                dow: n("dow") as u8, drops: n("drops"), rises: n("rises"), sales_started: n("sales_started"),
+                avg_change_pct: d["avg_change_pct"].as_f64().unwrap_or(f64::NAN),
+            });
+        }
+        r.tracked_since = w["since"].as_i64().unwrap_or(NO_TIME);
+        r.changes = w["changes"].as_u64().unwrap_or(0);
+        r.weekdays_at = w["at"].as_i64().unwrap_or(NO_TIME);
+    }
+    for s in State::all() {
+        let n = v.stores_in(s)?.len() as u32;
+        if n > 0 {
+            r.store_counts.push((s.code(), n));
+        }
+    }
+    for (id, at, e) in v.newest_events(100)? {
+        let store = v.store(id)?;
+        let ev = pack::UsEvent {
+            kind: t.id(e.kind)?, detail: t.id(e.detail)?, at: at.0, store_id: id,
+            store_name: match &store {
+                Some(s) => t.id(s.name)?,
+                None => NONE,
+            },
+            city: t.opt(store.as_ref().and_then(|s| s.city))?,
+        };
+        r.events.push(ev);
+    }
+    Ok(r)
+}
+
 /// A file built on the previous one is rebuilt from scratch once this share of its string table is text nothing uses.
 pub const REBUILD_UNUSED: f64 = 0.25;
 
@@ -207,6 +318,10 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
     let mut t = Texts { v, table, seen: HashMap::new() };
     let mut words = base.map_or_else(StringTable::default, |b| StringTable::from_previous(&b.text.words));
     let mut index: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    // For the Reports screen: prices per gram at the median sizes by place, type and weight; and recreational eighths
+    // by place (cities in lower case).
+    let mut medians: HashMap<(Place, u8, u64), Gathered> = HashMap::new();
+    let mut eighths: HashMap<Place, Gathered> = HashMap::new();
     let mut f = StateFile { version: pack::FORMAT_VERSION, state: st.code(), seq, built_at: now.0, ..Default::default() };
     let nan = |x: Option<f64>| x.unwrap_or(f64::NAN);
     let mut ids = v.stores_in(st)?;
@@ -322,6 +437,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
         }
         f.stores.deals.push(Run { start, len: f.deals.len() as u32 - start });
         // The live menu.
+        let store_city = v.opt_text(s.city)?;
         let item_start = f.items.id.len() as u32;
         let mut items: Vec<(Vec<u8>, model::Item)> = v.items_of(id)?.into_iter().filter(|(_, i)| i.removed_at.is_none()).collect();
         items.sort_by_key(|(_, i)| i.id);
@@ -402,6 +518,24 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
                 }
                 let end = f.flags.len() as u32;
                 let (label, ws) = (t.opt(p.label)?, t.opt(p.weight_source)?);
+                if p.auto_flags.is_empty()
+                    && let (Some(ty), Some(w)) = (it.product_type, p.weight_g)
+                {
+                    if let Some(ppg) = p.price_per_g
+                        && MEDIAN_SIZES.iter().any(|(t, size)| *t == ty && (w - size).abs() < 0.01)
+                    {
+                        medians.entry((None, ty.code(), w.to_bits())).or_default().add(ppg, id);
+                        medians.entry((Some(store_city.clone()), ty.code(), w.to_bits())).or_default().add(ppg, id);
+                    }
+                    if ty == ProductType::Flower
+                        && (w - 3.5).abs() < 0.01
+                        && (8.0..=120.0).contains(&p.price)
+                        && it.license != Some(model::License::Medical)
+                    {
+                        eighths.entry(None).or_default().add(p.price, id);
+                        eighths.entry(Some(store_city.as_ref().map(|c| c.to_lowercase()))).or_default().add(p.price, id);
+                    }
+                }
                 let (eff, ppg) = default_eff(it.product_type, p.price, p.weight_g);
                 keys.push((ppg.unwrap_or(f64::INFINITY), eff, it.id, p.tier));
                 let ps = &mut f.prices;
@@ -492,6 +626,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             }
         }
     }
+    f.reports = reports(v, st, &mut t, medians, eighths)?;
     for (id, ws) in index {
         for w in ws {
             f.text.text.push(id);

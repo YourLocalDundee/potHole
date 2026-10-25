@@ -160,8 +160,78 @@ pub fn due_days(v: &impl View, now: Time) -> Result<Vec<i32>> {
     Ok(out)
 }
 
-/// Works out every day due, each written as it's done. `log` gets a line per day.
+/// Price changes by the store's local day of the week across the US (the Reports screen's patterns): how many prices
+/// dropped or rose, sales that started and the average change; with when price history starts and how many changes it
+/// holds. As JSON, for `meta`'s "weekdays".
+pub fn weekdays(v: &impl View, now: Time) -> Result<serde_json::Value> {
+    #[derive(Default)]
+    struct Day {
+        rows: u64,
+        drops: u32,
+        rises: u32,
+        sales: u32,
+        change_sum: f64,
+        changes: u64,
+    }
+    let mut days: [Day; 7] = Default::default();
+    let mut zones: HashMap<u32, jiff::tz::TimeZone> = HashMap::new();
+    let (mut since, mut changes) = (i64::MAX, 0u64);
+    v.each_history(&mut |item, _tier, points| {
+        since = since.min(points[0].observed_at.0);
+        changes += points.windows(2).filter(|w| w[1].price != w[0].price).count() as u64;
+        if points.len() < 2 {
+            return Ok(());
+        }
+        let Some(it) = v.item(item)? else { return Ok(()) };
+        let Some(store) = v.store(it.store_id)? else { return Ok(()) };
+        let zone = match zones.entry(it.store_id) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                let name = v.opt_text(store.timezone)?.unwrap_or_else(|| ZONE.to_owned());
+                e.insert(jiff::tz::TimeZone::get(&name).unwrap_or_else(|_| tz()))
+            }
+        };
+        for w in points.windows(2) {
+            let (prev, cur) = (&w[0], &w[1]);
+            let at = jiff::Timestamp::from_millisecond(cur.observed_at.0).unwrap_or_default();
+            let d = &mut days[at.to_zoned(zone.clone()).weekday().to_sunday_zero_offset() as usize];
+            d.rows += 1;
+            d.drops += u32::from(cur.price < prev.price);
+            d.rises += u32::from(cur.price > prev.price);
+            d.sales += u32::from(cur.on_sale == Some(true) && prev.on_sale != Some(true));
+            if cur.price != prev.price && prev.price != 0.0 {
+                d.change_sum += (cur.price - prev.price) / prev.price * 100.0;
+                d.changes += 1;
+            }
+        }
+        Ok(())
+    })?;
+    let list: Vec<serde_json::Value> = days
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.rows > 0)
+        .map(|(dow, d)| {
+            let avg = (d.changes > 0).then(|| normalize::pg::round_f(d.change_sum / d.changes as f64, 1));
+            serde_json::json!({ "dow": dow, "drops": d.drops, "rises": d.rises, "sales_started": d.sales, "avg_change_pct": avg })
+        })
+        .collect();
+    let since = (since != i64::MAX).then_some(since);
+    Ok(serde_json::json!({ "at": now.0, "since": since, "changes": changes, "days": list }))
+}
+
+/// Works out every day due, each written as it's done, then the day-of-week patterns once a day. `log` gets a line per
+/// day.
 pub fn run_due(store: &Store, now: Time, log: &dyn Fn(&str)) -> Result<()> {
+    let today = day_at(now).to_string();
+    if store.read()?.meta_text("weekdays_day")?.as_deref() != Some(today.as_str()) {
+        let started = std::time::Instant::now();
+        let w_json = weekdays(&store.read()?, now)?;
+        let mut w = store.write()?;
+        w.put_meta_text("weekdays", &w_json.to_string())?;
+        w.put_meta_text("weekdays_day", &today)?;
+        w.commit()?;
+        log(&format!("price patterns by weekday: {} changes ({} s)", w_json["changes"], started.elapsed().as_secs()));
+    }
     let days = due_days(&store.read()?, now)?;
     for day in days {
         let started = std::time::Instant::now();

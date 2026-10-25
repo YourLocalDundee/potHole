@@ -646,6 +646,19 @@ pub trait View {
         Ok(out)
     }
 
+    /// The newest `n` store events anywhere, newest first: (store id, time, event).
+    fn newest_events(&self, n: usize) -> Result<Vec<(u32, Time, Event)>> {
+        let mut all: Vec<(u32, Time, Vec<u8>)> = Vec::new();
+        for kv in self.dbs().events.iter(self.txn())? {
+            let (k, v) = kv?;
+            let id = u32::from_be_bytes(k[..4].try_into().unwrap());
+            let t = Time((u64::from_be_bytes(k[4..12].try_into().unwrap()) ^ (1 << 63)) as i64);
+            all.push((id, t, v.to_vec()));
+        }
+        all.sort_by_key(|(_, t, _)| std::cmp::Reverse(t.0));
+        all.into_iter().take(n).map(|(id, t, v)| Ok((id, t, decode(&v)?))).collect()
+    }
+
     /// The last look at a store's website.
     fn website(&self, store_id: u32) -> Result<Option<model::Website>> {
         self.dbs().websites.get(self.txn(), &store_id.to_be_bytes())?.map(decode).transpose()
