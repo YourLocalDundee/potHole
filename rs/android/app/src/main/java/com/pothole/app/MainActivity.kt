@@ -1,8 +1,11 @@
 package com.pothole.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.graphics.Color
 import android.graphics.PointF
 import android.os.Bundle
@@ -54,6 +57,7 @@ class MainActivity : Activity() {
     private var map: MapLibreMap? = null
     private lateinit var status: TextView
     private lateinit var miles: EditText
+    private lateinit var nearest: EditText
     private lateinit var words: EditText
     private lateinit var size: EditText
     private lateinit var group: CheckBox
@@ -66,13 +70,16 @@ class MainActivity : Activity() {
     private val types = mutableListOf(ALL_TYPES)
     private var chosenType = ""
 
-    /** The area: a pin, or whole shapes. A finished shape never changes; only Clear or a new one replaces it. */
+    /** The area: a pin, or whole shapes. A finished shape never changes; only Clear, Undo or a new one replaces it. */
     private var pin: LatLng? = null
     private val shapes = mutableListOf<List<DoubleArray>>()
+    /** The outline being drawn: a Freehand stroke, or a Shape's corners so far. */
     private val stroke = mutableListOf<DoubleArray>()
     private var mode = Mode.MOVE
+    /** Earlier areas, for Undo. */
+    private val history = ArrayDeque<Pair<LatLng?, List<List<DoubleArray>>>>()
 
-    private enum class Mode { MOVE, PIN, FREEHAND }
+    private enum class Mode { MOVE, PIN, FREEHAND, SHAPE }
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
@@ -95,6 +102,7 @@ class MainActivity : Activity() {
             addView(draw, MATCH_PARENT, MATCH_PARENT)
         }
         miles = field("Miles", "25", number)
+        nearest = field("Or nearest N", "", InputType.TYPE_CLASS_NUMBER)
         size = field("Size g", "", number)
         words = field("What (blue dream, sativa eighth under 40…)", "", InputType.TYPE_CLASS_TEXT)
         group = CheckBox(this).apply { text = "Each product once" }
@@ -118,9 +126,10 @@ class MainActivity : Activity() {
             fitsSystemWindows = true
             addView(status)
             addView(mapBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1.1f))
-            addView(row(button("Pin") { setMode(Mode.PIN) }, button("Freehand") { setMode(Mode.FREEHAND) }, button("Clear") { clearArea() },
-                button("State file") { pick() }))
-            addView(row(miles, size, several))
+            addView(row(button("Pin") { setMode(Mode.PIN) }, button("Shape") { setMode(Mode.SHAPE) },
+                button("Freehand") { setMode(Mode.FREEHAND) }, button("Undo") { undo() }, button("Clear") { clearArea() }))
+            addView(row(button("My location") { here() }, button("State file") { pick() }, several))
+            addView(row(miles, nearest, size))
             addView(words, MATCH_PARENT, WRAP_CONTENT)
             addView(row(type, sort))
             addView(row(group, onSale, button("Search") { search() }))
@@ -131,14 +140,7 @@ class MainActivity : Activity() {
             map = m
             m.cameraPosition = CameraPosition.Builder().target(LatLng(36.154, -95.9928)).zoom(8.5).build()
             m.setStyle(Style.Builder().fromUri(STYLE)) { style -> addLayers(style) }
-            m.addOnMapClickListener { at ->
-                if (mode != Mode.PIN) return@addOnMapClickListener false
-                if (!several.isChecked) shapes.clear()
-                pin = at
-                setMode(Mode.MOVE)
-                showArea()
-                true
-            }
+            m.addOnMapClickListener { at -> tapped(m, at) }
         }
         openStates()
     }
@@ -151,8 +153,89 @@ class MainActivity : Activity() {
         status.text = when (m) {
             Mode.PIN -> "Tap the map to drop a pin"
             Mode.FREEHAND -> "Draw the area with your finger"
+            Mode.SHAPE -> "Tap each corner; tap the first corner to close the shape"
             Mode.MOVE -> status.text
         }
+    }
+
+    /** A tap on the map: a pin, a corner, or (moving) a store pin's details. */
+    private fun tapped(m: MapLibreMap, at: LatLng): Boolean {
+        when (mode) {
+            Mode.PIN -> {
+                remember()
+                if (!several.isChecked) shapes.clear()
+                pin = at
+                setMode(Mode.MOVE)
+                showArea()
+            }
+            Mode.SHAPE -> {
+                val first = stroke.firstOrNull()
+                val near = first != null && stroke.size >= 3 && m.projection.toScreenLocation(LatLng(first[1], first[0])).let { f ->
+                    val p = m.projection.toScreenLocation(at)
+                    Math.hypot((f.x - p.x).toDouble(), (f.y - p.y).toDouble()) < CLOSE_PX * resources.displayMetrics.density
+                }
+                if (near) closeOutline() else { stroke.add(doubleArrayOf(at.longitude, at.latitude)); showStroke() }
+            }
+            Mode.FREEHAND -> {}
+            Mode.MOVE -> {
+                val hit = m.queryRenderedFeatures(m.projection.toScreenLocation(at), "stores-dot").firstOrNull() ?: return false
+                status.text = listOf(hit.getStringProperty("name"), hit.getStringProperty("label"), hit.getStringProperty("matches"))
+                    .filter { !it.isNullOrEmpty() }.joinToString(" · ")
+            }
+        }
+        return true
+    }
+
+    /** Keeps the area as it is, for Undo. */
+    private fun remember() {
+        history.addLast(pin to shapes.toList())
+        if (history.size > 50) history.removeFirst()
+    }
+
+    private fun undo() {
+        val (p, s) = history.removeLastOrNull() ?: return
+        pin = p
+        shapes.clear()
+        shapes.addAll(s)
+        stroke.clear()
+        showStroke()
+        setMode(Mode.MOVE)
+        showArea()
+    }
+
+    /** The outline drawn so far as one whole shape (Rust), and the map back to moving: later touches leave it be. */
+    private fun closeOutline() {
+        val ring = readRing(Core.shape(ringRequest(stroke)))
+        stroke.clear()
+        showStroke()
+        setMode(Mode.MOVE)
+        ring.onSuccess {
+            remember()
+            if (!several.isChecked) { shapes.clear(); pin = null }
+            shapes.add(it.points)
+            showArea()
+        }.onFailure { status.text = it.message }
+    }
+
+    /** A pin at the phone's last known place. */
+    private fun here() {
+        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION), LOCATE)
+            return
+        }
+        val lm = getSystemService(LocationManager::class.java)
+        val fix = lm.getProviders(true).mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }.maxByOrNull { it.time }
+        if (fix == null) { status.text = "No location yet: turn on location and try again"; return }
+        remember()
+        if (!several.isChecked) shapes.clear()
+        pin = LatLng(fix.latitude, fix.longitude)
+        map?.cameraPosition = CameraPosition.Builder().target(pin).zoom(9.0).build()
+        showArea()
+    }
+
+    override fun onRequestPermissionsResult(request: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(request, permissions, results)
+        if (request == LOCATE && results.any { it == PackageManager.PERMISSION_GRANTED }) here()
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -164,22 +247,14 @@ class MainActivity : Activity() {
             MotionEvent.ACTION_MOVE -> { stroke.add(doubleArrayOf(at.longitude, at.latitude)); showStroke() }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 stroke.add(doubleArrayOf(at.longitude, at.latitude))
-                val ring = readRing(Core.shape(ringRequest(stroke)))
-                stroke.clear()
-                showStroke()
-                // The shape is finished: the map goes back to moving, and further touches leave it as it is.
-                setMode(Mode.MOVE)
-                ring.onSuccess {
-                    if (!several.isChecked) { shapes.clear(); pin = null }
-                    shapes.add(it.points)
-                    showArea()
-                }.onFailure { status.text = it.message }
+                closeOutline()
             }
         }
         return true
     }
 
     private fun clearArea() {
+        remember()
         pin = null
         shapes.clear()
         setMode(Mode.MOVE)
@@ -217,6 +292,8 @@ class MainActivity : Activity() {
             Feature.fromGeometry(Point.fromLngLat(p.lon, p.lat)).apply {
                 addStringProperty("color", String.format("#%06X", p.argb and 0xFFFFFF))
                 addStringProperty("name", p.name)
+                addStringProperty("label", p.label)
+                addStringProperty("matches", "${p.matches} matches")
             }
         }
         source("stores")?.setGeoJson(FeatureCollection.fromFeatures(features))
@@ -245,7 +322,7 @@ class MainActivity : Activity() {
             else -> { status.text = "Drop a pin or draw an area on the map first."; return }
         }
         val wants = Wants(
-            milesValue(), group.isChecked, words.text.toString(), listOfNotNull(chosenType.ifEmpty { null }),
+            milesValue(), nearest.text.toString().toIntOrNull() ?: 0, group.isChecked, words.text.toString(), listOfNotNull(chosenType.ifEmpty { null }),
             listOfNotNull(size.text.toString().toDoubleOrNull()), emptyList(), onSale.isChecked, SORTS[sort.selectedItemPosition].second,
         )
         val req = Search.request("", area, wants, LIMIT)
@@ -261,7 +338,8 @@ class MainActivity : Activity() {
     private fun show(found: Result<Found>, ms: Long) {
         rows.clear()
         found.onSuccess { f ->
-            status.text = String.format(Locale.US, "%,d offers at %d stores, %,.0f sq mi: search %.0f ms, %d ms in all", f.offers, f.stores, f.squareMiles, f.ms, ms)
+            val sq = if (f.squareMiles.isNaN()) "" else String.format(Locale.US, ", %,.0f sq mi", f.squareMiles)
+            status.text = String.format(Locale.US, "%,d offers at %d stores%s: search %.0f ms, %d ms in all", f.offers, f.stores, sq, f.ms, ms)
             rows.addAll(f.rows.map(::line))
             showPins(f.pins)
             // The type choices with their counts, the one chosen kept.
@@ -352,6 +430,9 @@ class MainActivity : Activity() {
 
     private companion object {
         const val PICK = 1
+        const val LOCATE = 2
+        /** A tap this close to a Shape's first corner (in dp) closes it. */
+        const val CLOSE_PX = 24
         const val LIMIT = 500
         const val ALL_TYPES = "All types"
         /** OpenFreeMap's style, as today's map uses. */

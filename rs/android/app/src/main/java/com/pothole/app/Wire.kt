@@ -67,7 +67,7 @@ sealed class Area {
 
 /** What to search for, as the filters set it. */
 class Wants(
-    val miles: Double, val group: Boolean, val text: String, val types: List<String>, val sizes: List<Double>,
+    val miles: Double, val nearest: Int, val group: Boolean, val text: String, val types: List<String>, val sizes: List<Double>,
     val strains: List<String>, val onSale: Boolean, val sort: String,
 )
 
@@ -100,7 +100,7 @@ object Search {
                 }
             }
         }
-        w.f64(wants.miles).u8(if (wants.group) 1 else 0).u32(limit).text(wants.text)
+        w.f64(wants.miles).u32(wants.nearest).u8(if (wants.group) 1 else 0).u32(limit).text(wants.text)
         w.u32(wants.types.size).also { wants.types.forEach(w::text) }
         w.u32(wants.sizes.size).also { wants.sizes.forEach(w::f64) }
         w.u32(wants.strains.size).also { wants.strains.forEach(w::text) }

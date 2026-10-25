@@ -89,7 +89,8 @@ impl Phone {
     /// - the state (empty for the first on the phone);
     /// - the area: 0 then a pin's latitude and longitude, or 1 then shapes (count, then each one's points as count
     ///   and longitude, latitude pairs: the whole shapes `shape` gave);
-    /// - the miles around it, 1 to show each product once, the most rows to give, typed text;
+    /// - the miles around it, the nearest stores to take instead (0 for none), 1 to show each product once, the most rows
+    ///   to give, typed text;
     /// - the filters: product types, sizes in grams, strain types (each a count then the values), 1 for sales only,
     ///   and the sort ("" for cheapest per gram).
     ///
@@ -121,7 +122,7 @@ impl Phone {
                 (serde_json::json!({ "type": "MultiPolygon", "coordinates": coords }), Some(polys))
             }
         };
-        let (miles, group, limit, q) = (r.f64()?, r.u8()?, r.u32()?, r.text()?);
+        let (miles, nearest, group, limit, q) = (r.f64()?, r.u32()?, r.u8()?, r.u32()?, r.text()?);
         let texts = |r: &mut In| -> Result<Vec<String>, String> { (0..r.u32()?).map(|_| r.text().map(str::to_owned)).collect() };
         let types = texts(&mut r)?;
         let sizes: Vec<f64> = (0..r.u32()?).map(|_| r.f64()).collect::<Result<_, _>>()?;
@@ -130,7 +131,8 @@ impl Phone {
         let some = |v: Vec<String>| (!v.is_empty()).then_some(v);
         let body = serde_json::json!({
             "area": area,
-            "travelMiles": miles,
+            "travelMiles": if nearest > 0 { 0.0 } else { miles },
+            "nearest": (nearest > 0).then_some(nearest),
             "group": group == 1,
             "limit": limit,
             "q": (!q.is_empty()).then_some(q),
@@ -146,7 +148,7 @@ impl Phone {
         let took = started.elapsed().as_secs_f64() * 1000.0;
         let square_miles = match &shapes {
             Some(polys) => polys.iter().map(|p| search::shape::square_miles(std::slice::from_ref(p))).sum(),
-            None if miles > 0.0 => std::f64::consts::PI * miles * miles,
+            None if miles > 0.0 && nearest == 0 => std::f64::consts::PI * miles * miles,
             None => f64::NAN,
         };
         let items = result["items"].as_array().map_or(&[][..], Vec::as_slice);
@@ -240,7 +242,7 @@ mod tests {
         let phone = Phone::open(dir.path()).unwrap();
         assert_eq!(phone.states.len(), 1);
         let mut req = Out::default();
-        req.text(st.usps()).u8(0).f64(36.154).f64(-95.9928).f64(25.0).u8(1).u32(5).text("blue dream");
+        req.text(st.usps()).u8(0).f64(36.154).f64(-95.9928).f64(25.0).u32(0).u8(1).u32(5).text("blue dream");
         req.u32(0).u32(0).u32(0).u8(0).text("");
         let answer = phone.search(&req.finish()).unwrap();
         let mut a = In::new(&answer);
