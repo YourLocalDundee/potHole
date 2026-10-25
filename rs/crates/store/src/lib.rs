@@ -47,6 +47,14 @@ use std::path::Path;
 
 pub const FORMAT_VERSION: u32 = 2;
 
+/// A step that takes a store written at the version before it to its own version, in the open's write transaction.
+type Upgrade = fn(&mut RwTxn<'_>, &Dbs) -> Result<()>;
+
+/// Each layout change since format 2, oldest first (PLAN-REWRITE.md: `fetcherd` "upgrades it on start"). A new table
+/// needs none, since opening creates it; a step is for values or keys that change their layout. A store older than the
+/// first step needs re-importing.
+const UPGRADES: &[(u32, Upgrade)] = &[];
+
 #[derive(Debug)]
 pub enum Error {
     Lmdb(heed::Error),
@@ -117,6 +125,21 @@ const DB_COUNT: u32 = 31;
 pub struct Store {
     env: Env,
     dbs: Dbs,
+}
+
+/// Takes a store at `version` to `FORMAT_VERSION` with `steps`, or says why it can't.
+fn upgrade(txn: &mut RwTxn<'_>, dbs: &Dbs, version: u32, steps: &[(u32, Upgrade)]) -> Result<()> {
+    if version > FORMAT_VERSION {
+        return Err(Error::Value(format!("store format {version} is newer than this build's {FORMAT_VERSION}")));
+    }
+    for v in version + 1..=FORMAT_VERSION {
+        let Some((_, step)) = steps.iter().find(|(to, _)| *to == v) else {
+            return Err(Error::Value(format!("store format {version}, this build reads {FORMAT_VERSION}; re-import it")));
+        };
+        step(txn, dbs)?;
+    }
+    dbs.meta.put(txn, b"format_version", &FORMAT_VERSION.to_be_bytes())?;
+    Ok(())
 }
 
 // ---- keys ----
@@ -307,15 +330,18 @@ impl Store {
             string_ids: db("string_ids")?,
             meta: db("meta")?,
         };
-        match dbs.meta.get(&wtxn, b"format_version")? {
-            None => dbs.meta.put(&mut wtxn, b"format_version", &FORMAT_VERSION.to_be_bytes())?,
-            Some(v) if v != FORMAT_VERSION.to_be_bytes() => {
-                return Err(Error::Value(format!("store format {v:?}, this build reads {FORMAT_VERSION}; re-import it")));
-            }
-            Some(_) => {}
-        }
+        let version = match dbs.meta.get(&wtxn, b"format_version")? {
+            None => FORMAT_VERSION,
+            Some(v) => u32::from_be_bytes(v.try_into().map_err(|_| Error::Value("a bad store format".into()))?),
+        };
+        upgrade(&mut wtxn, &dbs, version, UPGRADES)?;
         wtxn.commit()?;
         Ok(Store { env, dbs })
+    }
+
+    /// How much of the reserved map the store's file takes, and the map's size, in bytes.
+    pub fn space(&self) -> Result<(u64, u64)> {
+        Ok((self.env.real_disk_size()?, self.env.info().map_size as u64))
     }
 
     pub fn read(&self) -> Result<Reader<'_>> {
@@ -1327,6 +1353,26 @@ mod tests {
         assert_eq!(ids, [1, 2, 3, 4]);
         assert!((got[1].1 - 0.497).abs() < 0.01, "{}", got[1].1);
         assert_eq!(w.new_store_id(), 6);
+    }
+
+    #[test]
+    fn older_formats_upgrade_or_refuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), 16 << 20).unwrap();
+        let old = (FORMAT_VERSION - 1).to_be_bytes();
+        // With no step from the older format, it says to re-import; a newer one is refused.
+        let mut txn = store.env.write_txn().unwrap();
+        assert!(upgrade(&mut txn, &store.dbs, FORMAT_VERSION - 1, &[]).is_err());
+        assert!(upgrade(&mut txn, &store.dbs, FORMAT_VERSION + 1, &[]).is_err());
+        // A step runs and the version moves on.
+        store.dbs.meta.put(&mut txn, b"format_version", &old).unwrap();
+        let step: Upgrade = |t, d| Ok(d.meta.put(t, b"upgraded", b"yes")?);
+        upgrade(&mut txn, &store.dbs, FORMAT_VERSION - 1, &[(FORMAT_VERSION, step)]).unwrap();
+        assert_eq!(store.dbs.meta.get(&txn, b"upgraded").unwrap(), Some(&b"yes"[..]));
+        assert_eq!(store.dbs.meta.get(&txn, b"format_version").unwrap(), Some(&FORMAT_VERSION.to_be_bytes()[..]));
+        txn.commit().unwrap();
+        drop(store);
+        assert!(Store::open(dir.path(), 16 << 20).is_ok());
     }
 
     #[test]

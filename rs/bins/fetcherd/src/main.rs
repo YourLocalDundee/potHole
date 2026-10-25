@@ -323,6 +323,12 @@ async fn housekeeping(app: Arc<App>) {
             if let Err(err) = pruned {
                 eprintln!("fetcherd: snapshot pruning failed: {err}");
             }
+            // LMDB's map doesn't grow by itself: a warning well before it fills, so it can be raised by hand.
+            if let Ok((used, map)) = app.store.space()
+                && used > map / 2
+            {
+                eprintln!("fetcherd: the store takes {} of its {} GB map: raise the map size", used >> 30, map >> 30);
+            }
             if let Some(dir) = &backups
                 && let Err(err) = backup(&app.store, dir)
             {
@@ -479,8 +485,9 @@ fn status_json(app: &App) -> Result<Value, String> {
         }))
         .collect();
     let counts = r.counts().map_err(e)?;
+    let (used, map) = app.store.space().map_err(e)?;
     Ok(json!({
         "running": running, "lastError": last_error, "runs": runs,
-        "store": { "stores": counts.stores, "items": counts.items, "prices": counts.prices },
+        "store": { "stores": counts.stores, "items": counts.items, "prices": counts.prices, "bytes": used, "mapBytes": map },
     }))
 }
