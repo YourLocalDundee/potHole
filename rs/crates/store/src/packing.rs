@@ -447,6 +447,30 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
         let tax = pack::Tax { city: t.id(r.city)?, layer: t.id(r.layer)?, applies_to: t.id(r.applies_to)?, rate: r.rate };
         f.tax.push(tax);
     }
+    // The state's rules: purchase limits, the medical-only note and its program.
+    for l in trip::limits::LIMITS.iter().filter(|l| l.state == st.usps()) {
+        let nan = |x: Option<f64>| x.unwrap_or(f64::NAN);
+        let row = pack::Limit {
+            license: l.license.code(),
+            period: t.text(&l.period),
+            flower_g: nan(l.flower_g),
+            concentrate_g: nan(l.concentrate_g),
+            edible_net_g: nan(l.edible_net_g),
+            edible_mg: nan(l.edible_mg),
+            equiv_concentrate_g: nan(l.equiv.map(|e| e.0)),
+            equiv_edible_100mg: nan(l.equiv.map(|e| e.1)),
+            also: t.of(l.also.as_deref()),
+            carry: l.carry,
+            text: t.text(&l.text),
+            source: t.text(&l.source),
+        };
+        f.rules.limits.push(row);
+    }
+    let (program, note) = trip::programs::program_of(st.usps());
+    f.rules.medical_only = t.of(trip::limits::medical_only_note(Some(st.usps())));
+    f.rules.program = t.text(program);
+    f.rules.program_note = t.of(note);
+    f.rules.programs_as_of = t.text(trip::programs::PROGRAMS_AS_OF);
     if let Some(o) = v.outline(st)? {
         f.outline = o.polygons.clone();
         if let Some((s, w, n, e)) = o.bounds() {
@@ -536,6 +560,14 @@ mod tests {
         w.unmerge_product("a", now).unwrap();
         w.commit().unwrap();
         assert_eq!(groups(&build_now(3)), groups(&before));
+
+        // Oklahoma's rules come back from the file as trip's own.
+        let bytes = pack::aligned(&pack::write(&before).unwrap());
+        let file = pack::open(&bytes).unwrap();
+        let ok: Vec<trip::limits::Limit> = trip::limits::LIMITS.iter().filter(|l| l.state == "OK").cloned().collect();
+        assert_eq!(trip::limits::limits_in(file), ok);
+        assert_eq!(file.strings.get(file.rules.program.to_native()), "medical");
+        assert!(file.strings.get(file.rules.medical_only.to_native()).starts_with("Oklahoma has no recreational sales"));
     }
 
     #[test]

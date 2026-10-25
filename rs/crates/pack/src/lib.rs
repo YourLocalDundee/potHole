@@ -13,7 +13,7 @@
 use rkyv::{Archive, Deserialize, Serialize};
 
 /// Bumped whenever the layout changes; a phone with an older file downloads a new full one.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 /// No string, no row.
 pub const NONE: u32 = u32::MAX;
 /// No time.
@@ -242,6 +242,36 @@ pub struct SuspectedCamera {
     pub last_seen: i64,
 }
 
+/// A purchase limit (`trip::limits::Limit`): numbers NaN when the limit doesn't say.
+#[derive(Archive, Serialize, Deserialize, Debug, Clone)]
+pub struct Limit {
+    /// `License` code: medical or recreational.
+    pub license: u8,
+    pub period: u32,
+    pub flower_g: f64,
+    pub concentrate_g: f64,
+    pub edible_net_g: f64,
+    pub edible_mg: f64,
+    /// Grams of flower that 1 g of concentrate and 100 mg of THC in edibles count as; NaN when the limit has none.
+    pub equiv_concentrate_g: f64,
+    pub equiv_edible_100mg: f64,
+    pub also: u32,
+    pub carry: bool,
+    pub text: u32,
+    pub source: u32,
+}
+
+/// The state's rules, from `trip`: its purchase limits, why a recreational buyer can't buy there (if so) and its
+/// program, so a change reaches the phone with the next file.
+#[derive(Archive, Serialize, Deserialize, Debug, Default, Clone)]
+pub struct Rules {
+    pub limits: Vec<Limit>,
+    pub medical_only: u32,
+    pub program: u32,
+    pub program_note: u32,
+    pub programs_as_of: u32,
+}
+
 /// The words of item names, subtypes and brands, for typed text: each text in lower case split at JavaScript's spaces.
 /// A search word (which has no spaces) is in a text exactly when it is inside one of the text's words, so this finds
 /// what the SQL's `name ILIKE '%word%'` finds by looking through the words, not every item.
@@ -282,6 +312,7 @@ pub struct StateFile {
     pub grid: Vec<(u32, u32)>,
     pub text: TextIndex,
     pub tax: Vec<Tax>,
+    pub rules: Rules,
     /// The state's outline: polygons, rings, (lon, lat) points.
     pub outline: Vec<Vec<Vec<[f64; 2]>>>,
     pub cameras: Vec<Camera>,
