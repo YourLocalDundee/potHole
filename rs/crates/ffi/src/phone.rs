@@ -91,14 +91,16 @@ impl Phone {
     ///   and longitude, latitude pairs: the whole shapes `shape` gave);
     /// - the miles around it, the nearest stores to take instead (0 for none), 1 to show each product once, the most rows
     ///   to give, typed text;
-    /// - the filters: product types, sizes in grams, strain types (each a count then the values), 1 for sales only,
-    ///   and the sort ("" for cheapest per gram).
+    /// - the sort ("" for cheapest per gram);
+    /// - the filters, any of the search's by name (`search::Filters`): a count, then each one's name and kind with its
+    ///   value: 0 texts (count, then each), 1 a number, 2 yes, 3 numbers (count, then each), 4 whole numbers (count,
+    ///   then each as a u32), 5 a text.
     ///
     /// The answer: offers, stores, the search's milliseconds and the area's square miles; the rows (count, then each
     /// one's name, brand, store, city, weight in grams, the size's label, price, the price that counts, its price per
-    /// gram, miles, source, and the product's offers and stores); the store pins (count, then each one's latitude,
-    /// longitude, name, matches, colour as ARGB and label); then the product type and strain type choices with their
-    /// counts.
+    /// gram, miles, source, and the product's offers and stores); the store pins (count, then each one's id, latitude,
+    /// longitude, name, matches, colour as ARGB and label); then the filter choices with their counts (count, then each
+    /// list's name and its choices: value, count and label).
     pub fn search(&self, request: &[u8]) -> Result<Vec<u8>, String> {
         let mut r = In::new(request);
         let state = r.text()?;
@@ -123,12 +125,20 @@ impl Phone {
             }
         };
         let (miles, nearest, group, limit, q) = (r.f64()?, r.u32()?, r.u8()?, r.u32()?, r.text()?);
-        let texts = |r: &mut In| -> Result<Vec<String>, String> { (0..r.u32()?).map(|_| r.text().map(str::to_owned)).collect() };
-        let types = texts(&mut r)?;
-        let sizes: Vec<f64> = (0..r.u32()?).map(|_| r.f64()).collect::<Result<_, _>>()?;
-        let strains = texts(&mut r)?;
-        let (on_sale, sort) = (r.u8()? == 1, r.text()?);
-        let some = |v: Vec<String>| (!v.is_empty()).then_some(v);
+        let sort = r.text()?;
+        let mut filters = serde_json::Map::new();
+        for _ in 0..r.u32()? {
+            let name = r.text()?.to_owned();
+            let value = match r.u8()? {
+                0 => serde_json::json!((0..r.u32()?).map(|_| r.text().map(str::to_owned)).collect::<Result<Vec<_>, _>>()?),
+                1 => serde_json::json!(r.f64()?),
+                2 => serde_json::json!(true),
+                3 => serde_json::json!((0..r.u32()?).map(|_| r.f64()).collect::<Result<Vec<_>, _>>()?),
+                4 => serde_json::json!((0..r.u32()?).map(|_| r.u32()).collect::<Result<Vec<_>, _>>()?),
+                _ => serde_json::json!(r.text()?),
+            };
+            filters.insert(name, value);
+        }
         let body = serde_json::json!({
             "area": area,
             "travelMiles": if nearest > 0 { 0.0 } else { miles },
@@ -137,10 +147,7 @@ impl Phone {
             "limit": limit,
             "q": (!q.is_empty()).then_some(q),
             "sort": if sort.is_empty() { "price_per_g" } else { sort },
-            "filters": {
-                "productTypes": some(types), "sizesG": (!sizes.is_empty()).then_some(sizes), "strainTypes": some(strains),
-                "onSaleOnly": on_sale.then_some(true),
-            },
+            "filters": filters,
         });
         let query: search::Query = serde_json::from_value(body).map_err(|e| e.to_string())?;
         let started = Instant::now();
@@ -176,13 +183,16 @@ impl Phone {
             let ppg = x["bestPricePerG"].as_f64();
             let colour = if matches > 0 { price_colour(ppg, lo, hi) } else { GREY };
             let label = ppg.map_or(String::new(), |v| format!("${v:.2}/g"));
+            o.u32(x["id"].as_u64().unwrap_or(0) as u32);
             o.f64(num(&x["lat"])).f64(num(&x["lon"])).text(&text(&x["name"])).u32(matches).u32(colour).text(&label);
         }
-        for facet in ["productTypes", "strainTypes"] {
-            let list = result["facets"][facet].as_array().map_or(&[][..], Vec::as_slice);
-            o.u32(list.len() as u32);
+        let facets = result["facets"].as_object().cloned().unwrap_or_default();
+        o.u32(facets.len() as u32);
+        for (name, list) in &facets {
+            let list = list.as_array().map_or(&[][..], Vec::as_slice);
+            o.text(name).u32(list.len() as u32);
             for f in list {
-                o.text(&text(&f["value"])).u32(f["count"].as_u64().unwrap_or(0) as u32);
+                o.text(&text(&f["value"])).u32(f["count"].as_u64().unwrap_or(0) as u32).text(&text(&f["label"]));
             }
         }
         Ok(o.finish())
@@ -243,7 +253,7 @@ mod tests {
         assert_eq!(phone.states.len(), 1);
         let mut req = Out::default();
         req.text(st.usps()).u8(0).f64(36.154).f64(-95.9928).f64(25.0).u32(0).u8(1).u32(5).text("blue dream");
-        req.u32(0).u32(0).u32(0).u8(0).text("");
+        req.text("").u32(1).text("productTypes").u8(0).u32(1).text("Flower");
         let answer = phone.search(&req.finish()).unwrap();
         let mut a = In::new(&answer);
         assert_eq!(a.u8().unwrap(), 0);

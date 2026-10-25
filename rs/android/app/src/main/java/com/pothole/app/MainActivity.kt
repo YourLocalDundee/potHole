@@ -3,6 +3,7 @@ package com.pothole.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
@@ -69,6 +70,11 @@ class MainActivity : Activity() {
     private lateinit var rows: ArrayAdapter<String>
     private val types = mutableListOf(ALL_TYPES)
     private var chosenType = ""
+    /** The filters set in the Filters dialog, by the search's names. Type, size and on sale have their own controls. */
+    private val filters = linkedMapOf<String, Filter>()
+    /** The last search's filter choices, for the Filters dialog. */
+    private var facets: Map<String, List<Choice>> = emptyMap()
+    private lateinit var filtersButton: Button
 
     /** The area: a pin, or whole shapes. A finished shape never changes; only Clear, Undo or a new one replaces it. */
     private var pin: LatLng? = null
@@ -132,7 +138,8 @@ class MainActivity : Activity() {
             addView(row(miles, nearest, size))
             addView(words, MATCH_PARENT, WRAP_CONTENT)
             addView(row(type, sort))
-            addView(row(group, onSale, button("Search") { search() }))
+            filtersButton = button("Filters") { chooseFilters() }
+            addView(row(group, onSale, filtersButton, button("Search") { search() }))
             addView(ListView(this@MainActivity).apply { adapter = rows }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         })
 
@@ -321,9 +328,13 @@ class MainActivity : Activity() {
             pin != null -> Area.Point(pin!!.latitude, pin!!.longitude)
             else -> { status.text = "Drop a pin or draw an area on the map first."; return }
         }
+        val all = LinkedHashMap<String, Filter>(filters)
+        if (chosenType.isNotEmpty()) all["productTypes"] = Filter.Texts(listOf(chosenType))
+        size.text.toString().toDoubleOrNull()?.let { all["sizesG"] = Filter.Numbers(listOf(it)) }
+        if (onSale.isChecked) all["onSaleOnly"] = Filter.Yes
         val wants = Wants(
-            milesValue(), nearest.text.toString().toIntOrNull() ?: 0, group.isChecked, words.text.toString(), listOfNotNull(chosenType.ifEmpty { null }),
-            listOfNotNull(size.text.toString().toDoubleOrNull()), emptyList(), onSale.isChecked, SORTS[sort.selectedItemPosition].second,
+            milesValue(), nearest.text.toString().toIntOrNull() ?: 0, group.isChecked, words.text.toString(),
+            SORTS[sort.selectedItemPosition].second, all,
         )
         val req = Search.request("", area, wants, LIMIT)
         status.text = "Searching…"
@@ -342,11 +353,12 @@ class MainActivity : Activity() {
             status.text = String.format(Locale.US, "%,d offers at %d stores%s: search %.0f ms, %d ms in all", f.offers, f.stores, sq, f.ms, ms)
             rows.addAll(f.rows.map(::line))
             showPins(f.pins)
+            facets = f.facets
             // The type choices with their counts, the one chosen kept.
             val keep = chosenType
             types.clear()
             types.add(ALL_TYPES)
-            types.addAll(f.types.map { String.format(Locale.US, "%s (%,d)", it.value, it.count) })
+            types.addAll(f.facets["productTypes"].orEmpty().map { String.format(Locale.US, "%s (%,d)", it.value, it.count) })
             (type.adapter as ArrayAdapter<*>).notifyDataSetChanged()
             type.setSelection(types.indexOfFirst { it.substringBefore(" (") == keep }.coerceAtLeast(0))
         }.onFailure { status.text = it.message }
@@ -359,6 +371,107 @@ class MainActivity : Activity() {
         val others = if (r.groupOffers > 1) "\n${r.groupOffers} offers at ${r.groupStores} stores" else ""
         val brand = if (r.brand.isEmpty()) "" else "${r.brand} · "
         return "${r.name}\n$brand$size  ${money(r.effPrice)}$perG\n${r.store}, ${r.city} · ${r.miles} mi · ${r.source}$others"
+    }
+
+    // ---- the Filters dialog ----
+
+    /** One filter in the dialog: its title, the search's name for it, and what it takes. */
+    private class Choosable(val title: String, val name: String, val kind: Kind, val facet: String? = null, val fixed: List<String> = emptyList())
+
+    private enum class Kind { LIST, IDS, NUMBER, YES, ONE_OF }
+
+    private fun chooseFilters() {
+        val all = listOf(
+            Choosable("Form", "forms", Kind.LIST, "forms"),
+            Choosable("Strain type", "strainTypes", Kind.LIST, "strainTypes"),
+            Choosable("Only these brands", "brands", Kind.LIST, "brands"),
+            Choosable("Hide these brands", "excludeBrands", Kind.LIST, "brands"),
+            Choosable("Only these stores", "storeIds", Kind.IDS, "stores"),
+            Choosable("Hide these stores", "excludeStoreIds", Kind.IDS, "stores"),
+            Choosable("Flower kind", "flowerKinds", Kind.LIST, "flowerKinds"),
+            Choosable("Hide flower kinds", "excludeFlowerKinds", Kind.LIST, "flowerKinds"),
+            Choosable("Shelf", "tiers", Kind.LIST, "tiers"),
+            Choosable("Terpenes", "terpenes", Kind.LIST, "terpenes"),
+            Choosable("Deals", "dealKinds", Kind.LIST, fixed = DEALS),
+            Choosable("Store offers", "services", Kind.LIST, fixed = SERVICES),
+            Choosable("Min THC %", "minThcPct", Kind.NUMBER),
+            Choosable("Max price", "maxPrice", Kind.NUMBER),
+            Choosable("Max price per g", "maxPricePerG", Kind.NUMBER),
+            Choosable("Infused", "infused", Kind.ONE_OF, fixed = listOf("only", "exclude")),
+            Choosable("Buying as", "license", Kind.ONE_OF, fixed = listOf("medical", "recreational")),
+            Choosable("Hide prices with data problems", "hideFlagged", Kind.YES),
+            Choosable("Open now", "openNow", Kind.YES),
+        )
+        val titles = all.map { c -> if (filters.containsKey(c.name)) "${c.title} ✓" else c.title }.toTypedArray()
+        AlertDialog.Builder(this).setTitle("Filters")
+            .setItems(titles) { _, i -> chooseOne(all[i]) }
+            .setNegativeButton("Clear all") { _, _ -> filters.clear(); showFilterCount() }
+            .setPositiveButton("Done", null)
+            .show()
+    }
+
+    private fun chooseOne(c: Choosable) {
+        val b = AlertDialog.Builder(this).setTitle(c.title)
+        when (c.kind) {
+            Kind.LIST, Kind.IDS -> {
+                // The choices the last search found, with their counts; fixed ones for deals and store offers.
+                val choices = c.facet?.let { facets[it].orEmpty() } ?: c.fixed.map { Choice(it, 0, "") }
+                if (choices.isEmpty()) { status.text = "Search first, then choose from what's there"; return }
+                val now = when (val f = filters[c.name]) {
+                    is Filter.Texts -> f.values.toSet()
+                    is Filter.Ids -> f.values.map { it.toString() }.toSet()
+                    else -> emptySet()
+                }
+                val picked = choices.map { it.value in now }.toBooleanArray()
+                val labels = choices.map { ch ->
+                    val name = ch.label.ifEmpty { ch.value }
+                    if (ch.count > 0) String.format(Locale.US, "%s (%,d)", name, ch.count) else name
+                }.toTypedArray()
+                b.setMultiChoiceItems(labels, picked) { _, i, on -> picked[i] = on }
+                b.setPositiveButton("OK") { _, _ ->
+                    val values = choices.filterIndexed { i, _ -> picked[i] }.map { it.value }
+                    when {
+                        values.isEmpty() -> filters.remove(c.name)
+                        c.kind == Kind.IDS -> filters[c.name] = Filter.Ids(values.mapNotNull { it.toIntOrNull() })
+                        else -> filters[c.name] = Filter.Texts(values)
+                    }
+                    showFilterCount()
+                }
+            }
+            Kind.NUMBER -> {
+                val input = EditText(this).apply {
+                    inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                    (this@MainActivity.filters[c.name] as? Filter.Number)?.let { setText(it.value.toString()) }
+                }
+                b.setView(input).setPositiveButton("OK") { _, _ ->
+                    val v = input.text.toString().toDoubleOrNull()
+                    if (v == null) filters.remove(c.name) else filters[c.name] = Filter.Number(v)
+                    showFilterCount()
+                }
+            }
+            Kind.YES -> {
+                val on = filters.containsKey(c.name)
+                b.setMessage(if (on) "On" else "Off")
+                    .setPositiveButton(if (on) "Turn off" else "Turn on") { _, _ ->
+                        if (on) filters.remove(c.name) else filters[c.name] = Filter.Yes
+                        showFilterCount()
+                    }
+            }
+            Kind.ONE_OF -> {
+                val options = listOf("Any") + c.fixed
+                val now = (filters[c.name] as? Filter.Text)?.value
+                b.setSingleChoiceItems(options.toTypedArray(), options.indexOf(now).coerceAtLeast(0)) { d, i ->
+                    if (i == 0) filters.remove(c.name) else filters[c.name] = Filter.Text(options[i])
+                    showFilterCount()
+                    d.dismiss()
+                }
+            }
+        }
+        b.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun showFilterCount() {
+        filtersButton.text = if (filters.isEmpty()) "Filters" else "Filters (${filters.size})"
     }
 
     // ---- state files ----
@@ -437,6 +550,9 @@ class MainActivity : Activity() {
         const val ALL_TYPES = "All types"
         /** OpenFreeMap's style, as today's map uses. */
         const val STYLE = "https://tiles.openfreemap.org/styles/liberty"
+        /** The search's deal kinds and store offers (model's `DealKind` and `Service`). */
+        val DEALS = listOf("bogo", "bundle", "pct_off", "dollar_off", "loyalty", "sale")
+        val SERVICES = listOf("storefront", "pickup", "delivery", "curbside")
         val SORTS = listOf("Cheapest per g" to "", "Price" to "price", "Distance" to "distance", "Best deal" to "deal_score")
     }
 }

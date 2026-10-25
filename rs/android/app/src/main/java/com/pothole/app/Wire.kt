@@ -49,15 +49,26 @@ data class Row(
 )
 
 /** A store's pin, coloured by Rust from its cheapest matching price per gram. */
-class Pin(val lat: Double, val lon: Double, val name: String, val matches: Int, val argb: Int, val label: String)
+class Pin(val id: Int, val lat: Double, val lon: Double, val name: String, val matches: Int, val argb: Int, val label: String)
 
-/** A filter choice and how many offers it has. */
-class Choice(val value: String, val count: Int)
+/** A filter choice, how many offers it has, and its label when the value is an id (stores). */
+class Choice(val value: String, val count: Int, val label: String)
 
 class Found(
     val offers: Int, val stores: Int, val ms: Double, val squareMiles: Double, val rows: List<Row>, val pins: List<Pin>,
-    val types: List<Choice>, val strains: List<Choice>,
+    /** Each filter list's choices, by the search's name for it (productTypes, forms, brands, stores, ...). */
+    val facets: Map<String, List<Choice>>,
 )
+
+/** One filter's value, by the search's own filter names (rs/crates/search, `Filters`). */
+sealed class Filter {
+    class Texts(val values: List<String>) : Filter()
+    class Number(val value: Double) : Filter()
+    object Yes : Filter()
+    class Numbers(val values: List<Double>) : Filter()
+    class Ids(val values: List<Int>) : Filter()
+    class Text(val value: String) : Filter()
+}
 
 /** Where to search: a pin, or whole shapes from [Core.shape] (each a list of longitude, latitude pairs). */
 sealed class Area {
@@ -65,10 +76,9 @@ sealed class Area {
     class Shapes(val rings: List<List<DoubleArray>>) : Area()
 }
 
-/** What to search for, as the filters set it. */
+/** What to search for. */
 class Wants(
-    val miles: Double, val nearest: Int, val group: Boolean, val text: String, val types: List<String>, val sizes: List<Double>,
-    val strains: List<String>, val onSale: Boolean, val sort: String,
+    val miles: Double, val nearest: Int, val group: Boolean, val text: String, val sort: String, val filters: Map<String, Filter>,
 )
 
 /** A ring Rust worked out (a whole shape or a pin's circle) with its square miles. */
@@ -100,11 +110,20 @@ object Search {
                 }
             }
         }
-        w.f64(wants.miles).u32(wants.nearest).u8(if (wants.group) 1 else 0).u32(limit).text(wants.text)
-        w.u32(wants.types.size).also { wants.types.forEach(w::text) }
-        w.u32(wants.sizes.size).also { wants.sizes.forEach(w::f64) }
-        w.u32(wants.strains.size).also { wants.strains.forEach(w::text) }
-        return w.u8(if (wants.onSale) 1 else 0).text(wants.sort).bytes()
+        w.f64(wants.miles).u32(wants.nearest).u8(if (wants.group) 1 else 0).u32(limit).text(wants.text).text(wants.sort)
+        w.u32(wants.filters.size)
+        for ((name, f) in wants.filters) {
+            w.text(name)
+            when (f) {
+                is Filter.Texts -> { w.u8(0).u32(f.values.size); f.values.forEach(w::text) }
+                is Filter.Number -> w.u8(1).f64(f.value)
+                Filter.Yes -> w.u8(2)
+                is Filter.Numbers -> { w.u8(3).u32(f.values.size); f.values.forEach(w::f64) }
+                is Filter.Ids -> { w.u8(4).u32(f.values.size); f.values.forEach(w::u32) }
+                is Filter.Text -> w.u8(5).text(f.value)
+            }
+        }
+        return w.bytes()
     }
 
     fun read(answer: ByteArray): Result<Found> {
@@ -115,9 +134,8 @@ object Search {
         val rows = List(r.u32()) {
             Row(r.text(), r.text(), r.text(), r.text(), r.f64(), r.text(), r.f64(), r.f64(), r.f64(), r.f64(), r.text(), r.u32(), r.u32())
         }
-        val pins = List(r.u32()) { Pin(r.f64(), r.f64(), r.text(), r.u32(), r.u32(), r.text()) }
-        val types = List(r.u32()) { Choice(r.text(), r.u32()) }
-        val strains = List(r.u32()) { Choice(r.text(), r.u32()) }
-        return Result.success(Found(offers, stores, ms, sq, rows, pins, types, strains))
+        val pins = List(r.u32()) { Pin(r.u32(), r.f64(), r.f64(), r.text(), r.u32(), r.u32(), r.text()) }
+        val facets = (0 until r.u32()).associate { r.text() to List(r.u32()) { Choice(r.text(), r.u32(), r.text()) } }
+        return Result.success(Found(offers, stores, ms, sq, rows, pins, facets))
     }
 }
