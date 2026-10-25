@@ -105,8 +105,9 @@
 .results th, .results td { border-bottom: 1px solid #eee; padding: 6px; text-align: left; vertical-align: top; }
 .results th { background: #fafafa; white-space: nowrap; }
 /* Medical and recreational prices, told apart while scrolling (Joseph, 2026-10-18). */
-.rowMed { background: #eaf2fe; }
-.rowRec { background: #eaf7ee; }
+/* Darker 2026-10-25 (Joseph: "darken up the tint to medical and rec items"). */
+.rowMed { background: #cfe0fc; }
+.rowRec { background: #c8ebd3; }
 .licM, .licR { display: inline-block; min-width: 18px; text-align: center; font-size: 11px; font-weight: 700;
   border-radius: 4px; padding: 0 3px; color: #fff; }
 .licM { background: #2563eb; }
