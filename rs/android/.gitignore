@@ -1,0 +1,6 @@
+.gradle/
+build/
+app/build/
+local.properties
+# Built by build.sh from rs/crates/ffi.
+app/src/main/jniLibs/
