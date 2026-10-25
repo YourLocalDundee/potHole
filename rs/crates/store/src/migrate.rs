@@ -15,8 +15,8 @@ use std::io::BufRead;
 pub const TABLES: [&str; 7] = ["states", "stores", "store_sources", "menu_items", "prices", "price_history", "store_deals"];
 
 /// The schedule's tables, the tax rates and the stores' flags and events, which an import can take on their own (they're small).
-pub const SCHEDULE_TABLES: [&str; 7] =
-    ["refresh_areas", "source_pauses", "state_use", "ingest_runs", "tax_rates", "store_flags", "store_events"];
+pub const SCHEDULE_TABLES: [&str; 8] =
+    ["refresh_areas", "source_pauses", "state_use", "ingest_runs", "tax_rates", "store_flags", "store_events", "product_merges"];
 
 /// Rows per write transaction.
 const BATCH: usize = 50_000;
@@ -150,6 +150,7 @@ impl<'s> Run<'s> {
             "tax_rates" => self.tax_row(t, f),
             "store_flags" => self.flag_row(t, f),
             "store_events" => self.event_row(t, f),
+            "product_merges" => self.merge_row(t, f),
             _ => Ok(()),
         }
     }
@@ -401,6 +402,14 @@ impl<'s> Run<'s> {
         let (kind, detail) = (get(t, f, "kind").unwrap_or("").to_owned(), get(t, f, "detail").unwrap_or("").to_owned());
         self.w()?.add_event(id, at, source, &kind, &detail).map_err(|e| e.to_string())?;
         self.wrote("store_events")
+    }
+
+    fn merge_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {
+        let from = get(t, f, "from_key").ok_or("merge with no from_key")?.to_owned();
+        let to = get(t, f, "to_key").ok_or("merge with no to_key")?.to_owned();
+        let at = self.time(t, f, "merged_at").unwrap_or(Time(0));
+        self.w()?.put_merge(&from, &to, at).map_err(|e| e.to_string())?;
+        self.wrote("product_merges")
     }
 
     fn tax_row(&mut self, t: &Table, f: &[Option<String>]) -> Result<(), String> {

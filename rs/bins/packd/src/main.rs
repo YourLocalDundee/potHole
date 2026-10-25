@@ -138,7 +138,9 @@ fn due(store: &Store, st: State, last: Option<&Entry>) -> Result<Option<i64>, St
     let e = |e: store::Error| e.to_string();
     let r = store.read().map_err(e)?;
     let areas: Vec<model::RefreshArea> = r.areas().map_err(e)?.into_iter().filter(|a| a.state == Some(st)).collect();
-    let latest = areas.iter().filter_map(|a| a.last_run_at).map(|t| t.0).max().unwrap_or(0);
+    // A product merge made or undone changes every state's file, as a refresh does.
+    let merged = r.merges_changed_at().map_err(e)?.map_or(0, |t| t.0);
+    let latest = areas.iter().filter_map(|a| a.last_run_at).map(|t| t.0).max().unwrap_or(0).max(merged);
     let Some(last) = last else { return Ok(Some(latest)) };
     if latest <= last.refreshed_at {
         return Ok(None);

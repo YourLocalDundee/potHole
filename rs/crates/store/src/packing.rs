@@ -200,6 +200,8 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
     let mut keys: Vec<(f64, f64, u64, u8)> = Vec::new();
     let mut group_ids: HashMap<GroupKey, u32> = HashMap::new();
     let mut groups = 0u32;
+    // Products merged by hand: an item's key is the one it was merged into (the SQL's COALESCE(pm.to_key, product_key)).
+    let merges: HashMap<String, String> = v.merges()?.into_iter().map(|(from, to, _)| (from, to)).collect();
     if let Some(b) = base {
         for r in 0..b.prices.item.len() {
             let i = b.prices.item[r].to_native() as usize;
@@ -317,9 +319,15 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             let sid = crate::item_key_parts(&key).map(|p| p.2).unwrap_or_default();
             let it_ = &it;
             let brand_lower = brand.as_ref().map(|b| b.to_lowercase());
+            let product_key = if merges.is_empty() {
+                t.opt(it_.product_key)?
+            } else {
+                let own = v.opt_text(it_.product_key)?;
+                t.of(own.as_deref().map(|k| merges.get(k).map_or(k, String::as_str)))
+            };
             let x = (
                 t.text(&sid), t.text(&name), t.of(brand.as_deref()), t.of(brand_lower.as_deref()), t.of(subtype.as_deref()),
-                t.opt(it_.item_url)?, t.opt(it_.image_url)?, t.of(deal_title.as_deref()), t.opt(it_.product_key)?,
+                t.opt(it_.item_url)?, t.opt(it_.image_url)?, t.of(deal_title.as_deref()), product_key,
                 t.of(flower_kind_of(it_.product_type, subtype.as_deref(), &name, it_.infused)), t.of(tier_of(&name)),
             );
             let its = &mut f.items;
@@ -450,6 +458,60 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two stores carrying the same 3.5 g flower under keys "a" and "b": their own groups, then one group once a is
+    /// merged into b, then their own again once the merge is undone.
+    #[test]
+    fn merged_products_share_a_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::Store::open(dir.path(), 16 << 20).unwrap();
+        let mut w = store.write().unwrap();
+        for (id, key) in [(1u32, "a"), (2, "b")] {
+            let row = model::Store {
+                id, name: w.string("A store").unwrap(), address: None, city: None, state: State::parse("OK"), zip: None,
+                phone: None, lat_e6: 36_870_000, lon_e6: -94_870_000, hours: None, timezone: None, license: None,
+                license_number: None, services: None, created_at: Time(0), updated_at: Time(0),
+            };
+            w.put_store(&row).unwrap();
+            let item = model::Item {
+                id: u64::from(id), store_id: id, source: Source::Dutchie, name: w.string("Blue Dream").unwrap(), brand: None,
+                product_type: Some(ProductType::Flower), subtype: None, strain: None, strain_source: None, form: None,
+                infused: None, thc: None, thc_mg: None, thca: None, cbd: None, license: None,
+                product_key: Some(w.string(key).unwrap()), catalog_id: None, item_url: None, image_url: None, name_parts: None,
+                terpenes: None, deal_title: None, pack_count: None, source_updated_at: None, first_seen_at: None,
+                fetched_at: Time(0), removed_at: None,
+            };
+            let k = w.put_item(&format!("item-{id}"), &item).unwrap();
+            let price = model::Price {
+                tier: 0, price: 30.0, original_price: None, on_sale: None, label: None, weight_g: Some(3.5), weight_source: None,
+                price_per_g: None, price_per_100mg_thc: None, flags: vec![], auto_flags: vec![], stock: None,
+            };
+            w.put_price(&k, &price).unwrap();
+        }
+        w.commit().unwrap();
+        let now = Time(1_792_600_000_000);
+        let st = State::parse("OK").unwrap();
+        let groups = |f: &StateFile| {
+            let text = |k: u32| {
+                let (i, ends) = (k as usize, &f.strings.ends);
+                let start = if i == 0 { 0 } else { ends[i - 1] as usize };
+                String::from_utf8(f.strings.blob[start..ends[i] as usize].to_vec()).unwrap()
+            };
+            (f.prices.group.clone(), f.items.product_key.iter().map(|&k| text(k)).collect::<Vec<_>>())
+        };
+        let build_now = |seq| build(&store.read().unwrap(), st, seq, now, None).unwrap();
+
+        let before = build_now(1);
+        assert_eq!(groups(&before), (vec![0, 1], vec!["a".to_owned(), "b".to_owned()]));
+        let mut w = store.write().unwrap();
+        w.merge_products("a", "b", now).unwrap();
+        w.commit().unwrap();
+        assert_eq!(groups(&build_now(2)), (vec![0, 0], vec!["b".to_owned(), "b".to_owned()]));
+        let mut w = store.write().unwrap();
+        w.unmerge_product("a", now).unwrap();
+        w.commit().unwrap();
+        assert_eq!(groups(&build_now(3)), groups(&before));
+    }
 
     #[test]
     fn sql_functions() {

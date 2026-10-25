@@ -1286,6 +1286,7 @@ name = "pothole-cli"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "jiff",
  "model",
  "net",
  "normalize",

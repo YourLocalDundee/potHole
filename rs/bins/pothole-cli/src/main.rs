@@ -30,6 +30,9 @@ async fn main() {
         ["check-flags", st, at, dir] => check_flags(st, at, dir),
         ["accuracy", dir] => accuracy(dir).await,
         ["request", id, dir] => request(id, dir),
+        ["merge", from, to, dir] => merge(Some((from, to)), None, dir),
+        ["unmerge", from, dir] => merge(None, Some(from), dir),
+        ["merges", dir] => merge(None, None, dir),
         ["cameras", what, dir] => cameras(what, dir).await,
         ["pack", st, dir, out, rest @ ..] => pack_state(st, dir, out, rest.first().copied(), rest.get(1).copied()),
         ["pack-diff", old, new] => pack_diff(old, new),
@@ -58,6 +61,26 @@ fn request(id: &str, dir: &str) {
     w.put_area(&a).expect("write");
     w.commit().expect("commit");
     println!("area {id} ({}) asked for", a.source.text());
+}
+
+/// The Products screen's merges by hand: `merge FROM TO` makes product key FROM the same product as TO, `unmerge FROM`
+/// undoes it, and `merges` lists them. packd builds every state's file again after a change.
+fn merge(merge: Option<(&str, &str)>, unmerge: Option<&str>, dir: &str) {
+    let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
+    let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");
+    let at = model::Time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64);
+    let mut w = store.write().expect("write");
+    if let Some((from, to)) = merge {
+        let target = w.merge_products(from, to, at).unwrap_or_else(|e| panic!("{e}"));
+        println!("{from} is now part of {target}");
+    } else if let Some(from) = unmerge {
+        println!("{}", if w.unmerge_product(from, at).expect("write") { "merge undone" } else { "no merge from that key" });
+    } else {
+        for (from, to, when) in w.merges().expect("read") {
+            println!("{from} -> {to} ({})", jiff::Timestamp::from_millisecond(when.0).map_or(String::new(), |t| t.to_string()));
+        }
+    }
+    w.commit().expect("commit");
 }
 
 /// One round of the daily accuracy checks, written to the store as fetcherd would.

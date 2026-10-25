@@ -101,12 +101,13 @@ pub struct Dbs {
     camera_cells: Db,
     suspected_cameras: Db,
     tax_rates: Db,
+    merges: Db,
     strings: Db,
     string_ids: Db,
     meta: Db,
 }
 
-const DB_COUNT: u32 = 28;
+const DB_COUNT: u32 = 29;
 
 pub struct Store {
     env: Env,
@@ -289,6 +290,7 @@ impl Store {
             camera_cells: db("camera_cells")?,
             suspected_cameras: db("suspected_cameras")?,
             tax_rates: db("tax_rates")?,
+            merges: db("merges")?,
             strings: db("strings")?,
             string_ids: db("string_ids")?,
             meta: db("meta")?,
@@ -678,10 +680,37 @@ pub trait View {
         self.dbs().outlines.get(self.txn(), &[state.code()])?.map(decode).transpose()
     }
 
+    /// Every product merge (the Products screen's `product_merges`): the merged key, the key it joined, and when.
+    fn merges(&self) -> Result<Vec<(String, String, Time)>> {
+        let mut out = Vec::new();
+        for kv in self.dbs().merges.iter(self.txn())? {
+            let (k, v) = kv?;
+            let (to, at) = merge_value(v)?;
+            out.push((String::from_utf8_lossy(k).into_owned(), to, at));
+        }
+        Ok(out)
+    }
+
+    /// When a product merge was last made or undone (state files then need building again).
+    fn merges_changed_at(&self) -> Result<Option<Time>> {
+        Ok(self.dbs().meta.get(self.txn(), b"merges_at")?.and_then(|b| b.try_into().ok()).map(|b| Time(i64::from_be_bytes(b))))
+    }
+
+    /// The key a product key was merged into.
+    fn merged_into(&self, from: &str) -> Result<Option<String>> {
+        self.dbs().merges.get(self.txn(), from.as_bytes())?.map(|v| merge_value(v).map(|m| m.0)).transpose()
+    }
+
     /// The day's menu snapshot, as JSON.
     fn snapshot(&self, store_id: u32, source: Source, day: i32) -> Result<Option<String>> {
         Ok(self.dbs().snapshots.get(self.txn(), &snapshot_key(store_id, source, day))?.map(|b| String::from_utf8_lossy(b).into_owned()))
     }
+}
+
+/// A merge's value: when (8 bytes) and the key it joined.
+fn merge_value(v: &[u8]) -> Result<(String, Time)> {
+    let at = v.get(..8).and_then(|b| b.try_into().ok()).ok_or_else(|| Error::Value("merge".into()))?;
+    Ok((String::from_utf8_lossy(&v[8..]).into_owned(), Time(i64::from_be_bytes(at))))
 }
 
 fn snapshot_key(store_id: u32, source: Source, day: i32) -> Vec<u8> {
@@ -978,6 +1007,43 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Writes one merge row as it is (the import); `merge_products` is the Products screen's merge.
+    pub fn put_merge(&mut self, from: &str, to: &str, at: Time) -> Result<()> {
+        too_long(from)?;
+        self.dbs.merges.put(&mut self.txn, from.as_bytes(), &[&at.0.to_be_bytes()[..], to.as_bytes()].concat())?;
+        Ok(())
+    }
+
+    /// Merges product key `from` into `to`, as the Products screen does: into `to`'s own target, so no chains form, and
+    /// the keys merged into `from` before follow it. Returns the key `from` now belongs to.
+    pub fn merge_products(&mut self, from: &str, to: &str, now: Time) -> Result<String> {
+        if from == to {
+            return Err(Error::Value("pick two different products".into()));
+        }
+        let target = self.merged_into(to)?.unwrap_or_else(|| to.to_owned());
+        // `to` was already merged into `from`: the two are one product already.
+        if target == from {
+            return Ok(target);
+        }
+        self.put_merge(from, &target, now)?;
+        for (k, into, at) in self.merges()? {
+            if into == from {
+                self.put_merge(&k, &target, at)?;
+            }
+        }
+        self.dbs.meta.put(&mut self.txn, b"merges_at", &now.0.to_be_bytes())?;
+        Ok(target)
+    }
+
+    /// Undoes a merge. Whether there was one.
+    pub fn unmerge_product(&mut self, from: &str, now: Time) -> Result<bool> {
+        let had = self.dbs.merges.delete(&mut self.txn, from.as_bytes())?;
+        if had {
+            self.dbs.meta.put(&mut self.txn, b"merges_at", &now.0.to_be_bytes())?;
+        }
+        Ok(had)
+    }
+
     /// The day's menu snapshot, as JSON (the last refresh of the day wins).
     pub fn put_snapshot(&mut self, store_id: u32, source: Source, day: i32, json: &str) -> Result<()> {
         self.dbs.snapshots.put(&mut self.txn, &snapshot_key(store_id, source, day), json.as_bytes())?;
@@ -1079,6 +1145,29 @@ mod tests {
         assert_eq!(w.prices_of(&new).unwrap().len(), 1);
         assert_eq!(w.history_of(&new, 1).unwrap().len(), 1);
         assert_eq!(w.counts().unwrap().prices, 1);
+    }
+
+    #[test]
+    fn merges_point_at_the_final_product() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), 16 << 20).unwrap();
+        let mut w = store.write().unwrap();
+        assert!(w.merge_products("a", "a", Time(1)).is_err());
+        assert_eq!(w.merge_products("a", "b", Time(1)).unwrap(), "b");
+        // Into a key that's merged already: its target, so no chain forms.
+        assert_eq!(w.merge_products("c", "a", Time(2)).unwrap(), "b");
+        // b merged on: the keys merged into it follow.
+        assert_eq!(w.merge_products("b", "d", Time(3)).unwrap(), "d");
+        let all: Vec<(String, String)> = w.merges().unwrap().into_iter().map(|(f, t, _)| (f, t)).collect();
+        assert_eq!(all, [("a".into(), "d".into()), ("b".into(), "d".into()), ("c".into(), "d".into())]);
+        // d into a key already merged into d: one product already, and no key merges into itself.
+        assert_eq!(w.merge_products("d", "a", Time(4)).unwrap(), "d");
+        assert_eq!(w.merged_into("d").unwrap(), None);
+        assert_eq!(w.merges_changed_at().unwrap(), Some(Time(3)));
+        assert!(w.unmerge_product("c", Time(5)).unwrap());
+        assert!(!w.unmerge_product("c", Time(6)).unwrap());
+        assert_eq!(w.merged_into("c").unwrap(), None);
+        assert_eq!(w.merges_changed_at().unwrap(), Some(Time(5)));
     }
 
     #[test]
