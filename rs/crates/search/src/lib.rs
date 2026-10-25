@@ -6,8 +6,9 @@
 //! The state file is the state lock: only its stores are read. Every matching row is found; `limit` only trims what's
 //! returned (none returns them all).
 //!
-//! Not here yet: drive-time areas and drive times (`route`), free text (`q`, `parseQuery`), user-reported prices and
-//! product merges (none exist today). A drawn shape grown by miles is measured to its edges on a flat local
+//! Product merges come with the state file: each item's product key is already the one it was merged into.
+//!
+//! Not here yet: drive-time areas and drive times (`route`) and user-reported prices (none exist today). A drawn shape grown by miles is measured to its edges on a flat local
 //! projection, and a shape's centre is near PostGIS's `ST_PointOnSurface`, not the same point.
 
 use model::{Eligibility, Form, License, PotencyUnit, ProductType, Service, Source, StrainType};
@@ -17,6 +18,8 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+
+pub mod query;
 
 pub const MILES: f64 = 1609.344;
 const DAY_MS: f64 = 86_400_000.0;
@@ -221,6 +224,27 @@ fn text_words(text: Option<&str>) -> Vec<String> {
         .collect()
 }
 
+/// The texts (string ids, as bits) with `word` inside one of their words, from the state file's word index: what
+/// `text ILIKE '%word%'` matches, since a word has no spaces.
+fn texts_with(f: &ArchivedStateFile, word: &str) -> Vec<u64> {
+    let ix = &f.text;
+    let hit: Vec<bool> = (0..ix.words.ends.len() as u32).map(|i| ix.words.get(i).contains(word)).collect();
+    let mut bits = vec![0u64; f.strings.ends.len().div_ceil(64)];
+    if hit.iter().any(|x| *x) {
+        for (t, w) in ix.text.iter().zip(ix.word.iter()) {
+            if hit[w.to_native() as usize] {
+                let t = t.to_native() as usize;
+                bits[t / 64] |= 1 << (t % 64);
+            }
+        }
+    }
+    bits
+}
+
+fn has_text(bits: &[u64], id: u32) -> bool {
+    id != NONE && bits.get(id as usize / 64).is_some_and(|b| (b >> (id % 64)) & 1 == 1)
+}
+
 fn type_text(code: u8) -> Option<&'static str> {
     ProductType::from_code(code).map(ProductType::text)
 }
@@ -326,9 +350,23 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
             eprintln!("search: {label} at {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
         }
     };
-    if b.q.as_deref().is_some_and(|q| !q.trim().is_empty()) {
-        return err("Free-text searches (q) aren't on the phone yet");
-    }
+    // Free text fills the filters the body leaves unset, and the sort when the body keeps the default.
+    let with_q;
+    let b = match b.q.as_deref().filter(|q| !q.is_empty()) {
+        Some(q) => {
+            let parsed = query::parse(q);
+            let mut nb = b.clone();
+            if let Some(sort) = parsed.sort.clone()
+                && b.sort == "price_per_g"
+            {
+                nb.sort = sort;
+            }
+            nb.filters = parsed.under(&b.filters);
+            with_q = nb;
+            &with_q
+        }
+        None => b,
+    };
     let st = model::State::from_code(f.state).ok_or_else(|| SearchError("the state file has no state".into()))?;
     if let Some(s) = &b.state
         && !s.eq_ignore_ascii_case(st.usps())
@@ -498,7 +536,7 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
     let fl = &b.filters;
     let lower_set = |v: &Option<Vec<String>>| v.as_ref().filter(|x| !x.is_empty()).map(|x| x.iter().map(|s| s.to_lowercase()).collect::<HashSet<_>>());
     let set = |v: &Option<Vec<String>>| v.as_ref().filter(|x| !x.is_empty()).map(|x| x.iter().cloned().collect::<HashSet<_>>());
-    let words = text_words(fl.text.as_deref());
+    let words: Vec<Vec<u64>> = text_words(fl.text.as_deref()).iter().map(|w| texts_with(f, w)).collect();
     let brand_like = fl.brand.as_ref().map(|b| b.to_lowercase());
     let (forms, strains, types) = (set(&fl.forms), set(&fl.strain_types), set(&fl.product_types));
     let (brands, exclude_brands, terpenes) = (lower_set(&fl.brands), lower_set(&fl.exclude_brands), lower_set(&fl.terpenes));
@@ -519,8 +557,6 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
         let store_license = License::from_code(s.license[si]);
         let store_services = s.services[si];
         for item in item_run(sto.row) {
-            let name = strings.get(it.name[item].to_native());
-            let subtype = strings.opt(it.subtype[item].to_native());
             let brand = strings.opt(it.brand[item].to_native());
             let brand_lower = strings.opt(it.brand_lower[item].to_native());
             let (kind, ty) = (it.kind[item], it.product_type[item]);
@@ -534,12 +570,8 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
             let infused = tri_of(it.infused[item]);
             let item_license = License::from_code(it.license[item]);
             // The where clauses (`itemWhere`) that don't depend on the size.
-            if !words.is_empty() {
-                let (n, sub, br) = (name.to_lowercase(), subtype.map(str::to_lowercase), brand.map(str::to_lowercase));
-                let has = |w: &str| n.contains(w) || sub.as_deref().is_some_and(|x| x.contains(w)) || br.as_deref().is_some_and(|x| x.contains(w));
-                if !words.iter().all(|w| has(w)) {
-                    continue;
-                }
+            if !words.iter().all(|b| has_text(b, it.name[item].to_native()) || has_text(b, it.subtype[item].to_native()) || has_text(b, it.brand[item].to_native())) {
+                continue;
             }
             if brand_like.as_ref().is_some_and(|bl| !brand.is_some_and(|x| x.to_lowercase().contains(bl.as_str()))) {
                 continue;

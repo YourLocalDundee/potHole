@@ -13,7 +13,7 @@
 use rkyv::{Archive, Deserialize, Serialize};
 
 /// Bumped whenever the layout changes; a phone with an older file downloads a new full one.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 /// No string, no row.
 pub const NONE: u32 = u32::MAX;
 /// No time.
@@ -242,6 +242,19 @@ pub struct SuspectedCamera {
     pub last_seen: i64,
 }
 
+/// The words of item names, subtypes and brands, for typed text: each text in lower case split at JavaScript's spaces.
+/// A search word (which has no spaces) is in a text exactly when it is inside one of the text's words, so this finds
+/// what the SQL's `name ILIKE '%word%'` finds by looking through the words, not every item.
+#[derive(Archive, Serialize, Deserialize, Debug, Default, Clone)]
+pub struct TextIndex {
+    /// Each word once, as its own string table.
+    pub words: Strings,
+    /// Which texts hold which words: (the text's string id, the word's id), sorted by text then word, so a file built on
+    /// the last one adds its new texts' pairs at the end.
+    pub text: Vec<u32>,
+    pub word: Vec<u32>,
+}
+
 /// One state, as the phone keeps it.
 #[derive(Archive, Serialize, Deserialize, Debug, Default, Clone)]
 pub struct StateFile {
@@ -267,6 +280,7 @@ pub struct StateFile {
     pub groups: u32,
     /// The store grid: (0.02° cell as lat << 16 | lon, sign bits flipped, store row), sorted.
     pub grid: Vec<(u32, u32)>,
+    pub text: TextIndex,
     pub tax: Vec<Tax>,
     /// The state's outline: polygons, rings, (lon, lat) points.
     pub outline: Vec<Vec<Vec<[f64; 2]>>>,

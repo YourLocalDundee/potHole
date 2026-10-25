@@ -1,12 +1,13 @@
 //! Builds a state file (`pack::StateFile`) from the store: the state's stores, their live menus and prices, deals,
 //! flags, recent events, tax rates, outline and cameras, with everything the phone would otherwise work out done here
-//! once (the SQL's `flower_kind_of`, `tier_of` and `deal_kind_of`, the price history badges, the cheapest-first order).
+//! once (the SQL's `flower_kind_of`, `tier_of` and `deal_kind_of`, the price history badges, the cheapest-first order,
+//! the word index for typed text).
 
 use crate::{Result, View};
 use model::{DealKind, ProductType, Source, State, StrId, Time};
 use normalize::pg::round_f;
 use pack::{tri, Run, StateFile, StringTable, NONE, NO_TIME};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 /// `WEIGHT_TYPES` in `src/lib/normalize.ts`: price per gram means something.
@@ -167,6 +168,18 @@ fn history_badges(points: &[model::PricePoint], now: Time) -> (i64, f64, f64, i6
     (tracked, min30, max30, sale_since)
 }
 
+/// Puts a text's words in the word index (`pack::TextIndex`), once per text.
+fn index_text(index: &mut BTreeMap<u32, Vec<u32>>, words: &mut StringTable, id: u32, text: Option<&str>) {
+    let Some(text) = text else { return };
+    if id == NONE || index.contains_key(&id) {
+        return;
+    }
+    let mut ws: Vec<u32> = text.to_lowercase().split(normalize::js::is_space).filter(|w| !w.is_empty()).map(|w| words.id(w)).collect();
+    ws.sort_unstable();
+    ws.dedup();
+    index.insert(id, ws);
+}
+
 /// A file built on the previous one is rebuilt from scratch once this share of its string table is text nothing uses.
 pub const REBUILD_UNUSED: f64 = 0.25;
 
@@ -192,6 +205,8 @@ fn group_key(product_key: u32, item: u64, weight_g: f64) -> GroupKey {
 fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::ArchivedStateFile>) -> Result<(StateFile, f64)> {
     let table = base.map_or_else(StringTable::default, |b| StringTable::from_previous(&b.strings));
     let mut t = Texts { v, table, seen: HashMap::new() };
+    let mut words = base.map_or_else(StringTable::default, |b| StringTable::from_previous(&b.text.words));
+    let mut index: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     let mut f = StateFile { version: pack::FORMAT_VERSION, state: st.code(), seq, built_at: now.0, ..Default::default() };
     let nan = |x: Option<f64>| x.unwrap_or(f64::NAN);
     let mut ids = v.stores_in(st)?;
@@ -330,6 +345,9 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
                 t.opt(it_.item_url)?, t.opt(it_.image_url)?, t.of(deal_title.as_deref()), product_key,
                 t.of(flower_kind_of(it_.product_type, subtype.as_deref(), &name, it_.infused)), t.of(tier_of(&name)),
             );
+            index_text(&mut index, &mut words, x.1, Some(&name));
+            index_text(&mut index, &mut words, x.2, brand.as_deref());
+            index_text(&mut index, &mut words, x.4, subtype.as_deref());
             let its = &mut f.items;
             its.id.push(it.id);
             its.store.push(row);
@@ -450,6 +468,13 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             }
         }
     }
+    for (id, ws) in index {
+        for w in ws {
+            f.text.text.push(id);
+            f.text.word.push(w);
+        }
+    }
+    f.text.words = words.finish();
     let unused = t.table.unused_share();
     f.strings = t.table.finish();
     Ok((f, unused))

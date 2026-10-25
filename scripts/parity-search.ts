@@ -20,6 +20,14 @@ const SEARCHES: Record<string, unknown> = {
     area: MIAMI, travelMiles: 15, state: "OK", limit: 499, eligibility: ["veteran"],
     discounts: [{ pct: 15 }, { brand: "Cookies", pct: 25 }], filters: { license: "medical" },
   },
+  // Typed text: the name, subtype and brand words, and free text read into filters (parseQuery).
+  "tulsa-25-text": { area: TULSA, travelMiles: 25, state: "OK", filters: { text: "blue dream" }, limit: 499 },
+  "tulsa-25-text-grouped": { area: TULSA, travelMiles: 25, state: "OK", group: true, filters: { text: "cookies gelato" }, limit: 499 },
+  "tulsa-25-q-eighth": { area: TULSA, travelMiles: 25, state: "OK", q: "sativa eighth under 40", limit: 499 },
+  "tulsa-25-q-carts": { area: TULSA, travelMiles: 25, state: "OK", q: "live resin carts best deals", limit: 499 },
+  "miami-15-q-gummies": { area: MIAMI, travelMiles: 15, state: "OK", q: "gummies under 20", limit: 499 },
+  "miami-15-q-shelf": { area: MIAMI, travelMiles: 15, state: "OK", q: "top shelf indica on sale", filters: { productTypes: ["Flower"] }, limit: 499 },
+  "tulsa-25-q-text": { area: TULSA, travelMiles: 25, state: "OK", q: "gary payton 1g", sort: "price", limit: 499 },
 };
 
 async function main() {

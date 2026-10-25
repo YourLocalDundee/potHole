@@ -11,3 +11,6 @@ pack.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 geographiclib-rs = "0.2"
+
+[dev-dependencies]
+flate2 = "1"
