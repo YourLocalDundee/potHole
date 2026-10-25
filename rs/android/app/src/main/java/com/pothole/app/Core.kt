@@ -17,4 +17,10 @@ object Core {
 
     /** One search: the request [Search.request] writes, the answer [Search.read] reads. */
     @JvmStatic external fun search(request: ByteArray): ByteArray
+
+    /** A drawn outline ([ringRequest]) as one whole shape, crossings resolved and gaps filled ([readRing]). */
+    @JvmStatic external fun shape(line: ByteArray): ByteArray
+
+    /** The circle a pin (latitude, longitude, miles) makes, for the map ([readRing]). */
+    @JvmStatic external fun circle(pin: ByteArray): ByteArray
 }

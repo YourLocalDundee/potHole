@@ -75,3 +75,19 @@ pub extern "system" fn Java_com_pothole_app_Core_search<'l>(mut env: JNIEnv<'l>,
     });
     give(&mut env, bytes)
 }
+
+/// `shape(line)`: a drawn outline as one whole shape (`phone::shape`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pothole_app_Core_shape<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, request: JByteArray<'l>) -> jbyteArray {
+    let request = env.convert_byte_array(&request).map_err(|e| e.to_string());
+    let bytes = answer(|| phone::shape(&request?));
+    give(&mut env, bytes)
+}
+
+/// `circle(pin)`: a pin and its miles as a ring for the map (`phone::circle`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pothole_app_Core_circle<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, request: JByteArray<'l>) -> jbyteArray {
+    let request = env.convert_byte_array(&request).map_err(|e| e.to_string());
+    let bytes = answer(|| phone::circle(&request?));
+    give(&mut env, bytes)
+}

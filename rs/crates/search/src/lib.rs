@@ -20,6 +20,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 pub mod query;
+pub mod shape;
 
 pub const MILES: f64 = 1609.344;
 const DAY_MS: f64 = 86_400_000.0;

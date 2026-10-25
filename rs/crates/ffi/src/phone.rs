@@ -85,29 +85,70 @@ impl Phone {
         o.finish()
     }
 
-    /// A search (`Core.search`). The request: the state (empty for the first on the phone), the pin's latitude and
-    /// longitude, the miles around it, 1 to show each product once, the most rows to give, and typed text. The answer:
-    /// offers, stores, the search's milliseconds, then the rows: name, brand, store, city, weight in grams, the size's
-    /// label, price, the price that counts, its price per gram, miles, source, and the product's offers and stores.
+    /// A search (`Core.search`). The request:
+    /// - the state (empty for the first on the phone);
+    /// - the area: 0 then a pin's latitude and longitude, or 1 then shapes (count, then each one's points as count
+    ///   and longitude, latitude pairs: the whole shapes `shape` gave);
+    /// - the miles around it, 1 to show each product once, the most rows to give, typed text;
+    /// - the filters: product types, sizes in grams, strain types (each a count then the values), 1 for sales only,
+    ///   and the sort ("" for cheapest per gram).
+    ///
+    /// The answer: offers, stores, the search's milliseconds and the area's square miles; the rows (count, then each
+    /// one's name, brand, store, city, weight in grams, the size's label, price, the price that counts, its price per
+    /// gram, miles, source, and the product's offers and stores); the store pins (count, then each one's latitude,
+    /// longitude, name, matches, colour as ARGB and label); then the product type and strain type choices with their
+    /// counts.
     pub fn search(&self, request: &[u8]) -> Result<Vec<u8>, String> {
         let mut r = In::new(request);
-        let (state, lat, lon, miles, group, limit, q) = (r.text()?, r.f64()?, r.f64()?, r.f64()?, r.u8()?, r.u32()?, r.text()?);
+        let state = r.text()?;
         let kept = if state.is_empty() {
             self.states.first().ok_or("No state is downloaded yet")?
         } else {
             self.states.iter().find(|k| k.state.usps().eq_ignore_ascii_case(state)).ok_or_else(|| format!("{state} isn't downloaded"))?
         };
+        let (area, shapes) = match r.u8()? {
+            0 => {
+                let (lat, lon) = (r.f64()?, r.f64()?);
+                (serde_json::json!({ "type": "Point", "coordinates": [lon, lat] }), None)
+            }
+            _ => {
+                let mut polys: Vec<Vec<[f64; 2]>> = Vec::new();
+                for _ in 0..r.u32()? {
+                    let n = r.u32()?;
+                    polys.push((0..n).map(|_| Ok([r.f64()?, r.f64()?])).collect::<Result<_, String>>()?);
+                }
+                let coords: Vec<Vec<Vec<[f64; 2]>>> = polys.iter().map(|p| vec![p.clone()]).collect();
+                (serde_json::json!({ "type": "MultiPolygon", "coordinates": coords }), Some(polys))
+            }
+        };
+        let (miles, group, limit, q) = (r.f64()?, r.u8()?, r.u32()?, r.text()?);
+        let texts = |r: &mut In| -> Result<Vec<String>, String> { (0..r.u32()?).map(|_| r.text().map(str::to_owned)).collect() };
+        let types = texts(&mut r)?;
+        let sizes: Vec<f64> = (0..r.u32()?).map(|_| r.f64()).collect::<Result<_, _>>()?;
+        let strains = texts(&mut r)?;
+        let (on_sale, sort) = (r.u8()? == 1, r.text()?);
+        let some = |v: Vec<String>| (!v.is_empty()).then_some(v);
         let body = serde_json::json!({
-            "area": { "type": "Point", "coordinates": [lon, lat] },
+            "area": area,
             "travelMiles": miles,
             "group": group == 1,
             "limit": limit,
             "q": (!q.is_empty()).then_some(q),
+            "sort": if sort.is_empty() { "price_per_g" } else { sort },
+            "filters": {
+                "productTypes": some(types), "sizesG": (!sizes.is_empty()).then_some(sizes), "strainTypes": some(strains),
+                "onSaleOnly": on_sale.then_some(true),
+            },
         });
         let query: search::Query = serde_json::from_value(body).map_err(|e| e.to_string())?;
         let started = Instant::now();
         let result = search::search(kept.file(), &query, now_ms()).map_err(|e| e.0)?;
         let took = started.elapsed().as_secs_f64() * 1000.0;
+        let square_miles = match &shapes {
+            Some(polys) => polys.iter().map(|p| search::shape::square_miles(std::slice::from_ref(p))).sum(),
+            None if miles > 0.0 => std::f64::consts::PI * miles * miles,
+            None => f64::NAN,
+        };
         let items = result["items"].as_array().map_or(&[][..], Vec::as_slice);
         let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_owned();
         let num = |v: &serde_json::Value| v.as_f64().unwrap_or(f64::NAN);
@@ -115,6 +156,7 @@ impl Phone {
         o.u32(result["total"]["offers"].as_u64().unwrap_or(0) as u32)
             .u32(result["total"]["stores"].as_u64().unwrap_or(0) as u32)
             .f64(took)
+            .f64(square_miles)
             .u32(items.len() as u32);
         for it in items {
             o.text(&text(&it["name"])).text(&text(&it["brand"])).text(&text(&it["storeName"])).text(&text(&it["city"]));
@@ -122,8 +164,65 @@ impl Phone {
             o.f64(num(&it["effPricePerG"])).f64(num(&it["miles"])).text(&text(&it["source"]));
             o.u32(it["groupOffers"].as_u64().unwrap_or(0) as u32).u32(it["groupStores"].as_u64().unwrap_or(0) as u32);
         }
+        // Pins coloured by each store's cheapest matching price per gram, green to red (`priceColor`).
+        let stores = result["stores"].as_array().map_or(&[][..], Vec::as_slice);
+        let best: Vec<f64> = stores.iter().filter_map(|x| x["bestPricePerG"].as_f64()).collect();
+        let (lo, hi) = (best.iter().copied().fold(f64::INFINITY, f64::min), best.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        o.u32(stores.len() as u32);
+        for x in stores {
+            let matches = x["matches"].as_u64().unwrap_or(0) as u32;
+            let ppg = x["bestPricePerG"].as_f64();
+            let colour = if matches > 0 { price_colour(ppg, lo, hi) } else { GREY };
+            let label = ppg.map_or(String::new(), |v| format!("${v:.2}/g"));
+            o.f64(num(&x["lat"])).f64(num(&x["lon"])).text(&text(&x["name"])).u32(matches).u32(colour).text(&label);
+        }
+        for facet in ["productTypes", "strainTypes"] {
+            let list = result["facets"][facet].as_array().map_or(&[][..], Vec::as_slice);
+            o.u32(list.len() as u32);
+            for f in list {
+                o.text(&text(&f["value"])).u32(f["count"].as_u64().unwrap_or(0) as u32);
+            }
+        }
         Ok(o.finish())
     }
+}
+
+/// A pin with no price per gram.
+const GREY: u32 = 0xFF9C_A3AF;
+
+/// `priceColor`: green at the cheapest, amber in the middle, red at the dearest, as opaque ARGB.
+pub fn price_colour(v: Option<f64>, min: f64, max: f64) -> u32 {
+    let Some(v) = v.filter(|v| v.is_finite()) else { return GREY };
+    let t = if max > min { ((v - min) / (max - min)).clamp(0.0, 1.0) } else { 0.0 };
+    const STOPS: [[f64; 3]; 3] = [[21.0, 128.0, 61.0], [202.0, 138.0, 4.0], [185.0, 28.0, 28.0]];
+    let (a, b, u) = if t < 0.5 { (STOPS[0], STOPS[1], t * 2.0) } else { (STOPS[1], STOPS[2], (t - 0.5) * 2.0) };
+    let c = |i: usize| (a[i] + (b[i] - a[i]) * u).round() as u32;
+    0xFF00_0000 | (c(0) << 16) | (c(1) << 8) | c(2)
+}
+
+/// A ring as an answer: square miles, then the points (count, then longitude, latitude pairs).
+fn ring_answer(ring: &[[f64; 2]]) -> Vec<u8> {
+    let mut o = Out::ok();
+    o.f64(search::shape::square_miles(&[ring.to_vec()])).u32(ring.len() as u32);
+    for p in ring {
+        o.f64(p[0]).f64(p[1]);
+    }
+    o.finish()
+}
+
+/// `Core.shape`: a drawn outline (count, then longitude, latitude pairs) as one whole shape (`search::shape`).
+pub fn shape(request: &[u8]) -> Result<Vec<u8>, String> {
+    let mut r = In::new(request);
+    let line: Vec<[f64; 2]> = (0..r.u32()?).map(|_| Ok([r.f64()?, r.f64()?])).collect::<Result<_, String>>()?;
+    let ring = search::shape::whole_shape(&line).ok_or("Draw a bigger area")?;
+    Ok(ring_answer(&ring))
+}
+
+/// `Core.circle`: the circle a pin (latitude, longitude) and miles make, for the map.
+pub fn circle(request: &[u8]) -> Result<Vec<u8>, String> {
+    let mut r = In::new(request);
+    let (lat, lon, miles) = (r.f64()?, r.f64()?, r.f64()?);
+    Ok(ring_answer(&search::shape::circle(lat, lon, miles, 96)))
 }
 
 #[cfg(test)]
@@ -141,12 +240,26 @@ mod tests {
         let phone = Phone::open(dir.path()).unwrap();
         assert_eq!(phone.states.len(), 1);
         let mut req = Out::default();
-        req.text(st.usps()).f64(36.154).f64(-95.9928).f64(25.0).u8(1).u32(5).text("blue dream");
+        req.text(st.usps()).u8(0).f64(36.154).f64(-95.9928).f64(25.0).u8(1).u32(5).text("blue dream");
+        req.u32(0).u32(0).u32(0).u8(0).text("");
         let answer = phone.search(&req.finish()).unwrap();
         let mut a = In::new(&answer);
         assert_eq!(a.u8().unwrap(), 0);
-        let (offers, stores, ms, rows) = (a.u32().unwrap(), a.u32().unwrap(), a.f64().unwrap(), a.u32().unwrap());
+        let (offers, stores, ms, _sq, rows) = (a.u32().unwrap(), a.u32().unwrap(), a.f64().unwrap(), a.f64().unwrap(), a.u32().unwrap());
         eprintln!("{offers} offers at {stores} stores in {ms:.1} ms, {rows} rows; first: {}", a.text().unwrap());
         assert!(rows > 0 && rows <= 5);
+    }
+
+    #[test]
+    fn pin_colours() {
+        assert_eq!(price_colour(Some(5.0), 5.0, 10.0), 0xFF15_803D);
+        assert_eq!(price_colour(Some(10.0), 5.0, 10.0), 0xFFB9_1C1C);
+        assert_eq!(price_colour(None, 5.0, 10.0), GREY);
+        let mut req = Out::default();
+        req.u32(4).f64(0.0).f64(0.0).f64(0.1).f64(0.1).f64(0.1).f64(0.0).f64(0.0).f64(0.1);
+        let a = shape(&req.finish()).unwrap();
+        let mut a = In::new(&a);
+        assert_eq!(a.u8().unwrap(), 0);
+        assert!(a.f64().unwrap() > 0.0);
     }
 }

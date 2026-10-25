@@ -1,107 +1,322 @@
 package com.pothole.app
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Color
+import android.graphics.PointF
 import android.os.Bundle
 import android.os.SystemClock
 import android.text.InputType
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
+import android.widget.Spinner
 import android.widget.TextView
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.LineString
+import org.maplibre.geojson.Point
+import org.maplibre.geojson.Polygon
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
- * Milestone 8's screen (PLAN-REWRITE.md): load a state file, search around a pin, and list the rows Rust gives back.
- * Kotlin only lays out and shows; Rust does every search, sort and count.
+ * The Search screen (PLAN-REWRITE.md milestone 9): the map with a pin and radius or drawn shapes, the filters, and the
+ * results. Kotlin lays out, draws and passes touches on; Rust cleans the shapes, makes the circles, searches, sorts,
+ * counts and colours the pins.
  */
 class MainActivity : Activity() {
     private val work = Executors.newSingleThreadExecutor()
+    private lateinit var mapView: MapView
+    private var map: MapLibreMap? = null
     private lateinit var status: TextView
-    private lateinit var lat: EditText
-    private lateinit var lon: EditText
     private lateinit var miles: EditText
     private lateinit var words: EditText
+    private lateinit var size: EditText
     private lateinit var group: CheckBox
+    private lateinit var onSale: CheckBox
+    private lateinit var several: CheckBox
+    private lateinit var type: Spinner
+    private lateinit var sort: Spinner
+    private lateinit var draw: View
     private lateinit var rows: ArrayAdapter<String>
+    private val types = mutableListOf(ALL_TYPES)
+    private var chosenType = ""
+
+    /** The area: a pin, or whole shapes. A finished shape never changes; only Clear or a new one replaces it. */
+    private var pin: LatLng? = null
+    private val shapes = mutableListOf<List<DoubleArray>>()
+    private val stroke = mutableListOf<DoubleArray>()
+    private var mode = Mode.MOVE
+
+    private enum class Mode { MOVE, PIN, FREEHAND }
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
-        val pad = (12 * resources.displayMetrics.density).toInt()
-        fun field(hint: String, value: String, type: Int) = EditText(this).apply {
-            this.hint = hint
-            setText(value)
-            inputType = type
-        }
-        val number = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
-        status = TextView(this).apply { text = "Opening…" }
-        lat = field("Latitude", "36.154", number)
-        lon = field("Longitude", "-95.9928", number)
-        miles = field("Miles", "25", number)
-        words = field("What (blue dream, sativa eighth under 40…)", "", InputType.TYPE_CLASS_TEXT)
-        group = CheckBox(this).apply { text = "Show each product once" }
-        rows = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf())
-        val load = Button(this).apply { text = "Load a state file"; setOnClickListener { pick() } }
-        val go = Button(this).apply { text = "Search"; setOnClickListener { search() } }
-        val place = LinearLayout(this).apply {
+        MapLibre.getInstance(this)
+        val pad = (8 * resources.displayMetrics.density).toInt()
+        val number = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        fun field(hint: String, value: String, input: Int) = EditText(this).apply { this.hint = hint; setText(value); inputType = input }
+        fun button(label: String, onClick: () -> Unit) = Button(this).apply { text = label; isAllCaps = false; setOnClickListener { onClick() } }
+        fun row(vararg views: View) = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            for (f in listOf(lat, lon, miles)) addView(f, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            for (v in views) addView(v, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         }
+
+        status = TextView(this).apply { text = "Opening…" }
+        mapView = MapView(this).apply { onCreate(saved) }
+        // Freehand: while drawing, this layer over the map takes the touches, so the map doesn't move.
+        draw = View(this).apply { visibility = View.GONE; setOnTouchListener { _, e -> freehand(e) } }
+        val mapBox = FrameLayout(this).apply {
+            addView(mapView, MATCH_PARENT, MATCH_PARENT)
+            addView(draw, MATCH_PARENT, MATCH_PARENT)
+        }
+        miles = field("Miles", "25", number)
+        size = field("Size g", "", number)
+        words = field("What (blue dream, sativa eighth under 40…)", "", InputType.TYPE_CLASS_TEXT)
+        group = CheckBox(this).apply { text = "Each product once" }
+        onSale = CheckBox(this).apply { text = "On sale" }
+        several = CheckBox(this).apply { text = "Several areas" }
+        type = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, types)
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, id: Long) {
+                    chosenType = if (i == 0) "" else types[i].substringBefore(" (")
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
+        sort = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, SORTS.map { it.first }) }
+        rows = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf())
+
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
             fitsSystemWindows = true
             addView(status)
-            addView(load)
-            addView(place)
+            addView(mapBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1.1f))
+            addView(row(button("Pin") { setMode(Mode.PIN) }, button("Freehand") { setMode(Mode.FREEHAND) }, button("Clear") { clearArea() },
+                button("State file") { pick() }))
+            addView(row(miles, size, several))
             addView(words, MATCH_PARENT, WRAP_CONTENT)
-            addView(group)
-            addView(go)
+            addView(row(type, sort))
+            addView(row(group, onSale, button("Search") { search() }))
             addView(ListView(this@MainActivity).apply { adapter = rows }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         })
+
+        mapView.getMapAsync { m ->
+            map = m
+            m.cameraPosition = CameraPosition.Builder().target(LatLng(36.154, -95.9928)).zoom(8.5).build()
+            m.setStyle(Style.Builder().fromUri(STYLE)) { style -> addLayers(style) }
+            m.addOnMapClickListener { at ->
+                if (mode != Mode.PIN) return@addOnMapClickListener false
+                if (!several.isChecked) shapes.clear()
+                pin = at
+                setMode(Mode.MOVE)
+                showArea()
+                true
+            }
+        }
+        openStates()
+    }
+
+    // ---- the area ----
+
+    private fun setMode(m: Mode) {
+        mode = m
+        draw.visibility = if (m == Mode.FREEHAND) View.VISIBLE else View.GONE
+        status.text = when (m) {
+            Mode.PIN -> "Tap the map to drop a pin"
+            Mode.FREEHAND -> "Draw the area with your finger"
+            Mode.MOVE -> status.text
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun freehand(e: MotionEvent): Boolean {
+        val m = map ?: return false
+        val at = m.projection.fromScreenLocation(PointF(e.x, e.y))
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { stroke.clear(); stroke.add(doubleArrayOf(at.longitude, at.latitude)) }
+            MotionEvent.ACTION_MOVE -> { stroke.add(doubleArrayOf(at.longitude, at.latitude)); showStroke() }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                stroke.add(doubleArrayOf(at.longitude, at.latitude))
+                val ring = readRing(Core.shape(ringRequest(stroke)))
+                stroke.clear()
+                showStroke()
+                // The shape is finished: the map goes back to moving, and further touches leave it as it is.
+                setMode(Mode.MOVE)
+                ring.onSuccess {
+                    if (!several.isChecked) { shapes.clear(); pin = null }
+                    shapes.add(it.points)
+                    showArea()
+                }.onFailure { status.text = it.message }
+            }
+        }
+        return true
+    }
+
+    private fun clearArea() {
+        pin = null
+        shapes.clear()
+        setMode(Mode.MOVE)
+        showArea()
+        showPins(emptyList())
+    }
+
+    private fun milesValue() = miles.text.toString().toDoubleOrNull() ?: 0.0
+
+    private fun showArea() {
+        val features = mutableListOf<Feature>()
+        var sq = 0.0
+        for (s in shapes) features.add(polygon(s))
+        pin?.let { p ->
+            features.add(Feature.fromGeometry(Point.fromLngLat(p.longitude, p.latitude)))
+            if (milesValue() > 0) {
+                readRing(Core.circle(WireOut().f64(p.latitude).f64(p.longitude).f64(milesValue()).bytes())).onSuccess {
+                    features.add(polygon(it.points))
+                    sq += it.squareMiles
+                }
+            }
+        }
+        for (s in shapes) readRing(Core.shape(ringRequest(s))).onSuccess { sq += it.squareMiles }
+        source("area")?.setGeoJson(FeatureCollection.fromFeatures(features))
+        if (features.isNotEmpty()) status.text = String.format(Locale.US, "Area: %,.0f sq mi", sq)
+    }
+
+    private fun showStroke() {
+        val line = if (stroke.size > 1) listOf(Feature.fromGeometry(LineString.fromLngLats(stroke.map { Point.fromLngLat(it[0], it[1]) }))) else emptyList()
+        source("stroke")?.setGeoJson(FeatureCollection.fromFeatures(line))
+    }
+
+    private fun showPins(pins: List<Pin>) {
+        val features = pins.map { p ->
+            Feature.fromGeometry(Point.fromLngLat(p.lon, p.lat)).apply {
+                addStringProperty("color", String.format("#%06X", p.argb and 0xFFFFFF))
+                addStringProperty("name", p.name)
+            }
+        }
+        source("stores")?.setGeoJson(FeatureCollection.fromFeatures(features))
+    }
+
+    private fun polygon(ring: List<DoubleArray>) = Feature.fromGeometry(Polygon.fromLngLats(listOf(ring.map { Point.fromLngLat(it[0], it[1]) })))
+
+    private fun source(id: String) = map?.style?.getSourceAs<GeoJsonSource>(id)
+
+    private fun addLayers(style: Style) {
+        for (id in listOf("area", "stroke", "stores")) style.addSource(GeoJsonSource(id))
+        style.addLayer(FillLayer("area-fill", "area").withProperties(PropertyFactory.fillColor(Color.rgb(47, 125, 79)), PropertyFactory.fillOpacity(0.12f)))
+        style.addLayer(LineLayer("area-line", "area").withProperties(PropertyFactory.lineColor(Color.rgb(47, 125, 79)), PropertyFactory.lineWidth(2f)))
+        style.addLayer(LineLayer("stroke-line", "stroke").withProperties(PropertyFactory.lineColor(Color.rgb(124, 58, 237)), PropertyFactory.lineWidth(3f)))
+        style.addLayer(CircleLayer("stores-dot", "stores").withProperties(
+            PropertyFactory.circleRadius(7f), PropertyFactory.circleColor(Expression.toColor(Expression.get("color"))),
+            PropertyFactory.circleStrokeColor(Color.WHITE), PropertyFactory.circleStrokeWidth(1.5f)))
+    }
+
+    // ---- searching ----
+
+    private fun search() {
+        val area = when {
+            shapes.isNotEmpty() -> Area.Shapes(shapes.toList())
+            pin != null -> Area.Point(pin!!.latitude, pin!!.longitude)
+            else -> { status.text = "Drop a pin or draw an area on the map first."; return }
+        }
+        val wants = Wants(
+            milesValue(), group.isChecked, words.text.toString(), listOfNotNull(chosenType.ifEmpty { null }),
+            listOfNotNull(size.text.toString().toDoubleOrNull()), emptyList(), onSale.isChecked, SORTS[sort.selectedItemPosition].second,
+        )
+        val req = Search.request("", area, wants, LIMIT)
+        status.text = "Searching…"
         work.execute {
             val t = SystemClock.elapsedRealtime()
-            var states = readStates(Core.open(filesDir.path))
+            val found = Search.read(Core.search(req))
             val ms = SystemClock.elapsedRealtime() - t
-            runOnUiThread {
-                showStates(states, "opened in $ms ms")
-                reportFullyDrawn()
-            }
-            // State files copied over USB into Android/data/com.pothole.app.next/files are taken in, then removed.
-            val dropped = getExternalFilesDir(null)?.listFiles { f -> f.name.endsWith(".pack") || f.name.endsWith(".pack.zst") }
-            for (f in dropped.orEmpty()) {
-                runOnUiThread { status.text = "Loading ${f.name}…" }
-                val t2 = SystemClock.elapsedRealtime()
-                states = readStates(Core.importState(f.path))
-                if (states.isSuccess) f.delete()
-                val ms2 = SystemClock.elapsedRealtime() - t2
-                runOnUiThread { showStates(states, "${f.name} loaded in $ms2 ms") }
-            }
+            runOnUiThread { show(found, ms) }
+        }
+    }
+
+    private fun show(found: Result<Found>, ms: Long) {
+        rows.clear()
+        found.onSuccess { f ->
+            status.text = String.format(Locale.US, "%,d offers at %d stores, %,.0f sq mi: search %.0f ms, %d ms in all", f.offers, f.stores, f.squareMiles, f.ms, ms)
+            rows.addAll(f.rows.map(::line))
+            showPins(f.pins)
+            // The type choices with their counts, the one chosen kept.
+            val keep = chosenType
+            types.clear()
+            types.add(ALL_TYPES)
+            types.addAll(f.types.map { String.format(Locale.US, "%s (%,d)", it.value, it.count) })
+            (type.adapter as ArrayAdapter<*>).notifyDataSetChanged()
+            type.setSelection(types.indexOfFirst { it.substringBefore(" (") == keep }.coerceAtLeast(0))
+        }.onFailure { status.text = it.message }
+    }
+
+    private fun line(r: Row): String {
+        fun money(x: Double) = String.format(Locale.US, "$%.2f", x)
+        val size = r.label.ifEmpty { if (r.weightG.isNaN()) "" else String.format(Locale.US, "%s g", r.weightG) }
+        val perG = if (r.pricePerG.isNaN()) "" else " (${money(r.pricePerG)}/g)"
+        val others = if (r.groupOffers > 1) "\n${r.groupOffers} offers at ${r.groupStores} stores" else ""
+        val brand = if (r.brand.isEmpty()) "" else "${r.brand} · "
+        return "${r.name}\n$brand$size  ${money(r.effPrice)}$perG\n${r.store}, ${r.city} · ${r.miles} mi · ${r.source}$others"
+    }
+
+    // ---- state files ----
+
+    private fun openStates() = work.execute {
+        val t = SystemClock.elapsedRealtime()
+        var states = readStates(Core.open(filesDir.path))
+        val ms = SystemClock.elapsedRealtime() - t
+        runOnUiThread {
+            showStates(states, "opened in $ms ms")
+            reportFullyDrawn()
+        }
+        // State files copied over USB into Android/data/com.pothole.app.next/files are taken in, then removed.
+        val dropped = getExternalFilesDir(null)?.listFiles { f -> f.name.endsWith(".pack") || f.name.endsWith(".pack.zst") }
+        for (f in dropped.orEmpty()) {
+            runOnUiThread { status.text = "Loading ${f.name}…" }
+            val t2 = SystemClock.elapsedRealtime()
+            states = readStates(Core.importState(f.path))
+            if (states.isSuccess) f.delete()
+            val ms2 = SystemClock.elapsedRealtime() - t2
+            runOnUiThread { showStates(states, "${f.name} loaded in $ms2 ms") }
         }
     }
 
     private fun showStates(states: Result<List<Kept>>, how: String) {
         status.text = states.fold(
             { list ->
-                if (list.isEmpty()) "No state downloaded yet: load a state file ($how)."
-                else list.joinToString(", ", postfix = " ($how)") { "${it.state} #${it.seq}, ${it.bytes / 1_000_000} MB" }
+                if (list.isEmpty()) "No state downloaded yet: tap State file ($how)."
+                else list.joinToString(", ", postfix = " ($how). Tap Pin or Freehand.") { "${it.state} #${it.seq}, ${it.bytes / 1_000_000} MB" }
             },
             { "Couldn't open the states: ${it.message}" },
         )
     }
 
     private fun pick() {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-        }
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }
         @Suppress("DEPRECATION")
         startActivityForResult(i, PICK)
     }
@@ -125,37 +340,22 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun search() {
-        val req = Search.request(
-            "", lat.text.toString().toDoubleOrNull() ?: 0.0, lon.text.toString().toDoubleOrNull() ?: 0.0,
-            miles.text.toString().toDoubleOrNull() ?: 0.0, group.isChecked, LIMIT, words.text.toString(),
-        )
-        status.text = "Searching…"
-        work.execute {
-            val t = SystemClock.elapsedRealtime()
-            val found = Search.read(Core.search(req))
-            val ms = SystemClock.elapsedRealtime() - t
-            runOnUiThread {
-                rows.clear()
-                found.onSuccess { f ->
-                    status.text = String.format(Locale.US, "%,d offers at %d stores: search %.0f ms, %d ms in all", f.offers, f.stores, f.ms, ms)
-                    rows.addAll(f.rows.map(::line))
-                }.onFailure { status.text = it.message }
-            }
-        }
-    }
+    // ---- the map's lifecycle ----
 
-    private fun line(r: Row): String {
-        fun money(x: Double) = String.format(Locale.US, "$%.2f", x)
-        val size = r.label.ifEmpty { if (r.weightG.isNaN()) "" else String.format(Locale.US, "%s g", r.weightG) }
-        val perG = if (r.pricePerG.isNaN()) "" else " (${money(r.pricePerG)}/g)"
-        val others = if (r.groupOffers > 1) "\n${r.groupOffers} offers at ${r.groupStores} stores" else ""
-        val brand = if (r.brand.isEmpty()) "" else "${r.brand} · "
-        return "${r.name}\n$brand$size  ${money(r.effPrice)}$perG\n${r.store}, ${r.city} · ${r.miles} mi · ${r.source}$others"
-    }
+    override fun onStart() { super.onStart(); mapView.onStart() }
+    override fun onResume() { super.onResume(); mapView.onResume() }
+    override fun onPause() { mapView.onPause(); super.onPause() }
+    override fun onStop() { mapView.onStop(); super.onStop() }
+    override fun onDestroy() { mapView.onDestroy(); super.onDestroy() }
+    override fun onLowMemory() { super.onLowMemory(); mapView.onLowMemory() }
+    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); mapView.onSaveInstanceState(out) }
 
     private companion object {
         const val PICK = 1
         const val LIMIT = 500
+        const val ALL_TYPES = "All types"
+        /** OpenFreeMap's style, as today's map uses. */
+        const val STYLE = "https://tiles.openfreemap.org/styles/liberty"
+        val SORTS = listOf("Cheapest per g" to "", "Price" to "price", "Distance" to "distance", "Best deal" to "deal_score")
     }
 }
