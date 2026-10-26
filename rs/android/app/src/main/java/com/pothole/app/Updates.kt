@@ -75,17 +75,21 @@ fun readBackup(bytes: ByteArray): Result<Pair<List<BackupState>, Boolean>> = ans
 object Updates {
     private const val JOB = 12
 
-    private const val BACKUP = 13
+    /** The refresh's slices take turns between two job ids: a slice schedules the next under the other one while it
+     *  still runs (the same id would stop it, and a finished job can still look scheduled for a moment). */
+    private val BACKUP = intArrayOf(13, 14)
     /** A slice of the refresh from the sources: under Android's ten minutes for a background job. */
     const val SLICE_SECONDS = 540
     /** Data this old, with minime out of reach, gets the phone's own refresh. */
     const val STALE_MS = 24 * 3_600_000L
 
-    /** The next slice of the phone's own refresh (`BackupJob`), as soon as there's a network. */
-    fun scheduleBackup(context: Context) {
+    /** A slice of the phone's own refresh (`BackupJob`), as soon as there's a network: the next one after the slice
+     *  [after] (its job id), or, with none, a first one unless a refresh is already scheduled or running. */
+    fun scheduleBackup(context: Context, after: Int? = null) {
         val js = context.getSystemService(JobScheduler::class.java)
-        if (js.getPendingJob(BACKUP) != null) return
-        js.schedule(JobInfo.Builder(BACKUP, ComponentName(context, BackupJob::class.java)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build())
+        if (after == null && BACKUP.any { js.getPendingJob(it) != null }) return
+        val id = if (after == BACKUP[0]) BACKUP[1] else BACKUP[0]
+        js.schedule(JobInfo.Builder(id, ComponentName(context, BackupJob::class.java)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build())
     }
 
     /** After an update that couldn't reach the server: the phone refreshes itself when its data is over a day old. */
@@ -226,8 +230,9 @@ class BackupJob : JobService() {
         Thread {
             Updates.open(this)
             val more = readBackup(Core.backup(Updates.backupRequest(this))).map { it.second }.getOrDefault(false)
+            // The next slice first, under the other id, then this one ends.
+            if (more) Updates.scheduleBackup(this, params.jobId)
             jobFinished(params, false)
-            if (more) Updates.scheduleBackup(this)
         }.start()
         return true
     }
