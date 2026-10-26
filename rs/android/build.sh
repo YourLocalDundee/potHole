@@ -27,5 +27,6 @@ cd "$here/.."
 env "${bindgen[@]}" cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 --platform 26 -o "$here/app/src/main/jniLibs" build --profile phone -p ffi
 cd "$here"
 [ -f local.properties ] || echo "sdk.dir=${ANDROID_HOME:-C:/Android/sdk}" > local.properties
-if [ "$kind" = debug ]; then ./gradlew --no-daemon assembleDebug; else ./gradlew --no-daemon assembleRelease; fi
-ls -la app/build/outputs/apk/*/*.apk
+# The next flavor's APKs (beside today's app) and the play flavor's bundle for the Play Store.
+if [ "$kind" = debug ]; then ./gradlew --no-daemon assembleNextDebug; else ./gradlew --no-daemon assembleNextRelease && ./gradlew --no-daemon bundlePlayRelease; fi
+ls -la app/build/outputs/apk/*/*/*.apk app/build/outputs/bundle/*/*.aab 2>/dev/null

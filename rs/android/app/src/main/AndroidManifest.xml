@@ -13,7 +13,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application
         android:allowBackup="false"
-        android:label="potHole next"
+        android:label="${appLabel}"
         android:theme="@android:style/Theme.DeviceDefault">
         <activity
             android:name=".MainActivity"

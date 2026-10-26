@@ -1,3 +1,4 @@
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -10,12 +11,12 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        // Beside today's app (com.pothole.app) while the rewrite is tried out.
-        applicationId = "com.pothole.app.next"
+        applicationId = "com.pothole.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.5.0-m12"
+        // Above today's app (0.4.10 is 25), so at the cutover Play's build updates it in place, signed with the same key.
+        versionCode = 100
+        versionName = "0.5.0"
         // The three ABIs the plan ships ("Native library rules"); MapLibre would add 32-bit x86 too.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
@@ -23,10 +24,42 @@ android {
     // One APK per ABI as well, the size Play gives each phone, for installing by hand.
     splits {
         abi {
-            isEnable = true
+            // Not for a bundle: Play splits it by ABI itself, and the two can't be built together.
+            isEnable = gradle.startParameter.taskNames.none { it.contains("bundle", ignoreCase = true) }
             reset()
             include("arm64-v8a", "armeabi-v7a", "x86_64")
             isUniversalApk = true
+        }
+    }
+
+    // "next" installs beside today's app (com.pothole.app) for trying it out; "play" is the Play Store's, which takes
+    // today's app's place (PLAN-REWRITE.md "Cutover at Play launch").
+    flavorDimensions += "channel"
+    productFlavors {
+        create("next") {
+            dimension = "channel"
+            applicationIdSuffix = ".next"
+            versionNameSuffix = "-next"
+            manifestPlaceholders["appLabel"] = "potHole next"
+        }
+        create("play") {
+            dimension = "channel"
+            manifestPlaceholders["appLabel"] = "potHole"
+        }
+    }
+
+    // The release key today's app is signed with (mobile/keystore.properties, kept out of git; a copy is on minime's
+    // SECRETS drive). Without it, release builds fall back to the debug key.
+    val keystore = rootProject.file("../../mobile/keystore.properties")
+    val keys = Properties().apply { if (keystore.exists()) keystore.inputStream().use { load(it) } }
+    signingConfigs {
+        if (keystore.exists()) {
+            create("release") {
+                storeFile = rootProject.file("../../mobile/" + keys.getProperty("storeFile"))
+                storePassword = keys.getProperty("storePassword")
+                keyAlias = keys.getProperty("keyAlias")
+                keyPassword = keys.getProperty("keyPassword")
+            }
         }
     }
 
@@ -35,8 +68,9 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Signed with the debug key until the Play release (milestone 13).
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // Play shows crash stacks from native code with these.
+            ndk { debugSymbolLevel = "SYMBOL_TABLE" }
         }
     }
 
