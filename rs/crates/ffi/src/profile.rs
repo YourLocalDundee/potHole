@@ -142,6 +142,9 @@ pub struct Updates {
     pub last_ok: i64,
     /// Why the last update didn't reach the server or failed ("" when it went well).
     pub note: String,
+    /// The miles around the phone its own refresh covers when minime can't be reached (`backup`); None for 25, 0 for
+    /// the whole state.
+    pub backup_miles: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]

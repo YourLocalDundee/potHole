@@ -46,10 +46,14 @@ fun readUpdate(bytes: ByteArray): Result<UpdateOutcome> = answer(bytes).map { r 
 
 /** The update settings (profile op 21): the server ("" for minime's), minime's, last check, last reached, the last
  *  note, how often, and the next update (ms). */
-class UpdateInfo(val url: String, val minime: String, val lastCheck: Long, val lastOk: Long, val note: String, val every: Long, val next: Long)
+class UpdateInfo(
+    val url: String, val minime: String, val lastCheck: Long, val lastOk: Long, val note: String, val every: Long, val next: Long,
+    /** The miles around the phone its own refresh covers (0 for the whole state). */
+    val backupMiles: Double,
+)
 
 fun readUpdateInfo(bytes: ByteArray): Result<UpdateInfo> = answer(bytes).map { r ->
-    UpdateInfo(r.text(), r.text(), r.i64(), r.i64(), r.text(), r.i64(), r.i64())
+    UpdateInfo(r.text(), r.text(), r.i64(), r.i64(), r.text(), r.i64(), r.i64(), r.f64())
 }
 
 fun updateInfo(): Result<UpdateInfo> = readUpdateInfo(Core.profile(WireOut().u8(21).bytes()))
@@ -57,9 +61,39 @@ fun updateInfo(): Result<UpdateInfo> = readUpdateInfo(Core.profile(WireOut().u8(
 /** What the running update is doing, or "" when none runs. */
 fun updateProgress(): String = answer(Core.updateProgress()).map { it.text() }.getOrDefault("")
 
+/** What the phone's own refresh from the sources is doing, or "" when none runs. */
+fun backupProgress(): String = answer(Core.backupProgress()).map { it.text() }.getOrDefault("")
+
+/** One state's part of a refresh from the sources ([Core.backup]). */
+class BackupState(val state: String, val swapped: Boolean, val done: Int, val total: Int, val note: String)
+
+fun readBackup(bytes: ByteArray): Result<Pair<List<BackupState>, Boolean>> = answer(bytes).map { r ->
+    List(r.u32()) { BackupState(r.text(), r.u8() == 1, r.u32(), r.u32(), r.text()) } to (r.u8() == 1)
+}
+
 /** The state updates' job: every [UpdateInfo.every] with a network, kept across restarts. */
 object Updates {
     private const val JOB = 12
+
+    private const val BACKUP = 13
+    /** A slice of the refresh from the sources: under Android's ten minutes for a background job. */
+    const val SLICE_SECONDS = 540
+    /** Data this old, with minime out of reach, gets the phone's own refresh. */
+    const val STALE_MS = 24 * 3_600_000L
+
+    /** The next slice of the phone's own refresh (`BackupJob`), as soon as there's a network. */
+    fun scheduleBackup(context: Context) {
+        val js = context.getSystemService(JobScheduler::class.java)
+        if (js.getPendingJob(BACKUP) != null) return
+        js.schedule(JobInfo.Builder(BACKUP, ComponentName(context, BackupJob::class.java)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build())
+    }
+
+    /** After an update that couldn't reach the server: the phone refreshes itself when its data is over a day old. */
+    fun backupIfStale(context: Context, o: UpdateOutcome) {
+        if (o.reached) return
+        val oldest = readStates(Core.states()).getOrDefault(emptyList()).minOfOrNull { it.builtAt } ?: return
+        if (System.currentTimeMillis() - oldest > STALE_MS) scheduleBackup(context)
+    }
 
     /** Schedules the job once (a job already scheduled keeps its timing). */
     fun schedule(context: Context, every: Long) {
@@ -77,6 +111,20 @@ object Updates {
     /** Rust's state files, opened if the app hasn't (the job can start with no screen open). */
     fun open(context: Context) {
         if (answer(Core.states()).isFailure) Core.open(context.filesDir.path)
+    }
+
+    /** Where the phone is, when location is allowed and it has a fix. */
+    fun here(context: Context): android.location.Location? {
+        if (context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) return null
+        val lm = context.getSystemService(LocationManager::class.java)
+        return lm.getProviders(true).mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }.maxByOrNull { it.time }
+    }
+
+    /** A slice of the phone's own refresh: the area around where it is (Rust: the last search's middle when unknown,
+     *  and the miles set in Settings). */
+    fun backupRequest(context: Context): ByteArray {
+        val at = here(context)
+        return WireOut().u32(SLICE_SECONDS).f64(at?.latitude ?: Double.NaN).f64(at?.longitude ?: Double.NaN).f64(Double.NaN).bytes()
     }
 
     /** The state the phone is in, when location is allowed and it has a fix; null otherwise. Off the screen's thread. */
@@ -156,7 +204,10 @@ class UpdateJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Thread {
             Updates.open(this)
-            readUpdate(Core.update(updateRequest(true))).onSuccess { Updates.notifyAlerts(this, it.alerts) }
+            readUpdate(Core.update(updateRequest(true))).onSuccess {
+                Updates.notifyAlerts(this, it.alerts)
+                Updates.backupIfStale(this, it)
+            }
             jobFinished(params, false)
         }.start()
         return true
@@ -164,4 +215,23 @@ class UpdateJob : JobService() {
 
     /** Rust finishes or fails the download on its own; the next run catches up. */
     override fun onStopJob(params: JobParameters): Boolean = false
+}
+
+/**
+ * The phone's own refresh from the sources (`Core.backup`), one slice a run; a slice that leaves work schedules the
+ * next. Rust keeps its place between them.
+ */
+class BackupJob : JobService() {
+    override fun onStartJob(params: JobParameters): Boolean {
+        Thread {
+            Updates.open(this)
+            val more = readBackup(Core.backup(Updates.backupRequest(this))).map { it.second }.getOrDefault(false)
+            jobFinished(params, false)
+            if (more) Updates.scheduleBackup(this)
+        }.start()
+        return true
+    }
+
+    /** Android ended the slice early: Rust keeps its place, so the next slice goes on. */
+    override fun onStopJob(params: JobParameters): Boolean = true
 }

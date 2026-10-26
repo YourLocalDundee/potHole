@@ -2,6 +2,7 @@
 //! bytes (`wire`); the Kotlin side is `com.pothole.app.Core`. A panic becomes an error answer, never a crash across
 //! the boundary.
 
+pub mod backup;
 pub mod phone;
 pub mod place;
 pub mod profile;
@@ -218,6 +219,35 @@ pub extern "system" fn Java_com_pothole_app_Core_trackers<'l>(mut env: JNIEnv<'l
         }
     });
     give(&mut env, bytes)
+}
+
+/// `backup(request)`: one slice of the phone's own refresh from the sources (`backup`), with no lock held while it runs;
+/// then, when a state file changed, the saved searches' alerts and the price trackers, as after an update.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pothole_app_Core_backup<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, request: JByteArray<'l>) -> jbyteArray {
+    let request = env.convert_byte_array(&request).map_err(|e| e.to_string());
+    let bytes = answer(|| {
+        let request = request?;
+        let ask = with_phone(|p| p.backup_ask(&request))?;
+        let steps = ask.run();
+        let (answer, changed) = with_phone(|p| p.backup_done(steps))?;
+        if changed {
+            let results = screens::ran(with_phone(|p| Ok(p.saved_runs(false)))?);
+            with_phone(|p| p.alerts_checked_count(&results))?;
+            let measured = trackers::measure(with_phone(|p| Ok(p.tracker_runs(&[])))?);
+            with_phone(|p| p.tracked(measured))?;
+        }
+        Ok(answer)
+    });
+    give(&mut env, bytes)
+}
+
+/// `backupProgress()`: what the phone's own refresh is doing ("" when none runs). Needs no lock.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pothole_app_Core_backupProgress<'l>(mut env: JNIEnv<'l>, _: JClass<'l>) -> jbyteArray {
+    let mut o = Out::ok();
+    o.text(&backup::progress_text());
+    give(&mut env, o.finish())
 }
 
 /// `updateProgress()`: what the running update is doing ("" when none runs), as text. Needs no lock.

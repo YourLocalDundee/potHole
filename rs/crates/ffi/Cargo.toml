@@ -10,9 +10,11 @@ pack.workspace = true
 search.workspace = true
 normalize.workspace = true
 net.workspace = true
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["rt", "time"] }
 trip.workspace = true
 route.workspace = true
+store.workspace = true
+sources.workspace = true
 serde ={ version = "1", features = ["derive"] }
 jiff = "0.2"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }

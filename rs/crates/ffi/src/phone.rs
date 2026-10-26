@@ -73,6 +73,11 @@ impl Phone {
         self.profile.save(&self.files_dir)
     }
 
+    /// The app's private files folder.
+    pub(crate) fn files_dir(&self) -> &Path {
+        &self.files_dir
+    }
+
     pub(crate) fn save_trackers(&self) -> Result<(), String> {
         self.trackers.save(&self.files_dir)
     }

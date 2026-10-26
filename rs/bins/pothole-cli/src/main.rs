@@ -6,6 +6,7 @@
 //!   pothole-cli request AREA_ID DIR            asks fetcherd for one area's refresh now, as "Refresh now" does
 //!   pothole-cli pack-diff OLD NEW               how big a zstd --patch-from delta is for each column of two state files
 //!   pothole-cli check-states DIR               checks packd's folder as a phone would: every hash, every delta applied
+//!   pothole-cli repack FILE DIR OUT            a state file into a new store in DIR (`store::unpack`) and packed again
 //!   pothole-cli trend DAY DIR                  one Central-time day's price trend (YYYY-MM-DD), worked out, as JSON lines
 //!   pothole-cli weedbuddy DIR                  loads WeedBuddy's medians now, as fetcherd does weekly, and lists them
 //!   pothole-cli weekdays DIR                   works out the day-of-week price patterns now, as fetcherd does daily
@@ -45,6 +46,7 @@ async fn main() {
         ["pack", st, dir, out, rest @ ..] => pack_state(st, dir, out, rest.first().copied(), rest.get(1).copied()),
         ["pack-diff", old, new] => pack_diff(old, new),
         ["check-states", dir] => check_states(dir),
+        ["repack", file, dir, out] => repack(file, dir, out),
         ["search", file, query, at, out] => search_file(file, query, at, out),
         ["refresh", source @ ("dutchie" | "weedmaps" | "jane" | "websites" | "leafly" | "registry"), area, dir, rest @ ..] => {
             refresh(source, area, dir, rest).await
@@ -208,6 +210,29 @@ async fn cameras(what: &str, dir: &str) {
         println!("{st}: {} of {} squares fetched ({} cameras), {} failed", l.fetched, l.squares, l.cameras, l.failed);
     }
     println!("in {:.0} s", t.elapsed().as_secs_f64());
+}
+
+/// A state file loaded into an empty store and packed again at the same time and sequence, on itself as the base: the
+/// check that the phone's backup refresh starts from what the file had.
+fn repack(file: &str, dir: &str, out: &str) {
+    let raw = std::fs::read(file).expect("can't read the file");
+    let raw = if raw.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) { zstd::decode_all(&raw[..]).expect("zstd") } else { raw };
+    let bytes = pack::aligned(&raw);
+    let f = pack::open(&bytes).expect("a state file");
+    let st = model::State::from_code(f.state).expect("a state");
+    let store = store::Store::open(std::path::Path::new(dir), 64 << 30).expect("the store");
+    let t = std::time::Instant::now();
+    let mut w = store.write().expect("write");
+    let loaded = store::unpack::load(&mut w, f).expect("load");
+    w.commit().expect("commit");
+    println!("loaded {loaded:?} in {:.1} s", t.elapsed().as_secs_f64());
+    let t = std::time::Instant::now();
+    let at = model::Time(f.built_at.to_native());
+    let mut new = store::packing::build(&store.read().expect("read"), st, f.seq.to_native(), at, Some(f)).expect("build");
+    store::unpack::keep_us_reports(&mut new, f);
+    let written = pack::write(&new).expect("write");
+    std::fs::write(out, &written).expect("out");
+    println!("packed {:.1} MB in {:.1} s (the file was {:.1} MB)", written.len() as f64 / 1e6, t.elapsed().as_secs_f64(), raw.len() as f64 / 1e6);
 }
 
 /// A state file from the store (`pack OK DIR OUT [AT]`), as of AT (an ISO time) or now; prints its sizes.
@@ -473,6 +498,7 @@ async fn refresh(source: &str, area: &str, dir: &str, rest: &[&str]) {
                 no_menus: false,
                 skip_got_within_hours: None,
                 known_area: false,
+                inside_box: false,
             };
             store::run::leafly(&net, &store, &args).await
         }

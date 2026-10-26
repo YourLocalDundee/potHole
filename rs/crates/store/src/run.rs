@@ -533,6 +533,9 @@ pub struct LeaflyArgs {
     pub no_menus: bool,
     pub skip_got_within_hours: Option<f64>,
     pub known_area: bool,
+    /// Keep only the stores inside `bbox` too (a phone's own refresh of the area around it); off on minime, as in
+    /// today's TypeScript, where the box only picks the states.
+    pub inside_box: bool,
 }
 
 /// Leafly's slug for a state: its name in lower case with dashes.
@@ -716,7 +719,10 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
         .iter()
         .map(|(_, s)| s)
         .filter(|s| match (s.pointer("/address/lon").and_then(Value::as_f64), s.pointer("/address/lat").and_then(Value::as_f64)) {
-            (Some(lon), Some(lat)) => outline.as_ref().is_none_or(|o| o.contains(lon, lat)),
+            (Some(lon), Some(lat)) => {
+                outline.as_ref().is_none_or(|o| o.contains(lon, lat))
+                    && (!args.inside_box || args.bbox.as_ref().is_none_or(|b| lat >= b.min_lat && lat <= b.max_lat && lon >= b.min_lon && lon <= b.max_lon))
+            }
             _ => false,
         })
         .collect();

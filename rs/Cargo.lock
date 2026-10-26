@@ -506,6 +506,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sources",
+ "store",
  "tempfile",
  "tokio",
  "trip",

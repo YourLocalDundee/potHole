@@ -235,11 +235,12 @@ impl Phone {
 
     /// The update settings and when it last ran (profile op 21): the server ("" for minime's), minime's address, when
     /// the phone last checked and last reached the server, why the last one didn't (""), how often it updates on its
-    /// own, and when it will next (all ms).
+    /// own, and when it will next (all ms); then the miles the phone's own refresh covers (0 for the whole state).
     pub(crate) fn updates_answer(&self) -> Vec<u8> {
         let u = &self.profile.updates;
         let mut o = Out::ok();
         o.text(&u.url).text(STATES_URL).i64(u.last_check).i64(u.last_ok).text(&u.note).i64(EVERY_MS).i64(u.last_check + EVERY_MS);
+        o.f64(u.backup_miles.unwrap_or(crate::backup::DEFAULT_MILES));
         o.finish()
     }
 }
@@ -587,5 +588,40 @@ mod tests {
         assert!(!reached && note.starts_with("Couldn't reach"));
         assert_eq!(old.files().next().unwrap().seq.to_native(), s2);
         assert!(progress_text().is_empty() && !RUNNING.load(Ordering::Relaxed));
+    }
+
+    /// The milestone's check on minime's own files (`POTHOLE_MINIME=1`): a phone given an older file minime still keeps
+    /// catches up from minime by a delta, to the file minime lists, byte for byte.
+    #[test]
+    fn catches_up_from_minime() {
+        if std::env::var_os("POTHOLE_MINIME").is_none() {
+            return;
+        }
+        let get = |path: &str| {
+            let url = format!("{STATES_URL}{path}");
+            let res = crate::roads::block_on(crate::place::net().unwrap().download(&url, FILE_TIMEOUT)).unwrap().unwrap();
+            assert!(res.ok(), "{url}: {}", res.status);
+            res.body
+        };
+        let index: serde_json::Value = serde_json::from_slice(&get("index.json")).unwrap();
+        let e = &index["states"]["OK"];
+        let delta = e["deltas"].as_array().unwrap().iter().max_by_key(|d| d["from"].as_u64()).expect("minime keeps a delta");
+        let from = delta["from"].as_u64().unwrap();
+        let older = get(&format!("OK/full-{from}.pack.zst"));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("older.pack.zst");
+        std::fs::write(&file, &older).unwrap();
+        let mut phone = Phone::open(dir.path()).unwrap();
+        phone.import(&file).unwrap();
+        assert_eq!(phone.files().next().unwrap().seq.to_native(), from);
+        let (reached, note, got, _) = results(&phone.update(&[1, 0, 0, 0, 0]).unwrap());
+        eprintln!("from minime: {got:?} {note}");
+        assert!(reached && note.is_empty(), "{note}");
+        assert_eq!(got[0].4, format!("delta from {from}"));
+        assert_eq!(got[0].2 as u64, e["seq"].as_u64().unwrap());
+        let kept = std::fs::read(dir.path().join("states").join(file_name(State::parse("OK").unwrap()))).unwrap();
+        assert_eq!(sha256(&kept), e["packSha256"].as_str().unwrap(), "minime's file, byte for byte");
+        let (_, _, got, _) = results(&phone.update(&[1, 0, 0, 0, 0]).unwrap());
+        assert_eq!(got[0].4, "up to date");
     }
 }

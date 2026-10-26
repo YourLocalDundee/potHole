@@ -38,6 +38,7 @@ pub mod packing;
 pub mod run;
 pub mod save;
 pub mod schedule;
+pub mod unpack;
 
 use heed::types::Bytes;
 use heed::{Database, Env, EnvOpenOptions, RoTxn, RwTxn, WithTls};
@@ -891,6 +892,22 @@ impl Writer<'_> {
         let id = self.next[1];
         self.next[1] += 1;
         id as u32
+    }
+
+    /// New store and item ids start at least here (`unpack`: a phone's own finds stay clear of minime's ids).
+    pub fn reserve_ids(&mut self, store: u32, item: u64) {
+        self.next[1] = self.next[1].max(u64::from(store));
+        self.next[2] = self.next[2].max(item);
+    }
+
+    /// Removes a listing (`unpack::drop_restored`).
+    pub fn delete_store_source(&mut self, source: Source, source_store_id: &str) -> Result<()> {
+        let key = source_key(source, source_store_id)?;
+        if let Some(old) = self.store_source(source, source_store_id)? {
+            self.dbs.store_sources_by_store.delete(&mut self.txn, &[&old.store_id.to_be_bytes()[..], &key].concat())?;
+        }
+        self.dbs.store_sources.delete(&mut self.txn, &key)?;
+        Ok(())
     }
 
     /// A new item id (`menu_items.id`), above any written so far.

@@ -52,6 +52,13 @@ object Core {
     /** What the running update is doing ("" when none runs), as one text. Safe on the screen's thread. */
     @JvmStatic external fun updateProgress(): ByteArray
 
+    /** One slice of the phone's own refresh from the sources, for when minime can't be reached: the seconds it may take;
+     *  the answer says each state's progress and whether more is to go. Off the screen's thread (`Phone::backup_done`). */
+    @JvmStatic external fun backup(request: ByteArray): ByteArray
+
+    /** What the phone's own refresh is doing ("" when none runs). Safe on the screen's thread. */
+    @JvmStatic external fun backupProgress(): ByteArray
+
     /** The price trackers (`trackers`): 1 list, 3 a page, 4 remove, 5 reset baseline; 2 make, 6 count again, 7 items, 8 add a
      *  store to a list count prices, so call those off the screen's thread. */
     @JvmStatic external fun trackers(request: ByteArray): ByteArray

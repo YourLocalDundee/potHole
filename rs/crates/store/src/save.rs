@@ -156,7 +156,9 @@ pub fn find_match(w: &Writer, s: &SourceStore, source: Source) -> Result<Option<
             city: w.opt_text(st.city)?,
             phone: w.opt_text(st.phone)?,
             miles,
-            sources: w.sources_of(id)?.iter().map(|(_, l)| l.source).collect(),
+            // A listing restored from a phone's state file (`unpack`) is the store's old listing, not another storefront's:
+            // the fresh one should find this store. minime has none.
+            sources: w.sources_of(id)?.iter().filter(|(sid, _)| !sid.starts_with(crate::unpack::RESTORED)).map(|(_, l)| l.source).collect(),
         };
         let (score, why) = match_score(&listing, &c);
         if score >= MATCH_THRESHOLD && best.as_ref().is_none_or(|b| score > b.1) {

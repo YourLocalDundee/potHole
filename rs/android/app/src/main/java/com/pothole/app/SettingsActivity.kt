@@ -43,6 +43,7 @@ class SettingsActivity : Activity() {
     private lateinit var timerText: android.widget.TextView
     private lateinit var updateText: android.widget.TextView
     private lateinit var server: EditText
+    private lateinit var backupMiles: EditText
     private var discounts = mutableListOf<Discount>()
     private var info: UpdateInfo? = null
     private val ticks = Handler(Looper.getMainLooper())
@@ -63,6 +64,7 @@ class SettingsActivity : Activity() {
         timerText = text()
         updateText = text()
         server = EditText(this).apply { inputType = InputType.TYPE_TEXT_VARIATION_URI; textSize = 14f }
+        backupMiles = EditText(this).apply { inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; textSize = 14f }
         val body = column(
             text("Which price counts", 16f), basis,
             text("Deals I qualify for", 16f), *boxes.toTypedArray(),
@@ -71,6 +73,9 @@ class SettingsActivity : Activity() {
             button("Save settings") { save() }, status,
             text("States on this phone", 16f), statesText,
             row(button("Update now") { update(emptyList()) }, button("Add a state") { addState() }),
+            button("Refresh from the sources myself") { refreshMyself() },
+            text("When minime can't be reached, the phone refreshes this many miles around it in the state it's in (0 for the whole state; it takes much longer)"),
+            row(backupMiles, button("Save miles") { saveMiles() }),
             timerText, updateText,
             text("Updates from"), server,
             row(button("Save server") { saveServer() }, button("Load a state file") { pick() }),
@@ -98,6 +103,7 @@ class SettingsActivity : Activity() {
         info = i
         server.hint = i.minime
         if (!server.hasFocus()) server.setText(i.url)
+        if (!backupMiles.hasFocus()) backupMiles.setText(i.backupMiles.toString().removeSuffix(".0"))
         updateText.text = when {
             i.lastCheck == 0L -> "Not updated from the server yet."
             i.note.isNotEmpty() -> "Last try ${ago(i.lastCheck)}: ${i.note}" + if (i.lastOk > 0) "\nLast reached the server ${ago(i.lastOk)}." else ""
@@ -106,8 +112,17 @@ class SettingsActivity : Activity() {
         showTimer()
     }
 
+    /** Starts the phone's own refresh from the sources, as when minime can't be reached; it runs in the background. */
+    private fun refreshMyself() {
+        Updates.scheduleBackup(this)
+        updateText.text = "Refreshing the area around you from the sources, in the background (the miles below; 0 for the whole " +
+            "state). The progress shows above, and the new data replaces the old when it's done."
+    }
+
     /** Counts down to the next update on its own, or says what the running one is doing. */
     private fun showTimer() {
+        val backup = backupProgress()
+        if (backup.isNotEmpty()) return run { timerText.text = "Refreshing from the sources: $backup…" }
         val doing = updateProgress()
         val i = info
         timerText.text = when {
@@ -146,7 +161,15 @@ class SettingsActivity : Activity() {
                             else -> "${s.state}: ${s.how}"
                         }
                     }
-                    val head = if (!o.reached || o.note.isNotEmpty()) o.note else if (o.results.isEmpty()) "No states on the phone to update." else "Updated."
+                    // The server is out of reach: the phone refreshes itself from the sources instead.
+                    val fallBack = !o.reached && readStates(Core.states()).getOrDefault(emptyList()).isNotEmpty()
+                    if (fallBack) Updates.scheduleBackup(this)
+                    val head = when {
+                        fallBack -> "${o.note}\nRefreshing from the sources instead, in the background."
+                        !o.reached || o.note.isNotEmpty() -> o.note
+                        o.results.isEmpty() -> "No states on the phone to update."
+                        else -> "Updated."
+                    }
                     updateText.text = (listOf(head) + lines).joinToString("\n") +
                         if (o.alerts > 0) "\n${o.alerts} new alert${if (o.alerts == 1) "" else "s"} on the Saved screen." else ""
                 }
@@ -156,6 +179,13 @@ class SettingsActivity : Activity() {
 
     /** The server's states not on the phone, the one it's in first, to add one. */
     private fun addState() = Updates.offerStates(this, { updateText.text = it }) { showStates(); showInfo(updateInfo()) }
+
+    private fun saveMiles() {
+        val miles = backupMiles.text.toString().toDoubleOrNull() ?: return run { status.text = "Miles as a number, 0 for the whole state" }
+        showInfo(readUpdateInfo(Core.profile(WireOut().u8(23).f64(miles).bytes())))
+        backupMiles.clearFocus()
+        status.text = if (miles == 0.0) "The phone's own refresh covers the whole state." else "The phone's own refresh covers ${backupMiles.text} miles around it."
+    }
 
     private fun saveServer() {
         showInfo(readUpdateInfo(Core.profile(WireOut().u8(22).text(server.text.toString()).bytes())))
