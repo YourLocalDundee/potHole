@@ -1523,6 +1523,10 @@ name = "route"
 version = "0.1.0"
 dependencies = [
  "model",
+ "net",
+ "normalize",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

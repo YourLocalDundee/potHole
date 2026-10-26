@@ -6,3 +6,7 @@ publish.workspace = true
 
 [dependencies]
 model.workspace = true
+net.workspace = true
+normalize.workspace = true
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tokio = { version = "1", features = ["time", "rt"] }

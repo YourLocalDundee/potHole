@@ -8,7 +8,10 @@
 //!
 //! Product merges come with the state file: each item's product key is already the one it was merged into.
 //!
-//! Not here yet: drive-time areas and drive times (`route`) and user-reported prices (none exist today). A drawn shape grown by miles is measured to its edges on a flat local
+//! Drive-time areas, drive minutes and the Drive sort take the roads from the caller (`Roads`, which the phone answers
+//! with `route`); `search` alone has none.
+//!
+//! Not here yet: user-reported prices (none exist today). A drawn shape grown by miles is measured to its edges on a flat local
 //! projection, and a shape's centre is near PostGIS's `ST_PointOnSurface`, not the same point.
 
 use model::{Eligibility, Form, License, PotencyUnit, ProductType, Service, Source, StrainType};
@@ -123,7 +126,52 @@ pub struct Query {
     pub eligibility: Vec<String>,
     #[serde(default)]
     pub drive_times: bool,
+    /// Where drive times are measured from; the first area's centre when none.
+    pub drive_from: Option<LatLonIn>,
     pub limit: Option<usize>,
+}
+
+#[derive(Deserialize, Debug, Clone, Copy)]
+pub struct LatLonIn {
+    pub lat: f64,
+    pub lon: f64,
+}
+
+/// The roads, for drive-time areas and drive minutes (`route`, through whatever the caller has). Points are
+/// longitude, latitude.
+pub trait Roads {
+    /// The area reachable within `minutes` of driving from a point, as Polygon and MultiPolygon geometries.
+    fn isochrone(&self, from: (f64, f64), minutes: f64) -> Result<Vec<Geometry>, String>;
+    /// Drive minutes from a point to each target, None where no road route was found.
+    fn minutes_from(&self, from: (f64, f64), targets: &[(f64, f64)]) -> Result<Vec<Option<f64>>, String>;
+}
+
+/// `samplePoints` in `src/lib/geo.ts`: a few points of a shape to start drive-time areas from: a pin itself, or each
+/// polygon's average point and points spaced along its outer ring, `max` in all.
+fn sample_points(g: &Geometry, max: usize) -> Vec<(f64, f64)> {
+    let rings: Vec<&Vec<Vec<f64>>> = match g {
+        Geometry::Point { coordinates: c } => return vec![(c[0], c[1])],
+        Geometry::MultiPoint { coordinates } => return coordinates.iter().take(max).map(|c| (c[0], c[1])).collect(),
+        Geometry::Polygon { coordinates } => coordinates.first().into_iter().collect(),
+        Geometry::MultiPolygon { coordinates } => coordinates.iter().filter_map(|p| p.first()).collect(),
+    };
+    let mut out = Vec::new();
+    for ring in &rings {
+        let n = ring.len().saturating_sub(1);
+        if n < 3 {
+            continue;
+        }
+        let mid = ring[..n].iter().fold((0.0, 0.0), |a, c| (a.0 + c[0] / n as f64, a.1 + c[1] / n as f64));
+        out.push(mid);
+        let step = (n / ((max - 1) / rings.len()).max(1)).max(1);
+        let mut i = 0;
+        while i < n && out.len() < max {
+            out.push((ring[i][0], ring[i][1]));
+            i += step;
+        }
+    }
+    out.truncate(max);
+    out
 }
 
 /// One part of the area: a pin, or a drawn polygon (outer ring, then holes; lon, lat).
@@ -310,6 +358,7 @@ struct AreaStore {
     tax_included: bool,
     elig_pct: f64,
     open_now: Option<bool>,
+    drive_min: Option<f64>,
 }
 
 /// One price row that passes the filters (the SQL's `m`), with what sorting, grouping and the facets need.
@@ -341,8 +390,13 @@ const FM_STORE: usize = 4;
 const FM_KIND: usize = 5;
 const FM_TIER: usize = 6;
 
-/// Runs a search on a state file at `now` (ms since 1970).
+/// Runs a search on a state file at `now` (ms since 1970), with no roads: no drive-time areas or drive minutes.
 pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, SearchError> {
+    search_with(f, b, now, None)
+}
+
+/// `search` with the roads for drive-time areas, drive minutes and the Drive sort.
+pub fn search_with(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dyn Roads>) -> Result<Value, SearchError> {
     // POTHOLE_SEARCH_TIMES=1 prints how long each step takes.
     let t0 = std::time::Instant::now();
     let timed = std::env::var_os("POTHOLE_SEARCH_TIMES").is_some();
@@ -382,9 +436,23 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
     if only_pins && b.travel_miles <= 0.0 && b.travel_minutes.is_none_or(|m| m <= 0.0) && b.nearest.is_none() {
         return err("A pin needs a travel distance, a drive time or a number of nearest stores");
     }
-    if b.travel_minutes.is_some_and(|m| m > 0.0) {
-        return err("Drive-time areas aren't on the phone yet");
+    // Drive-time areas: what's reachable in the minutes from a few points of each shape, on top of the shapes.
+    let mut drive_areas: Vec<Geometry> = Vec::new();
+    if let Some(minutes) = b.travel_minutes.filter(|m| *m > 0.0) {
+        let Some(roads) = roads else { return err("Drive-time areas need a routing server") };
+        for s in &shapes {
+            for p in sample_points(s, if matches!(s, Geometry::Point { .. }) { 1 } else { 6 }) {
+                drive_areas.extend(roads.isochrone(p, minutes).map_err(|e| SearchError(format!("Drive-time area: {e}")))?);
+            }
+        }
     }
+    let reach: Vec<Vec<Vec<[f64; 2]>>> = parts(&drive_areas)
+        .into_iter()
+        .filter_map(|p| match p {
+            Part::Shape(r) => Some(r),
+            Part::Pin(..) => None,
+        })
+        .collect();
     let parts = parts(&shapes);
     let centers: Vec<(f64, f64)> = parts
         .iter()
@@ -407,7 +475,7 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
         parts.iter().any(|p| match p {
             Part::Pin(plon, plat) => r_m > 0.0 && metres(lat(i), lon(i), *plat, *plon) <= r_m,
             Part::Shape(rings) => in_shape(lon(i), lat(i), rings) || (r_m > 0.0 && metres_to_edge(lon(i), lat(i), rings) <= r_m),
-        })
+        }) || reach.iter().any(|r| in_shape(lon(i), lat(i), r))
     };
     let by_store_id = |a: &(u32, f64, f64), b: &(u32, f64, f64)| a.1.total_cmp(&b.1).then(s.id[a.0 as usize].to_native().cmp(&s.id[b.0 as usize].to_native()));
     let mut area: Vec<(u32, f64, f64)> = Vec::new();
@@ -426,7 +494,20 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
     }
 
     lap("before per-store extras");
-    // ---- per-store extras: hours, tax, deals you qualify for ----
+    // ---- per-store extras: hours, drive minutes, tax, deals you qualify for ----
+    let mut warnings: Vec<String> = Vec::new();
+    let mut drive: Vec<Option<f64>> = vec![None; area.len()];
+    if (b.drive_times || b.sort == "drive") && !area.is_empty() {
+        let from = b.drive_from.map_or(centers[0], |p| (p.lon, p.lat));
+        let targets: Vec<(f64, f64)> = area.iter().map(|&(row, ..)| (lon(row as usize), lat(row as usize))).collect();
+        match roads.map(|r| r.minutes_from(from, &targets)) {
+            Some(Ok(m)) if m.len() == targets.len() => drive = m,
+            Some(Ok(_)) => warnings.push("Drive times not available: the routing server's answer was short".into()),
+            Some(Err(e)) => warnings.push(format!("Drive times not available: {e}")),
+            None => warnings.push("Drive times not available: no routing server".into()),
+        }
+    }
+    lap("drive times done");
     let eligibility: Vec<Eligibility> = b.eligibility.iter().filter_map(|e| Eligibility::from_text(e)).collect();
     let run_of = |r: &pack::ArchivedRun| r.start.to_native() as usize..(r.start.to_native() + r.len.to_native()) as usize;
     let hours_of = |i: usize| -> Option<model::WeekHours> {
@@ -449,8 +530,9 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
     let deals_of = |i: usize| f.deals[run_of(&s.deals[i])].iter().filter(|d| d.ends_at.to_native() == NO_TIME || d.ends_at.to_native() > now);
     let listings_of = |i: usize| &f.listings[run_of(&s.listings[i])];
     let mut stores: Vec<AreaStore> = Vec::new();
-    for &(row, _, miles) in &area {
+    for (k, &(row, _, miles)) in area.iter().enumerate() {
         let i = row as usize;
+        let drive_min = drive[k];
         let city = strings.get(s.city[i].to_native()).to_lowercase();
         let (mut all, mut med, mut rec) = (0.0, 0.0, 0.0);
         for t in f.tax.iter() {
@@ -485,7 +567,7 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
                 .map(|d| d.pct.to_native())
                 .fold(0.0, f64::max)
         };
-        stores.push(AreaStore { row, miles, tax_all: all, tax_med: med, tax_rec: rec, tax_included, elig_pct, open_now });
+        stores.push(AreaStore { row, miles, tax_all: all, tax_med: med, tax_rec: rec, tax_included, elig_pct, open_now, drive_min });
     }
     let pick: Vec<usize> = (0..stores.len()).filter(|&k| b.filters.open_now != Some(true) || stores[k].open_now == Some(true)).collect();
 
@@ -766,8 +848,7 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
             "price_per_100mg_thc" => col(x.eff_per100, y.eff_per100, desc).then(asc(Some(x.eff), Some(y.eff))),
             "distance" => col(miles(x), miles(y), desc).then(asc(x.eff_ppg, y.eff_ppg)),
             "distance_then_price" => col(miles(x), miles(y), desc).then(asc(Some(x.eff), Some(y.eff))),
-            // No drive times on the phone yet: every row's is unknown, so the tie-break decides.
-            "drive" => asc(x.eff_ppg, y.eff_ppg),
+            "drive" => col(stores[x.store].drive_min, stores[y.store].drive_min, desc).then(asc(x.eff_ppg, y.eff_ppg)),
             "deal_score" => col(Some(x.deal_score), Some(y.deal_score), !desc).then(asc(x.eff_ppg, y.eff_ppg)),
             "store" => text_col(&store_name(x), &store_name(y)).then(asc(x.eff_ppg, y.eff_ppg)),
             "product" => text_col(&item_name(x), &item_name(y)).then(asc(x.eff_ppg, y.eff_ppg)),
@@ -951,7 +1032,7 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
         put("storeName", json!(strings.get(s.name[si].to_native())));
         put("city", json!(strings.opt(s.city[si].to_native())));
         put("miles", json!(sto.miles));
-        put("driveMin", Value::Null);
+        put("driveMin", num(sto.drive_min));
         put("groupOffers", json!(g.offers));
         put("groupStores", json!(g.stores.len()));
         put("groupMin", json!(g.min));
@@ -1089,7 +1170,7 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
             "phone": strings.opt(s.phone[i].to_native()),
             "lat": lat(i), "lon": lon(i),
             "miles": sto.miles,
-            "driveMin": Value::Null,
+            "driveMin": num(sto.drive_min),
             "menuItems": s.menu_items[i].to_native(),
             "flags": if flags.is_empty() { Value::Null } else { json!(flags) },
             "licenseType": License::from_code(s.license[i]).map(License::text),
@@ -1111,9 +1192,13 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
     fetched.sort_unstable();
     lap("done");
     let distinct: HashSet<usize> = hit.iter().map(|&i| rows[i].store).collect();
-    let area_json =
-        if shapes.len() == 1 { shape_json(&shapes[0]) } else { json!({ "type": "GeometryCollection", "geometries": shapes.iter().map(shape_json).collect::<Vec<_>>() }) };
-    let warnings: Vec<&str> = if b.drive_times || b.sort == "drive" { vec!["Drive times not available: not on the phone yet"] } else { vec![] };
+    // The area as searched: the shapes, and the drive-time areas grown from them.
+    let all_shapes: Vec<&Geometry> = shapes.iter().chain(&drive_areas).collect();
+    let area_json = if all_shapes.len() == 1 {
+        shape_json(all_shapes[0])
+    } else {
+        json!({ "type": "GeometryCollection", "geometries": all_shapes.iter().map(|g| shape_json(g)).collect::<Vec<_>>() })
+    };
     Ok(json!({
         "area": area_json,
         "areaSqMi": Value::Null,
