@@ -38,7 +38,9 @@ fn string(env: &mut JNIEnv, s: &JString) -> Result<String, String> {
     env.get_string(s).map(String::from).map_err(|e| e.to_string())
 }
 
-fn with_phone(f: impl FnOnce(&mut Phone) -> Result<Vec<u8>, String>) -> Result<Vec<u8>, String> {
+/// Runs `f` holding the lock. Nothing that waits on the network runs under it: the screens call Rust on their own
+/// thread, and would freeze until the routing server answered.
+fn with_phone<T>(f: impl FnOnce(&mut Phone) -> Result<T, String>) -> Result<T, String> {
     let mut p = PHONE.lock().unwrap_or_else(|e| e.into_inner());
     f(p.as_mut().ok_or("open hasn't run")?)
 }
@@ -76,7 +78,9 @@ pub extern "system" fn Java_com_pothole_app_Core_search<'l>(mut env: JNIEnv<'l>,
     let request = env.convert_byte_array(&request).map_err(|e| e.to_string());
     let bytes = answer(|| {
         let request = request?;
-        with_phone(|p| p.search(&request))
+        let search = with_phone(|p| p.prepare(&request, None))?;
+        let found = search.run()?;
+        with_phone(|p| Ok(p.searched(found)))
     });
     give(&mut env, bytes)
 }
@@ -116,14 +120,38 @@ pub extern "system" fn Java_com_pothole_app_Core_reports<'l>(mut env: JNIEnv<'l>
 
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_pothole_app_Core_profile<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, request: JByteArray<'l>) -> jbyteArray {
-    with_request(&mut env, &request, |p, r| p.profile_op(r))
+    let request = env.convert_byte_array(&request).map_err(|e| e.to_string());
+    let bytes = answer(|| {
+        let request = request?;
+        // Checking the alerts and the digest run the saved searches, which may ask the routing server.
+        match request.first() {
+            Some(12) => {
+                let results = screens::ran(with_phone(|p| Ok(p.saved_runs(false)))?);
+                with_phone(|p| p.alerts_checked(&results))
+            }
+            Some(19) => {
+                let weekly = request.get(1) == Some(&1);
+                let results = screens::ran(with_phone(|p| Ok(p.saved_runs(true)))?);
+                with_phone(|p| Ok(p.digest(weekly, &results)))
+            }
+            _ => with_phone(|p| p.profile_op(&request)),
+        }
+    });
+    give(&mut env, bytes)
 }
 
 /// `trip(request)`: the route through the cart's stores (`Phone::trip`). Asks the routing server, so not on the UI
-/// thread.
+/// thread, and not holding the lock while it waits.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_pothole_app_Core_trip<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, request: JByteArray<'l>) -> jbyteArray {
-    with_request(&mut env, &request, |p, r| p.trip(r))
+    let request = env.convert_byte_array(&request).map_err(|e| e.to_string());
+    let bytes = answer(|| {
+        let request = request?;
+        let ask = with_phone(|p| p.trip_ask(&request))?;
+        let routed = ask.route()?;
+        with_phone(|p| p.trip_answer(&ask, &routed))
+    });
+    give(&mut env, bytes)
 }
 
 /// `layers()`: the state's outline and cameras for the map (`Phone::layers`).

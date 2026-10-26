@@ -117,6 +117,15 @@ class CartActivity : Activity() {
         val warnings = List(r.u32()) { r.text() }
         shown = out
         stops = found
+        // A plan for other stores than the cart's (one taken out, or one added since) would send you the wrong way.
+        if (planned.isNotEmpty()) {
+            val inCart = found.map { it.id }.toSet()
+            val inPlan = planned.map { it.id }.toSet()
+            if (inPlan.any { it !in inCart } || found.any { !it.allDone && it.id !in inPlan }) {
+                clearPlan()
+                planText.text = "The cart changed: plan the route again."
+            }
+        }
         lines.clear()
         lines.addAll(out.map { it.text })
         val items = out.count { it.index >= 0 }

@@ -2,7 +2,7 @@
 //! screen, and the phone's own data (settings, cart, saved searches and alerts, trips). Each works out everything the
 //! screen shows, so Kotlin only lays it out.
 
-use crate::phone::Phone;
+use crate::phone::{Phone, Prepared};
 use crate::profile::{Alert, CartLine, Discount, Saved, Trip, TripStop};
 use crate::wire::{In, Out};
 use model::{Eligibility, License, ProductType, State};
@@ -491,11 +491,8 @@ impl Phone {
                 o.finish()
             }
             12 => {
-                let n = self.check_alerts()?;
-                self.save_profile()?;
-                let mut o = Out::ok();
-                o.u32(n);
-                o.finish()
+                let results = ran(self.saved_runs(false));
+                self.alerts_checked(&results)?
             }
             13 => self.alerts_answer(),
             14 => {
@@ -548,7 +545,7 @@ impl Phone {
             }
             19 => {
                 let weekly = r.u8()? == 1;
-                self.digest(weekly)
+                self.digest(weekly, &ran(self.saved_runs(true)))
             }
             _ => return Err(format!("unknown profile operation {op}")),
         };
@@ -558,13 +555,13 @@ impl Phone {
     /// The daily or weekly digest (`buildDigest`): for each saved search, its best deals now (deal score, each product
     /// once, five) and its alerts in the day or week. Count of searches, then each one's name, its deals (count, then
     /// each described with its first two reasons) and its alerts (count, then each one's title).
-    fn digest(&self, weekly: bool) -> Vec<u8> {
+    pub fn digest(&self, weekly: bool, results: &HashMap<u32, Value>) -> Vec<u8> {
         let since = now_ms() - if weekly { 7 } else { 1 } * DAY_MS;
         let mut o = Out::ok();
         o.u32(self.profile.saved.len() as u32);
         for s in &self.profile.saved {
             o.text(&s.name);
-            let items = self.run(&s.request, Some(("deal_score", 5, true))).ok().and_then(|r| r["items"].as_array().cloned()).unwrap_or_default();
+            let items = results.get(&s.id).and_then(|r| r["items"].as_array().cloned()).unwrap_or_default();
             o.u32(items.len() as u32);
             for i in &items {
                 let w = i["weightG"].as_f64().map_or(String::new(), |w| format!(" ({} g)", normalize::js::num_text(w)));
@@ -723,9 +720,37 @@ impl Phone {
         o.finish()
     }
 
+    /// The saved searches to run again, ready to run without the lock (`Phone::prepare`): each with an alert, with
+    /// the sort and row limit it wants, or for the digest every one, its five best deals.
+    pub fn saved_runs(&self, digest: bool) -> Vec<(u32, Prepared)> {
+        self.profile
+            .saved
+            .iter()
+            .filter(|s| digest || !s.alert.is_empty())
+            .filter_map(|s| {
+                let over = if digest {
+                    ("deal_score", 5, true)
+                } else {
+                    (if s.alert == "new_match" { "distance" } else { "price_per_g" }, 200, false)
+                };
+                Some((s.id, self.prepare(&s.request, Some(over)).ok()?))
+            })
+            .collect()
+    }
+
+    /// Op 12's answer once the saved searches have run (`ran`): the alerts raised, kept with the profile; gives how
+    /// many.
+    pub fn alerts_checked(&mut self, results: &HashMap<u32, Value>) -> Result<Vec<u8>, String> {
+        let n = self.check_alerts(results);
+        self.save_profile()?;
+        let mut o = Out::ok();
+        o.u32(n);
+        Ok(o.finish())
+    }
+
     /// Each saved search with an alert, run again (`checkAlerts`): a new low, a drop of its percent, new matches, or
-    /// a new cheapest store. Gives how many alerts were raised.
-    fn check_alerts(&mut self) -> Result<u32, String> {
+    /// a new cheapest store. Gives how many alerts were raised. One that didn't run is left as it was.
+    fn check_alerts(&mut self, results: &HashMap<u32, Value>) -> u32 {
         let value = |i: &Value| i["effPricePerG"].as_f64().or_else(|| i["effPrice"].as_f64()).unwrap_or(f64::INFINITY);
         let unit = |i: &Value| if i["effPricePerG"].is_f64() { "/g" } else { "" };
         let describe = |i: &Value| {
@@ -741,8 +766,7 @@ impl Phone {
             if s.alert.is_empty() {
                 continue;
             }
-            let sort = if s.alert == "new_match" { "distance" } else { "price_per_g" };
-            let Ok(result) = self.run(&s.request, Some((sort, 200, false))) else { continue };
+            let Some(result) = results.get(&s.id) else { continue };
             let items = result["items"].as_array().cloned().unwrap_or_default();
             let best = items.iter().min_by(|a, b| value(a).total_cmp(&value(b)));
             let last = s.last_best;
@@ -810,7 +834,7 @@ impl Phone {
             saved.last_best_label = new_label;
             saved.seen_keys = seen;
         }
-        Ok(raised)
+        raised
     }
 
     /// The trips, newest first: count, then each one's index, time, total, tax, paid (NaN when nothing entered), its
@@ -857,6 +881,12 @@ impl Phone {
         }
         o.finish()
     }
+}
+
+/// Runs saved searches got ready by `Phone::saved_runs`, with no lock held: each one's result by its id (one that
+/// fails is left out).
+pub fn ran(runs: Vec<(u32, Prepared)>) -> HashMap<u32, Value> {
+    runs.into_iter().filter_map(|(id, p)| Some((id, p.run().ok()?.result))).collect()
 }
 
 fn eligibility_label(e: Eligibility) -> &'static str {

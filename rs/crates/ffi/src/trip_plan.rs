@@ -9,7 +9,7 @@ use crate::wire::{In, Out};
 use route::LatLon;
 use std::collections::HashMap;
 use trip::bill::{bill_for, store_tax, BillItem, RateRow, TaxRate, TripBill};
-use trip::plan::{maps_link, plan_route, TripStore};
+use trip::plan::{maps_link, plan_route, Plan, TripStore};
 
 /// Every visiting order is tried: 8 stops is 40,320 orders.
 pub const MAX_STOPS: usize = 8;
@@ -92,6 +92,13 @@ impl Phone {
     /// its directions link); then the whole trip's directions link. The order is kept, so the cart lists its stores
     /// that way.
     pub fn trip(&mut self, request: &[u8]) -> Result<Vec<u8>, String> {
+        let ask = self.trip_ask(request)?;
+        let routed = ask.route()?;
+        self.trip_answer(&ask, &routed)
+    }
+
+    /// `trip`'s first step, under the lock: the stops and what the plan needs from the state files.
+    pub fn trip_ask(&self, request: &[u8]) -> Result<TripAsk, String> {
         let mut r = In::new(request);
         let (lat, lon, minutes, leave_after, only_left) = (r.f64()?, r.f64()?, r.u32()?, r.i64()?, r.u8()? == 1);
         let start = if lat.is_nan() || lon.is_nan() {
@@ -118,25 +125,24 @@ impl Phone {
             stores.insert(*id, trip);
             points.push(LatLon { lat: line.lat, lon: line.lon });
         }
-        let index_of: HashMap<u32, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i + 1)).collect();
-        let m = block_on(router()?.matrix(&points))?.map_err(|e| e.to_string())?;
-        let not_before = if leave_after > 0 { leave_after } else { crate::screens::now_ms() } as f64;
-        let plan = plan_route(&ids, &stores, &m.sec, &m.miles, &index_of, f64::from(minutes.clamp(1, 120)), not_before);
-        if plan.stops.is_empty() {
-            return Err("No road route reaches every store in the cart.".into());
-        }
-        let at = |id: u32| points[index_of[&id]];
-        let mut ordered = vec![start];
-        ordered.extend(plan.order.iter().map(|id| at(*id)));
-        // The route's line, only to see whether it leaves the state.
-        let line = block_on(router()?.route(&ordered))?.map(|r| r.line).unwrap_or_default();
         let state = cart.first().map(|l| l.state.clone()).unwrap_or_default();
-        let leaves = self.leaves_state(&line, &state);
-        let mut problems = plan.problems.clone();
-        if leaves {
-            problems.push(format!("The driving route leaves {state}"));
-        }
+        let outline = self
+            .files()
+            .find(|f| model::State::from_code(f.state).is_some_and(|s| s.usps() == state))
+            .map(|f| f.outline.iter().map(|p| p.iter().map(|r| r.iter().map(|x| [x[0].to_native(), x[1].to_native()]).collect()).collect()).collect())
+            .unwrap_or_default();
+        let not_before = if leave_after > 0 { leave_after } else { crate::screens::now_ms() } as f64;
+        Ok(TripAsk { start, ids, stores, points, minutes: f64::from(minutes.clamp(1, 120)), not_before, state, outline })
+    }
 
+    /// `trip`'s last step, under the lock: the answer, and the order kept for the cart.
+    pub fn trip_answer(&mut self, ask: &TripAsk, routed: &Routed) -> Result<Vec<u8>, String> {
+        let (plan, stores, start) = (&routed.plan, &ask.stores, ask.start);
+        let cart = &self.profile.cart;
+        let mut problems = plan.problems.clone();
+        if routed.leaves {
+            problems.push(format!("The driving route leaves {}", ask.state));
+        }
         let tz = plan.stops.first().and_then(|s| stores[&s.store_id].timezone.clone());
         let tz = tz.as_deref();
         let leave = match plan.leave_window {
@@ -146,7 +152,7 @@ impl Phone {
         };
         let mut o = Out::ok();
         o.f64(normalize::js::round(plan.drive_sec / 60.0)).f64(normalize::js::round(plan.drive_miles * 10.0) / 10.0);
-        o.u8(u8::from(plan.leave_window.is_some())).text(&leave).u8(u8::from(leaves));
+        o.u8(u8::from(plan.leave_window.is_some())).text(&leave).u8(u8::from(routed.leaves));
         // "No time today or tomorrow" is the leave line already.
         let shown: Vec<&String> = problems.iter().filter(|p| !p.starts_with("No time")).collect();
         o.u32(shown.len() as u32);
@@ -157,7 +163,8 @@ impl Phone {
         for s in &plan.stops {
             let st = &stores[&s.store_id];
             let tz = st.timezone.as_deref();
-            let line = cart.iter().find(|l| l.store_id == s.store_id).ok_or("a cart store with no items")?;
+            // The cart may have changed while the routing server was asked.
+            let city = cart.iter().find(|l| l.store_id == s.store_id).map_or("", |l| l.city.as_str());
             let closes = match s.closes_at {
                 Some(c) => format!(" · closes {}", time(c, tz)),
                 None if !s.hours_known => " · hours unknown".into(),
@@ -170,11 +177,11 @@ impl Phone {
                 time(s.arrive_at, tz),
                 time(s.done_at, tz)
             );
-            let p = at(s.store_id);
-            o.u32(s.store_id).text(&st.name).text(&line.city).f64(p.lat).f64(p.lon).text(&times);
+            let p = ask.at(s.store_id);
+            o.u32(s.store_id).text(&st.name).text(city).f64(p.lat).f64(p.lon).text(&times);
             o.text(&format!("https://www.google.com/maps/dir/?api=1&destination={},{}&travelmode=driving", p.lat, p.lon));
         }
-        let stops: Vec<(f64, f64)> = plan.order.iter().map(|id| (at(*id).lat, at(*id).lon)).collect();
+        let stops: Vec<(f64, f64)> = plan.order.iter().map(|id| (ask.at(*id).lat, ask.at(*id).lon)).collect();
         o.text(&maps_link((start.lat, start.lon), &stops));
         // Keep the order: stores not planned this time (done ones on a re-plan) go first, as they were visited.
         let mut order: Vec<u32> = self.cart_stores().into_iter().filter(|id| !plan.order.contains(id)).collect();
@@ -183,17 +190,55 @@ impl Phone {
         self.save_profile()?;
         Ok(o.finish())
     }
+}
+
+/// A route to plan (`Phone::trip_ask`): owned, so the routing server is asked with no lock held.
+pub struct TripAsk {
+    start: LatLon,
+    ids: Vec<u32>,
+    stores: HashMap<u32, TripStore>,
+    /// The start, then each store in `ids`' order.
+    points: Vec<LatLon>,
+    minutes: f64,
+    not_before: f64,
+    state: String,
+    /// The cart's state's outline, to see whether the route leaves it.
+    outline: Vec<Vec<Vec<[f64; 2]>>>,
+}
+
+/// The plan, with drive times from the routing server (`TripAsk::route`).
+pub struct Routed {
+    plan: Plan,
+    leaves: bool,
+}
+
+impl TripAsk {
+    fn at(&self, id: u32) -> LatLon {
+        self.ids.iter().position(|x| *x == id).map_or(self.start, |i| self.points[i + 1])
+    }
+
+    /// Asks the routing server for the drive times between the stops, plans the order, then asks for its line.
+    pub fn route(&self) -> Result<Routed, String> {
+        let index_of: HashMap<u32, usize> = self.ids.iter().enumerate().map(|(i, id)| (*id, i + 1)).collect();
+        let m = block_on(router()?.matrix(&self.points))?.map_err(|e| e.to_string())?;
+        let plan = plan_route(&self.ids, &self.stores, &m.sec, &m.miles, &index_of, self.minutes, self.not_before);
+        if plan.stops.is_empty() {
+            return Err("No road route reaches every store in the cart.".into());
+        }
+        let mut ordered = vec![self.start];
+        ordered.extend(plan.order.iter().map(|id| self.at(*id)));
+        // The route's line, only to see whether it leaves the state.
+        let line = block_on(router()?.route(&ordered))?.map(|r| r.line).unwrap_or_default();
+        Ok(Routed { leaves: self.leaves_state(&line), plan })
+    }
 
     /// Whether more than half a kilometre of a route's line is outside the state (`routesLeaveState`; border roads
     /// wobble). Measured by each piece of the line whose middle is outside the state's outline.
-    fn leaves_state(&self, line: &[[f64; 2]], state: &str) -> bool {
-        let Some(f) = self.files().find(|f| model::State::from_code(f.state).is_some_and(|s| s.usps() == state)) else { return false };
-        let polys: Vec<Vec<Vec<[f64; 2]>>> =
-            f.outline.iter().map(|p| p.iter().map(|r| r.iter().map(|x| [x[0].to_native(), x[1].to_native()]).collect()).collect()).collect();
-        if polys.is_empty() {
+    fn leaves_state(&self, line: &[[f64; 2]]) -> bool {
+        if self.outline.is_empty() {
             return false;
         }
-        let inside = |lon: f64, lat: f64| polys.iter().any(|p| search::in_shape(lon, lat, p));
+        let inside = |lon: f64, lat: f64| self.outline.iter().any(|p| search::in_shape(lon, lat, p));
         let outside: f64 = line
             .windows(2)
             .filter(|w| !inside((w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0))

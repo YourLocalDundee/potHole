@@ -8,6 +8,7 @@ use crate::wire::{In, Out};
 use model::State;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 /// A state file this build reads: `<ST>-v<format>.pack`. A file of another format is left for its own build.
@@ -38,7 +39,9 @@ pub(crate) struct Last {
 pub struct Phone {
     dir: PathBuf,
     files_dir: PathBuf,
-    states: Vec<Kept>,
+    /// Shared, so a search keeps reading its file while the lock is let go for the routing server, and an update
+    /// can swap the file in under it.
+    states: Vec<Arc<Kept>>,
     pub(crate) profile: Profile,
     pub(crate) last: Option<Last>,
 }
@@ -58,7 +61,7 @@ impl Phone {
         for st in State::all() {
             let path = dir.join(file_name(st));
             if path.exists() {
-                states.push(Kept { state: st, map: map(&path)? });
+                states.push(Arc::new(Kept { state: st, map: map(&path)? }));
             }
         }
         Ok(Phone { dir, files_dir: files_dir.to_owned(), states, profile: Profile::load(files_dir), last: None })
@@ -70,7 +73,7 @@ impl Phone {
 
     /// The state files on the phone.
     pub(crate) fn files(&self) -> impl Iterator<Item = &pack::ArchivedStateFile> {
-        self.states.iter().map(Kept::file)
+        self.states.iter().map(|k| k.file())
     }
 
     pub(crate) fn first_state(&self) -> Option<State> {
@@ -80,7 +83,7 @@ impl Phone {
     /// The last search's state file, else the first on the phone.
     pub(crate) fn file(&self) -> Option<&pack::ArchivedStateFile> {
         let st = self.last.as_ref().map(|l| l.state);
-        self.states.iter().find(|k| Some(k.state) == st).or(self.states.first()).map(Kept::file)
+        self.states.iter().find(|k| Some(k.state) == st).or(self.states.first()).map(|k| k.file())
     }
 
     /// The middle of the last search's area (its first centre).
@@ -104,7 +107,7 @@ impl Phone {
         std::fs::write(&tmp, &raw).map_err(|e| format!("{}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
         self.states.retain(|k| k.state != st);
-        self.states.push(Kept { state: st, map: map(&path)? });
+        self.states.push(Arc::new(Kept { state: st, map: map(&path)? }));
         Ok(st)
     }
 
@@ -141,22 +144,21 @@ impl Phone {
     /// with their counts (count, then each list's name and its choices: value, count and label); then the search's
     /// warnings (count, then each).
     pub fn search(&mut self, request: &[u8]) -> Result<Vec<u8>, String> {
-        let started = Instant::now();
-        let (st, result, square_miles) = self.query(request, None)?;
-        let took = started.elapsed().as_secs_f64() * 1000.0;
-        let answer = answer(&result, took, square_miles);
-        self.last = Some(Last { state: st, result });
-        Ok(answer)
+        let found = self.prepare(request, None)?.run()?;
+        Ok(self.searched(found))
     }
 
-    /// A saved request run again, with the sort, row limit and grouping an alert wants.
-    pub(crate) fn run(&self, request: &[u8], over: Option<(&str, usize, bool)>) -> Result<Value, String> {
-        Ok(self.query(request, over)?.1)
+    /// Keeps a search's result as the last one and gives its answer (`search`'s last step, under the lock).
+    pub fn searched(&mut self, found: Found) -> Vec<u8> {
+        let answer = answer(&found.result, found.ms, found.square_miles);
+        self.last = Some(Last { state: found.state, result: found.result });
+        answer
     }
 
-    /// Reads a search request and runs it: its state, the search API's result, and the area's square miles. The
-    /// settings (which price counts, deals you qualify for, your discounts) come from the phone's profile.
-    fn query(&self, request: &[u8], over: Option<(&str, usize, bool)>) -> Result<(State, Value, f64), String> {
+    /// Reads a search request and gets it ready to run: its state's file, the query with the phone's settings (which
+    /// price counts, deals you qualify for, your discounts) and the area's square miles. [`Prepared::run`] needs no
+    /// [`Phone`], so the lock is let go while it asks the routing server.
+    pub fn prepare(&self, request: &[u8], over: Option<(&str, usize, bool)>) -> Result<Prepared, String> {
         let mut r = In::new(request);
         let state = r.text()?;
         let kept = if state.is_empty() {
@@ -222,7 +224,6 @@ impl Phone {
             body["group"] = group.into();
         }
         let query: search::Query = serde_json::from_value(body).map_err(|e| e.to_string())?;
-        let result = search::search_with(kept.file(), &query, now_ms(), Some(&crate::roads::PhoneRoads)).map_err(|e| e.0)?;
         let square_miles = match &shapes {
             // A drive-time area's size isn't worked out.
             _ if minutes > 0.0 && nearest == 0 => f64::NAN,
@@ -230,7 +231,32 @@ impl Phone {
             None if miles > 0.0 && nearest == 0 => std::f64::consts::PI * miles * miles,
             None => f64::NAN,
         };
-        Ok((kept.state, result, square_miles))
+        Ok(Prepared { kept: Arc::clone(kept), query, square_miles })
+    }
+}
+
+/// A search ready to run (`Phone::prepare`).
+pub struct Prepared {
+    kept: Arc<Kept>,
+    query: search::Query,
+    square_miles: f64,
+}
+
+/// A search's result (`Prepared::run`).
+pub struct Found {
+    pub(crate) state: State,
+    pub(crate) result: Value,
+    ms: f64,
+    square_miles: f64,
+}
+
+impl Prepared {
+    /// Runs the search, asking the routing server for drive-time areas and drive minutes when it wants them.
+    pub fn run(&self) -> Result<Found, String> {
+        let started = Instant::now();
+        let result = search::search_with(self.kept.file(), &self.query, now_ms(), Some(&crate::roads::PhoneRoads)).map_err(|e| e.0)?;
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        Ok(Found { state: self.kept.state, result, ms, square_miles: self.square_miles })
     }
 }
 
@@ -429,7 +455,7 @@ mod tests {
         let mut req = Out::default();
         req.text("").u8(0).f64(36.8745).f64(-94.8775).f64(0.0).u32(0).u8(0).u32(2000).text("").text("drive").u32(0);
         req.f64(20.0).u8(1);
-        let (_, result, _) = phone.query(&req.finish(), None).unwrap();
+        let result = phone.prepare(&req.finish(), None).unwrap().run().unwrap().result;
         let items = result["items"].as_array().unwrap();
         let stores = result["stores"].as_array().unwrap();
         eprintln!("{} offers at {} stores; warnings {}", result["total"]["offers"], stores.len(), result["warnings"]);
