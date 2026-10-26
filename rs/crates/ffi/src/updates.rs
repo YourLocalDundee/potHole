@@ -75,6 +75,11 @@ struct Delta {
     sha256: String,
 }
 
+/// When the server built a state's newest file (ms; 0 when it doesn't say).
+fn built_ms(e: &Entry) -> i64 {
+    e.built_at.parse::<jiff::Timestamp>().map_or(0, |t| t.as_millisecond())
+}
+
 fn sha256(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
@@ -255,10 +260,7 @@ impl UpdateAsk {
         out.offered = index
             .states
             .iter()
-            .map(|(code, e)| {
-                let built = e.built_at.parse::<jiff::Timestamp>().map_or(0, |t| t.as_millisecond());
-                (code.clone(), e.seq, built, e.full.bytes)
-            })
+            .map(|(code, e)| (code.clone(), e.seq, built_ms(e), e.full.bytes))
             .collect();
         if index.format != pack::FORMAT_VERSION {
             out.note = format!("The server's state files are format {}; this app reads format {}. Update the app, or wait for the server.", index.format, pack::FORMAT_VERSION);
@@ -269,12 +271,16 @@ impl UpdateAsk {
         for (st, kept) in wanted {
             let from = kept.map_or(0, |k| k.file().seq.to_native());
             let mut g = Got { state: st, from, to: from, downloaded: 0, how: String::new(), file: None, swapped: false };
-            // A server whose numbers went back (its folder started over) is taken as newer: the whole file comes again.
+            // The same file only when the number and the build time agree: a server whose folder started over numbers
+            // from 1 again, so a different file can have the phone's number. Anything else comes as the whole file
+            // (`one` takes a delta only from the same number, and falls back when it doesn't give the listed file).
+            // packd writes the index's build time from the same instant as the file's, to the millisecond.
+            let same = |e: &Entry| e.seq == from && kept.is_some_and(|k| built_ms(e) == k.file().built_at.to_native());
             match index.states.get(st.usps()) {
                 None => g.how = format!("the server has no file for {st}"),
-                Some(e) if e.seq == from => g.how = "up to date".into(),
+                Some(e) if same(e) => g.how = "up to date".into(),
                 Some(e) if self.look => {
-                    let d = e.deltas.iter().find(|d| d.from == from && kept.is_some());
+                    let d = e.deltas.iter().find(|d| d.from == from && kept.is_some() && e.seq > from);
                     g.how = d.map_or_else(|| format!("{} to download (whole file)", mb(e.full.bytes)), |d| format!("{} to download", mb(d.bytes)));
                     g.to = e.seq;
                 }
@@ -315,7 +321,15 @@ impl UpdateAsk {
     /// One state's new file: the delta from the file the phone has when the server still has one, else the whole
     /// file. Gives the checked file's temporary path, the bytes downloaded, and how.
     fn one(&self, st: State, kept: Option<&Kept>, e: &Entry) -> Result<(PathBuf, u64, String), String> {
-        let delta = kept.and_then(|k| e.deltas.iter().find(|d| d.from == k.file().seq.to_native()).map(|d| (k, d)));
+        let delta = kept.and_then(|k| e.deltas.iter().find(|d| d.from == k.file().seq.to_native() && e.seq > d.from).map(|d| (k, d)));
+        match self.fetch_one(st, delta, e) {
+            // A delta that doesn't give the listed file started from another file with the same number: take the whole.
+            Err(err) if delta.is_some() && err.contains("isn't the one the server built") => self.fetch_one(st, None, e),
+            r => r,
+        }
+    }
+
+    fn fetch_one(&self, st: State, delta: Option<(&Kept, &Delta)>, e: &Entry) -> Result<(PathBuf, u64, String), String> {
         let (raw, bytes, how) = match delta {
             Some((k, d)) => {
                 progress(format!("{st}: downloading {}", mb(d.bytes)));
@@ -399,7 +413,8 @@ mod tests {
         let bytes = pack::aligned(base);
         let mut f: pack::StateFile = rkyv::deserialize::<_, rkyv::rancor::Error>(pack::open(&bytes).unwrap()).unwrap();
         f.seq = seq;
-        f.built_at += 3_600_000 * (seq - 1) as i64;
+        // Each file built at its own time, as packd's are (two builds with the same number differ by it).
+        f.built_at += 3_600_000 * (seq - 1) as i64 + (times * 1000.0) as i64;
         for p in f.prices.price.iter_mut().chain(f.prices.price_per_g.iter_mut()) {
             *p = (*p * times * 100.0).round() / 100.0;
         }
@@ -423,8 +438,10 @@ mod tests {
             std::fs::write(dir.join(&name), &d).unwrap();
             deltas.push(serde_json::json!({ "from": from, "file": format!("OK/{name}"), "bytes": d.len(), "sha256": sha256(&d) }));
         }
+        // As packd writes it: the file's own build time.
+        let built = jiff::Timestamp::from_millisecond(pack::open(&pack::aligned(newest)).unwrap().built_at.to_native()).unwrap().to_string();
         let index = serde_json::json!({ "format": pack::FORMAT_VERSION, "states": { "OK": {
-            "seq": seq, "builtAt": "2026-10-26T18:00:00.000Z", "refreshedAt": 0,
+            "seq": seq, "builtAt": built, "refreshedAt": 0,
             "full": { "file": format!("OK/full-{seq}.pack.zst"), "bytes": zst.len(), "sha256": sha256(&zst) },
             "packBytes": newest.len(), "packSha256": sha256(newest), "deltas": deltas, "kept": deltas_from,
         } } });
@@ -550,6 +567,12 @@ mod tests {
         let (_, _, got, _) = results(&new_phone.update(&Out::default().u8(1).u32(1).text("OK").finish()).unwrap());
         assert_eq!((got[0].1, got[0].4.as_str()), (0, "whole file"));
         assert_eq!(new_phone.files().count(), 1);
+
+        // A server that started over: its newest file has the number the phone's file has, but it's another file.
+        publish(server.path(), &[(seq0, &base), (s1, &f1), (s2, &refreshed(&base, seq0 + 2, 0.8))], &[s1, seq0]);
+        let (_, note, got, _) = results(&old.update(&[1, 0, 0, 0, 0]).unwrap());
+        assert!(note.is_empty(), "{note}");
+        assert_eq!(got[0].4, "whole file", "same number, another file");
 
         // A server with files of another format.
         let index = std::fs::read_to_string(server.path().join("index.json")).unwrap();
