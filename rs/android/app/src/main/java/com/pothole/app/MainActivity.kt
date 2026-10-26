@@ -28,7 +28,9 @@ import android.widget.Spinner
 import android.widget.TextView
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
@@ -60,6 +62,7 @@ class MainActivity : Activity() {
     private lateinit var miles: EditText
     private lateinit var nearest: EditText
     private lateinit var words: EditText
+    private lateinit var where: EditText
     private lateinit var size: EditText
     private lateinit var group: CheckBox
     private lateinit var onSale: CheckBox
@@ -107,6 +110,7 @@ class MainActivity : Activity() {
             addView(mapView, MATCH_PARENT, MATCH_PARENT)
             addView(draw, MATCH_PARENT, MATCH_PARENT)
         }
+        where = field("City, address or ZIP", "", InputType.TYPE_CLASS_TEXT)
         miles = field("Miles", "25", number)
         nearest = field("Or nearest N", "", InputType.TYPE_CLASS_NUMBER)
         size = field("Size g", "", number)
@@ -131,6 +135,11 @@ class MainActivity : Activity() {
             setPadding(pad, pad, pad, pad)
             fitsSystemWindows = true
             addView(status)
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(where, LinearLayout.LayoutParams(0, WRAP_CONTENT, 3f))
+                addView(button("Find") { findPlace() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            })
             addView(mapBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1.1f))
             addView(row(button("Pin") { setMode(Mode.PIN) }, button("Shape") { setMode(Mode.SHAPE) },
                 button("Freehand") { setMode(Mode.FREEHAND) }, button("Undo") { undo() }, button("Clear") { clearArea() }))
@@ -200,6 +209,41 @@ class MainActivity : Activity() {
             }
         }
         return true
+    }
+
+    /** Places matching the typed text, near the map's middle; the one picked moves the map there with a pin. */
+    private fun findPlace() {
+        val centre = map?.cameraPosition?.target
+        val w = WireOut().text(where.text.toString())
+        if (centre != null) w.u8(1).f64(centre.latitude).f64(centre.longitude) else w.u8(0)
+        val req = w.bytes()
+        status.text = "Finding…"
+        work.execute {
+            val found = readPlaces(Core.places(req))
+            runOnUiThread {
+                found.onSuccess { list ->
+                    if (list.isEmpty()) { status.text = "No place found"; return@onSuccess }
+                    status.text = ""
+                    AlertDialog.Builder(this).setTitle("Places").setItems(list.map { it.label }.toTypedArray()) { _, i -> goTo(list[i]) }
+                        .setNegativeButton("Cancel", null).show()
+                }.onFailure { status.text = "Couldn't look it up: ${it.message}" }
+            }
+        }
+    }
+
+    private fun goTo(p: Place) {
+        val m = map ?: return
+        remember()
+        if (!several.isChecked) shapes.clear()
+        pin = LatLng(p.lat, p.lon)
+        if (p.box.none { it.isNaN() }) {
+            val bounds = LatLngBounds.from(p.box[3], p.box[2], p.box[1], p.box[0])
+            m.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, 60))
+        } else {
+            m.animateCamera(CameraUpdateFactory.newLatLngZoom(pin!!, 11.0))
+        }
+        status.text = p.label
+        showArea()
     }
 
     /** Keeps the area as it is, for Undo. */

@@ -18,6 +18,9 @@ object Core {
     /** One search: the request [Search.request] writes, the answer [Search.read] reads. */
     @JvmStatic external fun search(request: ByteArray): ByteArray
 
+    /** Places matching typed text (Photon, or zippopotam.us for a ZIP), fetched by Rust ([readPlaces]). */
+    @JvmStatic external fun places(request: ByteArray): ByteArray
+
     /** A drawn outline ([ringRequest]) as one whole shape, crossings resolved and gaps filled ([readRing]). */
     @JvmStatic external fun shape(line: ByteArray): ByteArray
 

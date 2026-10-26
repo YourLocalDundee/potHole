@@ -8,6 +8,9 @@ publish.workspace = true
 model.workspace = true
 pack.workspace = true
 search.workspace = true
+normalize.workspace = true
+net.workspace = true
+tokio = { version = "1", features = ["rt"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 zstd = "0.13"
 memmap2 = "0.9"

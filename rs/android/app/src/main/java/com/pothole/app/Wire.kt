@@ -83,6 +83,15 @@ class Wants(
     val miles: Double, val nearest: Int, val group: Boolean, val text: String, val sort: String, val filters: Map<String, Filter>,
 )
 
+/** A place to jump to: a label, a point, and a box (west, south, east, north; NaN when none). */
+class Place(val label: String, val lat: Double, val lon: Double, val box: DoubleArray)
+
+fun readPlaces(answer: ByteArray): Result<List<Place>> {
+    val r = WireIn(answer)
+    r.error?.let { return Result.failure(Exception(it)) }
+    return Result.success(List(r.u32()) { Place(r.text(), r.f64(), r.f64(), doubleArrayOf(r.f64(), r.f64(), r.f64(), r.f64())) })
+}
+
 /** A ring Rust worked out (a whole shape or a pin's circle) with its square miles. */
 class Ring(val squareMiles: Double, val points: List<DoubleArray>)
 

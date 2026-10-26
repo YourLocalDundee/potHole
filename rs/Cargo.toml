@@ -23,3 +23,10 @@ route = { path = "crates/route" }
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# libpothole.so for the phone (rs/android/build.sh): smaller over faster, since it ships in the APK.
+[profile.phone]
+inherits = "release"
+lto = "fat"
+opt-level = "s"
+strip = true

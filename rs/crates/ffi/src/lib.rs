@@ -3,6 +3,7 @@
 //! the boundary.
 
 pub mod phone;
+pub mod place;
 pub mod wire;
 
 use jni::objects::{JByteArray, JClass, JString};
@@ -73,6 +74,14 @@ pub extern "system" fn Java_com_pothole_app_Core_search<'l>(mut env: JNIEnv<'l>,
         let request = request?;
         with_phone(|p| p.search(&request))
     });
+    give(&mut env, bytes)
+}
+
+/// `places(request)`: places matching typed text, from Photon or zippopotam.us (`place::places`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pothole_app_Core_places<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, request: JByteArray<'l>) -> jbyteArray {
+    let request = env.convert_byte_array(&request).map_err(|e| e.to_string());
+    let bytes = answer(|| place::places(&request?));
     give(&mut env, bytes)
 }
 
