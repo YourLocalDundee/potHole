@@ -154,29 +154,8 @@ class SettingsActivity : Activity() {
         }
     }
 
-    /** The server's states not on the phone, to add one. */
-    private fun addState() {
-        updateText.text = "Asking the server which states it has…"
-        Ui.work.execute {
-            val r = readUpdate(Core.update(updateRequest(false)))
-            val have = readStates(Core.states()).getOrDefault(emptyList()).map { it.state }.toSet()
-            runOnUiThread {
-                r.onFailure { updateText.text = it.message }.onSuccess { o ->
-                    val choices = o.offered.filter { it.state !in have }
-                    updateText.text = o.note
-                    if (!o.reached) return@onSuccess
-                    if (choices.isEmpty()) {
-                        updateText.text = "Every state the server has is on the phone already."
-                        return@onSuccess
-                    }
-                    val labels = choices.map { String.format(Locale.US, "%s (%.1f MB, data from %s)", it.state, it.bytes / 1e6, Ui.date(it.builtAt)) }
-                    AlertDialog.Builder(this).setTitle("Add a state")
-                        .setItems(labels.toTypedArray()) { _, i -> update(listOf(choices[i].state)) }
-                        .setNegativeButton("Cancel", null).show()
-                }
-            }
-        }
-    }
+    /** The server's states not on the phone, the one it's in first, to add one. */
+    private fun addState() = Updates.offerStates(this, { updateText.text = it }) { showStates(); showInfo(updateInfo()) }
 
     private fun saveServer() {
         showInfo(readUpdateInfo(Core.profile(WireOut().u8(22).text(server.text.toString()).bytes())))

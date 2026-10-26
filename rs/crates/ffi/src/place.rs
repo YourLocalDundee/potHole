@@ -130,10 +130,37 @@ pub fn places(request: &[u8]) -> Result<Vec<u8>, String> {
     Ok(o.finish())
 }
 
+/// The state a Photon reverse lookup names (its `state`, by full name or code); None when it's outside the US.
+pub fn state_in(body: &Value) -> Option<model::State> {
+    let name = body["features"][0]["properties"]["state"].as_str()?;
+    model::State::all().find(|s| s.name().eq_ignore_ascii_case(name)).or_else(|| model::State::parse(name))
+}
+
+/// `Core.stateAt`: the state a point is in (latitude, longitude), by Photon's reverse lookup, so a new phone can offer
+/// its own state first. The answer: its code, or "" when none was found.
+pub fn state_at(request: &[u8]) -> Result<Vec<u8>, String> {
+    let mut r = In::new(request);
+    let (lat, lon) = (r.f64()?, r.f64()?);
+    let url = format!("https://photon.komoot.io/reverse?lat={lat}&lon={lon}&lang=en");
+    let res = runtime()?.block_on(net()?.get(&url, Duration::from_millis(0))).map_err(|e| e.to_string())?;
+    let st = if res.ok() { res.json().ok().as_ref().and_then(state_in) } else { None };
+    let mut o = Out::ok();
+    o.text(st.map_or("", model::State::usps));
+    Ok(o.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn reverse_state() {
+        let body = json!({ "features": [{ "properties": { "state": "Oklahoma", "country": "United States" } }] });
+        assert_eq!(state_in(&body).map(model::State::usps), Some("OK"));
+        assert_eq!(state_in(&json!({ "features": [] })), None);
+        assert_eq!(state_in(&json!({ "features": [{ "properties": { "state": "Ontario" } }] })), None);
+    }
 
     #[test]
     fn urls_and_answers() {

@@ -217,7 +217,14 @@ impl Phone {
     pub fn update(&mut self, request: &[u8]) -> Result<Vec<u8>, String> {
         let fetched = self.update_ask(request)?.fetch();
         let done = self.update_done(fetched)?;
-        let alerts = if done.changed() { self.alerts_checked_count(&crate::screens::ran(self.saved_runs(false)))? } else { 0 };
+        let alerts = if done.changed() {
+            let n = self.alerts_checked_count(&crate::screens::ran(self.saved_runs(false)))?;
+            let measured = crate::trackers::measure(self.tracker_runs(&[]));
+            self.tracked(measured)?;
+            n
+        } else {
+            0
+        };
         Ok(self.update_answer(&done, alerts))
     }
 

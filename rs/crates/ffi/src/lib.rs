@@ -7,6 +7,7 @@ pub mod place;
 pub mod profile;
 pub mod roads;
 pub mod screens;
+pub mod trackers;
 pub mod trip_plan;
 pub mod updates;
 pub mod wire;
@@ -94,6 +95,14 @@ pub extern "system" fn Java_com_pothole_app_Core_places<'l>(mut env: JNIEnv<'l>,
     give(&mut env, bytes)
 }
 
+/// `stateAt(request)`: the state a point is in (`place::state_at`). Asks Photon: not on the UI thread.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pothole_app_Core_stateAt<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, request: JByteArray<'l>) -> jbyteArray {
+    let request = env.convert_byte_array(&request).map_err(|e| e.to_string());
+    let bytes = answer(|| place::state_at(&request?));
+    give(&mut env, bytes)
+}
+
 /// The other screens' calls on the phone (`screens`): `product`, `deals`, `reports` and `profile`.
 fn with_request(env: &mut JNIEnv, request: &JByteArray, f: impl FnOnce(&mut Phone, &[u8]) -> Result<Vec<u8>, String>) -> jbyteArray {
     let request = env.convert_byte_array(request).map_err(|e| e.to_string());
@@ -168,11 +177,45 @@ pub extern "system" fn Java_com_pothole_app_Core_update<'l>(mut env: JNIEnv<'l>,
         let done = with_phone(|p| p.update_done(fetched))?;
         let alerts = if done.changed() {
             let results = screens::ran(with_phone(|p| Ok(p.saved_runs(false)))?);
-            with_phone(|p| p.alerts_checked_count(&results))?
+            let n = with_phone(|p| p.alerts_checked_count(&results))?;
+            // The price trackers count today's numbers from the new files.
+            let measured = trackers::measure(with_phone(|p| Ok(p.tracker_runs(&[])))?);
+            with_phone(|p| p.tracked(measured))?;
+            n
         } else {
             0
         };
         with_phone(|p| Ok(p.update_answer(&done, alerts)))
+    });
+    give(&mut env, bytes)
+}
+
+/// `trackers(request)`: the price trackers (`trackers`). Making one, counting them again and listing a tracker's items
+/// run its searches, so not on the UI thread, and not holding the lock while they count.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pothole_app_Core_trackers<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, request: JByteArray<'l>) -> jbyteArray {
+    let request = env.convert_byte_array(&request).map_err(|e| e.to_string());
+    let bytes = answer(|| {
+        let request = request?;
+        match request.first() {
+            Some(2 | 6 | 8) => {
+                let ids = match request[0] {
+                    2 => vec![with_phone(|p| p.tracker_new(&request))?],
+                    8 => vec![with_phone(|p| p.tracker_add_store(&request))?],
+                    _ => vec![],
+                };
+                let measured = trackers::measure(with_phone(|p| Ok(p.tracker_runs(&ids)))?);
+                with_phone(|p| {
+                    p.tracked(measured)?;
+                    Ok(p.trackers_answer())
+                })
+            }
+            Some(7) => {
+                let (ask, baseline) = with_phone(|p| p.tracker_items_ask(&request))?;
+                Ok(trackers::tracker_items(ask, baseline))
+            }
+            _ => with_phone(|p| p.trackers_op(&request)),
+        }
     });
     give(&mut env, bytes)
 }

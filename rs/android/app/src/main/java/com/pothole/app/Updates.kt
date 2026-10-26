@@ -1,11 +1,23 @@
 package com.pothole.app
 
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.os.Build
+import java.util.Locale
 
 /** One state's result of an update: the sequence it had (0 for none) and has now, bytes downloaded, and how. */
 class StateResult(val state: String, val from: Long, val to: Long, val downloaded: Long, val how: String)
@@ -66,6 +78,77 @@ object Updates {
     fun open(context: Context) {
         if (answer(Core.states()).isFailure) Core.open(context.filesDir.path)
     }
+
+    /** The state the phone is in, when location is allowed and it has a fix; null otherwise. Off the screen's thread. */
+    private fun stateHere(context: Context): String? {
+        if (context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) return null
+        val lm = context.getSystemService(LocationManager::class.java)
+        val fix = lm.getProviders(true).mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }.maxByOrNull { it.time } ?: return null
+        return answer(Core.stateAt(WireOut().f64(fix.latitude).f64(fix.longitude).bytes())).map { it.text() }.getOrNull()?.ifEmpty { null }
+    }
+
+    /**
+     * Offers the server's states not on the phone, the one the phone is in first, and adds the one picked. [say] gets
+     * what to show while it asks and after; [done] runs on the screen's thread once a state is added.
+     */
+    fun offerStates(activity: Activity, say: (String) -> Unit, done: (UpdateOutcome) -> Unit = {}) {
+        say("Asking the server which states it has…")
+        Ui.work.execute {
+            val r = readUpdate(Core.update(updateRequest(false)))
+            val have = readStates(Core.states()).getOrDefault(emptyList()).map { it.state }.toSet()
+            val here = stateHere(activity)
+            activity.runOnUiThread {
+                r.onFailure { say(it.message ?: "") }.onSuccess { o ->
+                    if (!o.reached) return@onSuccess say(o.note)
+                    val choices = o.offered.filter { it.state !in have }.sortedBy { if (it.state == here) 0 else 1 }
+                    if (choices.isEmpty()) return@onSuccess say("Every state the server has is on the phone already.")
+                    say("")
+                    val labels = choices.map {
+                        String.format(Locale.US, "%s%s (%.1f MB, data from %s)", it.state, if (it.state == here) ", where you are" else "", it.bytes / 1e6, Ui.date(it.builtAt))
+                    }
+                    AlertDialog.Builder(activity).setTitle("Download a state")
+                        .setItems(labels.toTypedArray()) { _, i -> add(activity, choices[i].state, say, done) }
+                        .setNegativeButton("Cancel", null).show()
+                }
+            }
+        }
+    }
+
+    private fun add(activity: Activity, state: String, say: (String) -> Unit, done: (UpdateOutcome) -> Unit) {
+        say("Downloading $state…")
+        Ui.work.execute {
+            val r = readUpdate(Core.update(updateRequest(true, listOf(state))))
+            activity.runOnUiThread {
+                r.onFailure { say(it.message ?: "") }.onSuccess { o ->
+                    val s = o.results.firstOrNull { it.state == state }
+                    say(if (s != null && s.to > 0 && s.to != s.from) "$state downloaded (update #${s.to})." else o.note.ifEmpty { s?.how ?: "" })
+                    done(o)
+                }
+            }
+        }
+    }
+
+    /** Tells the phone about alerts an update raised in the background; a tap opens the Saved screen. */
+    fun notifyAlerts(context: Context, count: Int) {
+        if (count <= 0) return
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(ALERTS, "Price alerts", NotificationManager.IMPORTANCE_DEFAULT))
+        val open = PendingIntent.getActivity(context, 0, Intent(context, SavedActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+        nm.notify(
+            ALERTS_ID,
+            Notification.Builder(context, ALERTS)
+                .setSmallIcon(android.R.drawable.stat_notify_more)
+                .setContentTitle("$count new price alert${if (count == 1) "" else "s"}")
+                .setContentText("Your saved searches found something after the update.")
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .build(),
+        )
+    }
+
+    private const val ALERTS = "alerts"
+    private const val ALERTS_ID = 1
 }
 
 /** Runs an update in the background (`Core.update`), off the main thread. */
@@ -73,7 +156,7 @@ class UpdateJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Thread {
             Updates.open(this)
-            Core.update(updateRequest(true))
+            readUpdate(Core.update(updateRequest(true))).onSuccess { Updates.notifyAlerts(this, it.alerts) }
             jobFinished(params, false)
         }.start()
         return true

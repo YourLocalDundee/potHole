@@ -37,6 +37,8 @@ class ProductActivity : Activity() {
     /** The cheapest and the closest offer at the opened size, as Rust picked them (-1 for none). */
     private var cheapest = -1
     private var closest = -1
+    private var productName = ""
+    private var brandName = ""
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
@@ -49,7 +51,8 @@ class ProductActivity : Activity() {
         val history = text()
         val list = list(lines).apply { setOnItemClickListener { _, _, i, _ -> offers.getOrNull(i)?.let(::choose) } }
         setContentView(column(screens(), head, status,
-            row(button("Add the cheapest") { offers.getOrNull(cheapest)?.let(::add) }, button("Add the closest") { offers.getOrNull(closest)?.let(::add) })).apply {
+            row(button("Add the cheapest") { offers.getOrNull(cheapest)?.let(::add) }, button("Add the closest") { offers.getOrNull(closest)?.let(::add) }),
+            row(button("Track this product") { trackProduct(id) }, button("Track this brand") { trackBrand() })).apply {
             addView(history)
             addView(chart, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(120)))
             fill(list)
@@ -58,6 +61,8 @@ class ProductActivity : Activity() {
         val r = answer(Core.product(WireOut().i64(id).bytes())).getOrElse { status.text = it.message; return }
         val (name, brand, type, subtype, form, strain, thc) = List(7) { r.text() }
         val (store, city, link, _) = List(4) { r.text() }
+        productName = name
+        brandName = brand
         head.text = listOf(name, listOf(brand, type, subtype, form, strain, thc).filter { it.isNotEmpty() }.joinToString(" · "),
             "Opened from $store${if (city.isEmpty()) "" else ", $city"}", link).filter { it.isNotEmpty() }.joinToString("\n")
         cheapest = r.u32()
@@ -106,6 +111,15 @@ class ProductActivity : Activity() {
 
     private fun add(o: Offer) {
         status.text = addToCart(o.itemId, o.tier).fold({ "Added to the trip: ${o.size} at ${o.store}" }, { it.message })
+    }
+
+    /** A price tracker of this product at every store in its state, any size. */
+    private fun trackProduct(id: Long) = Track.make(this, "Track this product", productName, { status.text = it }) { it.u8(2).i64(id) }
+
+    /** A price tracker of the brand in every state on the phone. */
+    private fun trackBrand() {
+        if (brandName.isEmpty()) return run { status.text = "This listing doesn't say its brand" }
+        Track.make(this, "Track $brandName", brandName, { status.text = it }) { it.u8(3).text(brandName) }
     }
 
     /** A price over time as a step line: each price holds until the next change, then to now. */

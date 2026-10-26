@@ -2,7 +2,7 @@
 //! read in place. A file is checked once, when it's imported; after that it's opened without the check, so the app
 //! starts in milliseconds whatever the file's size.
 
-use crate::profile::Profile;
+use crate::profile::{Profile, Trackers};
 use crate::screens::now_ms;
 use crate::wire::{In, Out};
 use model::State;
@@ -44,6 +44,7 @@ pub struct Phone {
     /// can swap the file in under it.
     states: Vec<Arc<Kept>>,
     pub(crate) profile: Profile,
+    pub(crate) trackers: Trackers,
     pub(crate) last: Option<Last>,
 }
 
@@ -65,11 +66,15 @@ impl Phone {
                 states.push(Arc::new(Kept { state: st, map: map(&path)? }));
             }
         }
-        Ok(Phone { dir, files_dir: files_dir.to_owned(), states, profile: Profile::load(files_dir), last: None })
+        Ok(Phone { dir, files_dir: files_dir.to_owned(), states, profile: Profile::load(files_dir), trackers: Trackers::load(files_dir), last: None })
     }
 
     pub(crate) fn save_profile(&self) -> Result<(), String> {
         self.profile.save(&self.files_dir)
+    }
+
+    pub(crate) fn save_trackers(&self) -> Result<(), String> {
+        self.trackers.save(&self.files_dir)
     }
 
     /// The state files on the phone, shared (an update reads the one it starts from without the lock).
@@ -144,7 +149,7 @@ impl Phone {
     /// A search (`Core.search`). The request:
     /// - the state (empty for the first on the phone);
     /// - the area: 0 then a pin's latitude and longitude, or 1 then shapes (count, then each one's points as count
-    ///   and longitude, latitude pairs: the whole shapes `shape` gave);
+    ///   and longitude, latitude pairs: the whole shapes `shape` gave), or 2 for the whole state;
     /// - the miles around it, the nearest stores to take instead (0 for none), 1 to show each product once, the most rows
     ///   to give, typed text;
     /// - the sort ("" for cheapest per gram);
@@ -186,6 +191,16 @@ impl Phone {
             self.states.iter().find(|k| k.state.usps().eq_ignore_ascii_case(state)).ok_or_else(|| format!("{state} isn't downloaded"))?
         };
         let (area, shapes) = match r.u8()? {
+            // The whole state (a price tracker of stores, a product or a brand): its outline.
+            2 => {
+                let outline: Vec<Vec<Vec<[f64; 2]>>> = kept
+                    .file()
+                    .outline
+                    .iter()
+                    .map(|p| p.iter().map(|r| r.iter().map(|x| [x[0].to_native(), x[1].to_native()]).collect()).collect())
+                    .collect();
+                (serde_json::json!({ "type": "MultiPolygon", "coordinates": outline }), None)
+            }
             0 => {
                 let (lat, lon) = (r.f64()?, r.f64()?);
                 (serde_json::json!({ "type": "Point", "coordinates": [lon, lat] }), None)
@@ -200,6 +215,7 @@ impl Phone {
                 (serde_json::json!({ "type": "MultiPolygon", "coordinates": coords }), Some(polys))
             }
         };
+        let whole = area["type"] == "MultiPolygon" && shapes.is_none();
         let (miles, nearest, group, limit, q) = (r.f64()?, r.u32()?, r.u8()?, r.u32()?, r.text()?);
         let sort = r.text()?;
         let mut filters = serde_json::Map::new();
@@ -247,6 +263,7 @@ impl Phone {
             // A drive-time area's size isn't worked out.
             _ if minutes > 0.0 && nearest == 0 => f64::NAN,
             Some(polys) => polys.iter().map(|p| search::shape::square_miles(std::slice::from_ref(p))).sum(),
+            None if whole => f64::NAN,
             None if miles > 0.0 && nearest == 0 => std::f64::consts::PI * miles * miles,
             None => f64::NAN,
         };
@@ -276,6 +293,12 @@ impl Prepared {
         let result = search::search_with(self.kept.file(), &self.query, now_ms(), Some(&crate::roads::PhoneRoads)).map_err(|e| e.0)?;
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         Ok(Found { state: self.kept.state, result, ms, square_miles: self.square_miles })
+    }
+
+    /// Every offer it matches (`search::matches`), with the file they're in.
+    pub(crate) fn matches(&self) -> Result<(Arc<Kept>, Vec<search::Hit>), String> {
+        let hits = search::matches(self.kept.file(), &self.query, now_ms(), Some(&crate::roads::PhoneRoads)).map_err(|e| e.0)?;
+        Ok((Arc::clone(&self.kept), hits))
     }
 }
 

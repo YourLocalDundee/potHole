@@ -70,6 +70,8 @@ pub struct Filters {
     pub hide_flagged: Option<bool>,
     pub store_ids: Option<Vec<u32>>,
     pub exclude_store_ids: Option<Vec<u32>>,
+    /// Products by key (the merged key, or "item:<id>" for one with none): a price tracker's one product.
+    pub product_keys: Option<Vec<String>>,
     pub brands: Option<Vec<String>>,
     pub exclude_brands: Option<Vec<String>>,
     pub services: Option<Vec<String>>,
@@ -424,8 +426,32 @@ pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, Searc
     search_with(f, b, now, None)
 }
 
+/// One matching offer (`matches`): its price and item rows, its store's row, and the price that counts with its price
+/// per gram and per 100 mg THC.
+#[derive(Debug, Clone, Copy)]
+pub struct Hit {
+    pub price: u32,
+    pub item: u32,
+    pub store: u32,
+    pub eff: f64,
+    pub eff_ppg: Option<f64>,
+    pub eff_per100: Option<f64>,
+}
+
+/// Every offer a search matches, without sorting, grouping or the rows' JSON: what a price tracker counts.
+pub fn matches(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dyn Roads>) -> Result<Vec<Hit>, SearchError> {
+    let mut hits = Vec::new();
+    run(f, b, now, roads, Some(&mut hits))?;
+    Ok(hits)
+}
+
 /// `search` with the roads for drive-time areas, drive minutes and the Drive sort.
 pub fn search_with(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dyn Roads>) -> Result<Value, SearchError> {
+    run(f, b, now, roads, None)
+}
+
+/// The search; with `hits`, it stops once the matching offers are known and gives them there.
+fn run(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dyn Roads>, hits: Option<&mut Vec<Hit>>) -> Result<Value, SearchError> {
     // POTHOLE_SEARCH_TIMES=1 prints how long each step takes.
     let t0 = std::time::Instant::now();
     let timed = std::env::var_os("POTHOLE_SEARCH_TIMES").is_some();
@@ -640,6 +666,7 @@ pub fn search_with(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dy
     let services: Option<Vec<Service>> =
         fl.services.as_ref().filter(|x| !x.is_empty()).map(|x| x.iter().filter_map(|s| Service::from_text(s)).collect());
     let sizes: Option<Vec<Dec>> = fl.sizes_g.as_ref().filter(|x| !x.is_empty()).map(|x| x.iter().map(|s| Dec::stored(*s)).collect());
+    let product_keys = set(&fl.product_keys);
     let store_ids: Option<HashSet<u32>> = fl.store_ids.as_ref().filter(|x| !x.is_empty()).map(|x| x.iter().copied().collect());
     let exclude_ids: Option<HashSet<u32>> = fl.exclude_store_ids.as_ref().filter(|x| !x.is_empty()).map(|x| x.iter().copied().collect());
     let license_filter = fl.license.as_deref();
@@ -671,6 +698,13 @@ pub fn search_with(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dy
             }
             if brand_like.as_ref().is_some_and(|bl| !brand.is_some_and(|x| x.to_lowercase().contains(bl.as_str()))) {
                 continue;
+            }
+            if let Some(keys) = &product_keys {
+                let k = it.product_key[item].to_native();
+                let key = if k == NONE { format!("item:{}", it.id[item].to_native()) } else { strings.get(k).to_owned() };
+                if !keys.contains(&key) {
+                    continue;
+                }
             }
             if fl.infused.as_deref() == Some("only") && infused != Some(true) {
                 continue;
@@ -843,6 +877,13 @@ pub fn search_with(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dy
         }
     }
     let hit: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].fm.iter().all(|x| *x)).collect();
+    if let Some(out) = hits {
+        out.extend(hit.iter().map(|&i| {
+            let r = &rows[i];
+            Hit { price: r.price, item: r.item, store: stores[r.store].row, eff: r.eff, eff_ppg: r.eff_ppg, eff_per100: r.eff_per100 }
+        }));
+        return Ok(Value::Null);
+    }
 
     lap("before order");
     // ---- order: the sort, then item id and tier ----

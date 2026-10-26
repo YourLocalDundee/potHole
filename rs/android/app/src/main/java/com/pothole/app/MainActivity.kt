@@ -165,7 +165,7 @@ class MainActivity : Activity() {
             addView(row(type, sort))
             filtersButton = button("Filters") { chooseFilters() }
             addView(row(group, onSale, filtersButton, button("Search") { search() }))
-            addView(row(button("Save search") { saveSearch() }))
+            addView(row(button("Save search") { saveSearch() }, button("Track this area") { trackArea() }))
             addView(ListView(this@MainActivity).apply {
                 adapter = rows
                 setOnItemClickListener { _, _, i, _ -> shown.getOrNull(i)?.let(::rowChoices) }
@@ -227,7 +227,9 @@ class MainActivity : Activity() {
                         showFilterCount()
                         search()
                     }
-                    .setNegativeButton("Close", null).show()
+                    .setNegativeButton("Add to store list") { _, _ ->
+                        Track.addStore(this, id, hit.getStringProperty("name") ?: "The store") { status.text = it }
+                    }.show()
             }
         }
         return true
@@ -622,6 +624,15 @@ class MainActivity : Activity() {
         }.setNegativeButton("Cancel", null).show()
     }
 
+    /** A price tracker of the last search's area, with its filters. */
+    private fun trackArea() {
+        val req = lastRequest ?: run { status.text = "Search an area first, then track it"; return }
+        Track.make(this, "Track this area", words.text.toString().ifBlank { "This area" }, { status.text = it }) { w ->
+            w.u8(0).u32(req.size)
+            for (b in req) w.u8(b.toInt() and 0xFF)
+        }
+    }
+
     /** A saved search opened from the Saved screen. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -741,6 +752,10 @@ class MainActivity : Activity() {
             showStates(states, "opened in $ms ms")
             showLayers()
             reportFullyDrawn()
+            // A new phone: offer the state it's in to download.
+            if (states.getOrNull()?.isEmpty() == true) {
+                Updates.offerStates(this, { if (it.isNotEmpty()) status.text = it }) { showStates(readStates(Core.states()), "downloaded"); showLayers() }
+            }
         }
         // State files copied over USB into Android/data/com.pothole.app.next/files are taken in, then removed.
         val dropped = getExternalFilesDir(null)?.listFiles { f -> f.name.endsWith(".pack") || f.name.endsWith(".pack.zst") }

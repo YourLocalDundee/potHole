@@ -35,7 +35,9 @@ class ReportsActivity : Activity() {
         status = text()
         chart = Chart(this)
         lines = Ui.Lines(this)
-        setContentView(column(screens(), row(button("This state") { show(0) }, button("Whole US") { show(1) }), status).apply {
+        setContentView(column(screens(),
+            row(button("This state") { show(0) }, button("Whole US") { show(1) }, button("Price trackers") { startActivity(android.content.Intent(this, TrackersActivity::class.java)) }),
+            status).apply {
             addView(chart, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(160)))
             fill(list(lines))
         })

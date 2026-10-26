@@ -27,6 +27,9 @@ object Core {
     /** Places matching typed text (Photon, or zippopotam.us for a ZIP), fetched by Rust ([readPlaces]). */
     @JvmStatic external fun places(request: ByteArray): ByteArray
 
+    /** The state a point is in (latitude, longitude), from Photon's reverse lookup; "" when none. Off the screen's thread. */
+    @JvmStatic external fun stateAt(request: ByteArray): ByteArray
+
     /** A product page: the item, every store's price for it, look-alikes (`screens.rs`, `Phone::product`). */
     @JvmStatic external fun product(request: ByteArray): ByteArray
 
@@ -48,6 +51,10 @@ object Core {
 
     /** What the running update is doing ("" when none runs), as one text. Safe on the screen's thread. */
     @JvmStatic external fun updateProgress(): ByteArray
+
+    /** The price trackers (`trackers`): 1 list, 3 a page, 4 remove, 5 reset baseline; 2 make, 6 count again, 7 items, 8 add a
+     *  store to a list count prices, so call those off the screen's thread. */
+    @JvmStatic external fun trackers(request: ByteArray): ByteArray
 
     /** A drawn outline ([ringRequest]) as one whole shape, crossings resolved and gaps filled ([readRing]). */
     @JvmStatic external fun shape(line: ByteArray): ByteArray
