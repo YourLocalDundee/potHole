@@ -2,8 +2,11 @@
 //! read in place. A file is checked once, when it's imported; after that it's opened without the check, so the app
 //! starts in milliseconds whatever the file's size.
 
+use crate::profile::Profile;
+use crate::screens::now_ms;
 use crate::wire::{In, Out};
 use model::State;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -25,19 +28,25 @@ impl Kept {
     }
 }
 
+/// The last search: its state, the middle of its area and its whole result, for the product page's miles, the deals
+/// list and adding to the cart.
+pub(crate) struct Last {
+    pub(crate) state: State,
+    pub(crate) result: Value,
+}
+
 pub struct Phone {
     dir: PathBuf,
+    files_dir: PathBuf,
     states: Vec<Kept>,
+    pub(crate) profile: Profile,
+    pub(crate) last: Option<Last>,
 }
 
 fn map(path: &Path) -> Result<memmap2::Mmap, String> {
     let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     // Safety: the file is the app's own and is replaced by renaming a new one over it, never written in place.
     unsafe { memmap2::Mmap::map(&f) }.map_err(|e| format!("{}: {e}", path.display()))
-}
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
 impl Phone {
@@ -52,7 +61,32 @@ impl Phone {
                 states.push(Kept { state: st, map: map(&path)? });
             }
         }
-        Ok(Phone { dir, states })
+        Ok(Phone { dir, files_dir: files_dir.to_owned(), states, profile: Profile::load(files_dir), last: None })
+    }
+
+    pub(crate) fn save_profile(&self) -> Result<(), String> {
+        self.profile.save(&self.files_dir)
+    }
+
+    /// The state files on the phone.
+    pub(crate) fn files(&self) -> impl Iterator<Item = &pack::ArchivedStateFile> {
+        self.states.iter().map(Kept::file)
+    }
+
+    pub(crate) fn first_state(&self) -> Option<State> {
+        self.states.first().map(|k| k.state)
+    }
+
+    /// The last search's state file, else the first on the phone.
+    pub(crate) fn file(&self) -> Option<&pack::ArchivedStateFile> {
+        let st = self.last.as_ref().map(|l| l.state);
+        self.states.iter().find(|k| Some(k.state) == st).or(self.states.first()).map(Kept::file)
+    }
+
+    /// The middle of the last search's area (its first centre).
+    pub(crate) fn centre(&self) -> Option<(f64, f64)> {
+        let c = &self.last.as_ref()?.result["centers"][0];
+        Some((c["lat"].as_f64()?, c["lon"].as_f64()?))
     }
 
     /// Takes in a downloaded state file (zstd-compressed or not): checks it, then keeps it under its state's name,
@@ -98,12 +132,28 @@ impl Phone {
     ///
     /// The answer: offers, stores, the search's milliseconds and the area's square miles; the rows (count, then each
     /// one's name, brand, store, city, weight in grams, the size's label, price, the price that counts, its price per
-    /// gram, miles, source, the product's offers and stores, then its item id, store id, price before a sale, price
+    /// gram, miles, source, the product's offers and stores, then its item id, tier, store id, price before a sale, price
     /// after tax, typical price per gram nearby, trust (0 to 100), who can buy it, THC and its unit, stock (-1 when not
     /// said), the deal's reasons and the trust notes, each joined with "; "); the store pins (count, then each one's id, latitude,
     /// longitude, name, matches, colour as ARGB and label); then the filter choices with their counts (count, then each
     /// list's name and its choices: value, count and label).
-    pub fn search(&self, request: &[u8]) -> Result<Vec<u8>, String> {
+    pub fn search(&mut self, request: &[u8]) -> Result<Vec<u8>, String> {
+        let started = Instant::now();
+        let (st, result, square_miles) = self.query(request, None)?;
+        let took = started.elapsed().as_secs_f64() * 1000.0;
+        let answer = answer(&result, took, square_miles);
+        self.last = Some(Last { state: st, result });
+        Ok(answer)
+    }
+
+    /// A saved request run again, with the sort, row limit and grouping an alert wants.
+    pub(crate) fn run(&self, request: &[u8], over: Option<(&str, usize, bool)>) -> Result<Value, String> {
+        Ok(self.query(request, over)?.1)
+    }
+
+    /// Reads a search request and runs it: its state, the search API's result, and the area's square miles. The
+    /// settings (which price counts, deals you qualify for, your discounts) come from the phone's profile.
+    fn query(&self, request: &[u8], over: Option<(&str, usize, bool)>) -> Result<(State, Value, f64), String> {
         let mut r = In::new(request);
         let state = r.text()?;
         let kept = if state.is_empty() {
@@ -141,7 +191,13 @@ impl Phone {
             };
             filters.insert(name, value);
         }
-        let body = serde_json::json!({
+        let settings = &self.profile.settings;
+        let discounts: Vec<Value> = settings
+            .discounts
+            .iter()
+            .map(|d| serde_json::json!({ "storeId": d.store_id, "brand": d.brand, "pct": d.pct }))
+            .collect();
+        let mut body = serde_json::json!({
             "area": area,
             "travelMiles": if nearest > 0 { 0.0 } else { miles },
             "nearest": (nearest > 0).then_some(nearest),
@@ -150,16 +206,29 @@ impl Phone {
             "q": (!q.is_empty()).then_some(q),
             "sort": if sort.is_empty() { "price_per_g" } else { sort },
             "filters": filters,
+            "priceBasis": settings.price_basis,
+            "eligibility": settings.eligibility,
+            "discounts": discounts,
         });
+        if let Some((sort, limit, group)) = over {
+            body["sort"] = sort.into();
+            body["limit"] = limit.into();
+            body["group"] = group.into();
+        }
         let query: search::Query = serde_json::from_value(body).map_err(|e| e.to_string())?;
-        let started = Instant::now();
         let result = search::search(kept.file(), &query, now_ms()).map_err(|e| e.0)?;
-        let took = started.elapsed().as_secs_f64() * 1000.0;
         let square_miles = match &shapes {
             Some(polys) => polys.iter().map(|p| search::shape::square_miles(std::slice::from_ref(p))).sum(),
             None if miles > 0.0 && nearest == 0 => std::f64::consts::PI * miles * miles,
             None => f64::NAN,
         };
+        Ok((kept.state, result, square_miles))
+    }
+}
+
+/// A search's answer for the screen (see `Phone::search`).
+fn answer(result: &Value, took: f64, square_miles: f64) -> Vec<u8> {
+    {
         let items = result["items"].as_array().map_or(&[][..], Vec::as_slice);
         let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_owned();
         let num = |v: &serde_json::Value| v.as_f64().unwrap_or(f64::NAN);
@@ -175,7 +244,7 @@ impl Phone {
             o.f64(num(&it["effPricePerG"])).f64(num(&it["miles"])).text(&text(&it["source"]));
             o.u32(it["groupOffers"].as_u64().unwrap_or(0) as u32).u32(it["groupStores"].as_u64().unwrap_or(0) as u32);
             let joined = |v: &serde_json::Value| v.as_array().map_or(String::new(), |a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; "));
-            o.i64(it["id"].as_i64().unwrap_or(0)).u32(it["storeId"].as_u64().unwrap_or(0) as u32);
+            o.i64(it["id"].as_i64().unwrap_or(0)).u32(it["tier"].as_u64().unwrap_or(0) as u32).u32(it["storeId"].as_u64().unwrap_or(0) as u32);
             o.f64(num(&it["originalPrice"])).f64(num(&it["afterTax"])).f64(num(&it["typicalPricePerG"])).f64(num(&it["confidence"]));
             o.text(&text(&it["licenseType"])).f64(num(&it["thc"])).text(&text(&it["thcUnit"])).i64(it["stock"].as_i64().unwrap_or(-1));
             o.text(&joined(&it["dealReasons"])).text(&joined(&it["confidenceNotes"]));
@@ -202,7 +271,7 @@ impl Phone {
                 o.text(&text(&f["value"])).u32(f["count"].as_u64().unwrap_or(0) as u32).text(&text(&f["label"]));
             }
         }
-        Ok(o.finish())
+        o.finish()
     }
 }
 
@@ -256,7 +325,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut phone = Phone::open(dir.path()).unwrap();
         let st = phone.import(Path::new(&file)).unwrap();
-        let phone = Phone::open(dir.path()).unwrap();
+        let mut phone = Phone::open(dir.path()).unwrap();
         assert_eq!(phone.states.len(), 1);
         let mut req = Out::default();
         req.text(st.usps()).u8(0).f64(36.154).f64(-95.9928).f64(25.0).u32(0).u8(1).u32(5).text("blue dream");
@@ -267,6 +336,72 @@ mod tests {
         let (offers, stores, ms, _sq, rows) = (a.u32().unwrap(), a.u32().unwrap(), a.f64().unwrap(), a.f64().unwrap(), a.u32().unwrap());
         eprintln!("{offers} offers at {stores} stores in {ms:.1} ms, {rows} rows; first: {}", a.text().unwrap());
         assert!(rows > 0 && rows <= 5);
+    }
+
+    /// Every screen's call on a real state file (`POTHOLE_TEST_PACK`): the product page, the deals list, the Reports
+    /// screen, the cart, a saved search with an alert, and a finished trip.
+    #[test]
+    fn screens_on_a_real_file() {
+        let Some(file) = std::env::var_os("POTHOLE_TEST_PACK") else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let mut phone = Phone::open(dir.path()).unwrap();
+        phone.import(Path::new(&file)).unwrap();
+        let mut req = Out::default();
+        req.text("").u8(0).f64(36.154).f64(-95.9928).f64(25.0).u32(0).u8(0).u32(20).text("blue dream").text("").u32(0);
+        let req = req.finish();
+        let a_bytes = phone.search(&req).unwrap();
+        let mut a = In::new(&a_bytes).skip_ok();
+        let (offers, _, _, _, rows) = (a.u32().unwrap(), a.u32().unwrap(), a.f64().unwrap(), a.f64().unwrap(), a.u32().unwrap());
+        assert!(rows > 0);
+        for _ in 0..4 {
+            a.text().unwrap();
+        }
+        a.f64().unwrap();
+        a.text().unwrap();
+        for _ in 0..4 {
+            a.f64().unwrap();
+        }
+        a.text().unwrap();
+        a.u32().unwrap();
+        a.u32().unwrap();
+        let (item, tier) = (a.i64().unwrap(), a.u32().unwrap());
+
+        let p_bytes = phone.product(&Out::default().i64(item).finish()).unwrap();
+        let mut p = In::new(&p_bytes).skip_ok();
+        let name = p.text().unwrap().to_owned();
+        for _ in 0..10 {
+            p.text().unwrap();
+        }
+        let same = p.u32().unwrap();
+        eprintln!("{offers} offers; product {name}: {same} offers of it");
+        assert!(same >= 1);
+
+        let d_bytes = phone.deals(&Out::default().text("").u32(0).u8(0).finish()).unwrap();
+        let mut d = In::new(&d_bytes).skip_ok();
+        eprintln!("deals: {} at {} stores", d.u32().unwrap(), d.u32().unwrap());
+        let r_bytes = phone.reports(&Out::default().u8(0).finish()).unwrap();
+        let mut r = In::new(&r_bytes).skip_ok();
+        assert_eq!(r.text().unwrap(), "OK");
+
+        let cart = phone.profile_op(&Out::default().u8(3).i64(item).u32(tier).finish()).unwrap();
+        let mut c = In::new(&cart).skip_ok();
+        assert_eq!(c.u32().unwrap(), 1, "one store in the cart");
+        let mut save = Out::default();
+        save.u8(8).text("Blue dream near Tulsa").u32(req.len() as u32);
+        for b in &req {
+            save.u8(*b);
+        }
+        save.text("new_low").f64(0.0);
+        phone.profile_op(&save.finish()).unwrap();
+        // The first check sets the best; nothing new yet.
+        let n_bytes = phone.profile_op(&[12]).unwrap();
+        let mut n = In::new(&n_bytes).skip_ok();
+        assert_eq!(n.u32().unwrap(), 0);
+        let t_bytes = phone.profile_op(&[15]).unwrap();
+        let mut t = In::new(&t_bytes).skip_ok();
+        assert_eq!(t.u32().unwrap(), 1, "one trip");
+        // The profile was written and reads back.
+        assert_eq!(crate::profile::Profile::load(dir.path()).trips.len(), 1);
     }
 
     #[test]

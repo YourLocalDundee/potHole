@@ -4,6 +4,8 @@
 
 pub mod phone;
 pub mod place;
+pub mod profile;
+pub mod screens;
 pub mod wire;
 
 use jni::objects::{JByteArray, JClass, JString};
@@ -83,6 +85,36 @@ pub extern "system" fn Java_com_pothole_app_Core_places<'l>(mut env: JNIEnv<'l>,
     let request = env.convert_byte_array(&request).map_err(|e| e.to_string());
     let bytes = answer(|| place::places(&request?));
     give(&mut env, bytes)
+}
+
+/// The other screens' calls on the phone (`screens`): `product`, `deals`, `reports` and `profile`.
+fn with_request(env: &mut JNIEnv, request: &JByteArray, f: impl FnOnce(&mut Phone, &[u8]) -> Result<Vec<u8>, String>) -> jbyteArray {
+    let request = env.convert_byte_array(request).map_err(|e| e.to_string());
+    let bytes = answer(|| {
+        let request = request?;
+        with_phone(|p| f(p, &request))
+    });
+    give(env, bytes)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pothole_app_Core_product<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, request: JByteArray<'l>) -> jbyteArray {
+    with_request(&mut env, &request, |p, r| p.product(r))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pothole_app_Core_deals<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, request: JByteArray<'l>) -> jbyteArray {
+    with_request(&mut env, &request, |p, r| p.deals(r))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pothole_app_Core_reports<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, request: JByteArray<'l>) -> jbyteArray {
+    with_request(&mut env, &request, |p, r| p.reports(r))
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pothole_app_Core_profile<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, request: JByteArray<'l>) -> jbyteArray {
+    with_request(&mut env, &request, |p, r| p.profile_op(r))
 }
 
 /// `shape(line)`: a drawn outline as one whole shape (`phone::shape`).

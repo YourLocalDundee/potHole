@@ -46,8 +46,8 @@ impl Out {
         self
     }
 
-    pub fn finish(self) -> Vec<u8> {
-        self.0
+    pub fn finish(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.0)
     }
 }
 
@@ -72,8 +72,19 @@ impl<'a> In<'a> {
         Ok(self.take(1)?[0])
     }
 
+    /// Past an answer's first byte, which must say it's an answer (tests).
+    #[cfg(test)]
+    pub fn skip_ok(mut self) -> Self {
+        assert_eq!(self.u8(), Ok(0), "an error answer");
+        self
+    }
+
     pub fn u32(&mut self) -> Result<u32, String> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+
+    pub fn i64(&mut self) -> Result<i64, String> {
+        Ok(i64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
 
     pub fn f64(&mut self) -> Result<f64, String> {
