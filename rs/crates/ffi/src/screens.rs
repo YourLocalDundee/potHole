@@ -399,6 +399,7 @@ impl Phone {
     ///   searches (count, then id, name, alert, drop percent, last best, created); 10 remove one (id); 11 one's request.
     /// - 12 check the alerts now; 13 the alerts (count, then kind, title, body, time); 14 clear them.
     /// - 19 the digest: 0 for the day, 1 for the week (`digest`).
+    /// - 21 the state updates' server and when they ran (`updates_answer`); 22 set the server (empty for minime's).
     /// - 15 finish the trip (the cart becomes a trip); 16 the trips (`trips_answer`); 17 set what was paid at a stop
     ///   (trip, stop, amount, or NaN to clear); 18 add a receipt photo to a trip (trip, its file's path).
     pub fn profile_op(&mut self, request: &[u8]) -> Result<Vec<u8>, String> {
@@ -542,6 +543,12 @@ impl Phone {
                 }
                 self.save_profile()?;
                 self.trips_answer()
+            }
+            21 => self.updates_answer(),
+            22 => {
+                self.profile.updates.url = r.text()?.trim().to_owned();
+                self.save_profile()?;
+                self.updates_answer()
             }
             19 => {
                 let weekly = r.u8()? == 1;
@@ -741,11 +748,17 @@ impl Phone {
     /// Op 12's answer once the saved searches have run (`ran`): the alerts raised, kept with the profile; gives how
     /// many.
     pub fn alerts_checked(&mut self, results: &HashMap<u32, Value>) -> Result<Vec<u8>, String> {
-        let n = self.check_alerts(results);
-        self.save_profile()?;
+        let n = self.alerts_checked_count(results)?;
         let mut o = Out::ok();
         o.u32(n);
         Ok(o.finish())
+    }
+
+    /// `alerts_checked` as a count, for after an update.
+    pub fn alerts_checked_count(&mut self, results: &HashMap<u32, Value>) -> Result<u32, String> {
+        let n = self.check_alerts(results);
+        self.save_profile()?;
+        Ok(n)
     }
 
     /// Each saved search with an alert, run again (`checkAlerts`): a new low, a drop of its percent, new matches, or

@@ -8,6 +8,7 @@ pub mod profile;
 pub mod roads;
 pub mod screens;
 pub mod trip_plan;
+pub mod updates;
 pub mod wire;
 
 use jni::objects::{JByteArray, JClass, JString};
@@ -152,6 +153,36 @@ pub extern "system" fn Java_com_pothole_app_Core_trip<'l>(mut env: JNIEnv<'l>, _
         with_phone(|p| p.trip_answer(&ask, &routed))
     });
     give(&mut env, bytes)
+}
+
+/// `update(request)`: brings the phone's state files up to date from the server, or adds states
+/// (`updates`, `Phone::update_answer`); then the saved searches' alerts run again. Downloads, so not on the UI thread,
+/// and not holding the lock while it waits.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pothole_app_Core_update<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, request: JByteArray<'l>) -> jbyteArray {
+    let request = env.convert_byte_array(&request).map_err(|e| e.to_string());
+    let bytes = answer(|| {
+        let request = request?;
+        let ask = with_phone(|p| p.update_ask(&request))?;
+        let fetched = ask.fetch();
+        let done = with_phone(|p| p.update_done(fetched))?;
+        let alerts = if done.changed() {
+            let results = screens::ran(with_phone(|p| Ok(p.saved_runs(false)))?);
+            with_phone(|p| p.alerts_checked_count(&results))?
+        } else {
+            0
+        };
+        with_phone(|p| Ok(p.update_answer(&done, alerts)))
+    });
+    give(&mut env, bytes)
+}
+
+/// `updateProgress()`: what the running update is doing ("" when none runs), as text. Needs no lock.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pothole_app_Core_updateProgress<'l>(mut env: JNIEnv<'l>, _: JClass<'l>) -> jbyteArray {
+    let mut o = Out::ok();
+    o.text(&updates::progress_text());
+    give(&mut env, o.finish())
 }
 
 /// `layers()`: the state's outline and cameras for the map (`Phone::layers`).

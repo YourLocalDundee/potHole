@@ -232,7 +232,7 @@ impl Net {
         }
     }
 
-    async fn send_once(&self, client: usize, url: &str, body: &Body<'_>, headers: &[(&str, &str)], follow: bool) -> Result<Response> {
+    async fn send_once(&self, client: usize, url: &str, body: &Body<'_>, headers: &[(&str, &str)], follow: bool, timeout: Option<Duration>) -> Result<Response> {
         let (name, c) = &self.clients[client];
         let mut req = match body {
             Body::None => c.get(url),
@@ -243,6 +243,9 @@ impl Net {
         };
         if !follow {
             req = req.redirect(wreq::redirect::Policy::none());
+        }
+        if let Some(t) = timeout {
+            req = req.timeout(t);
         }
         req = req.header("user-agent", USER_AGENT);
         for (k, v) in headers {
@@ -271,7 +274,7 @@ impl Net {
     async fn fallback(&self, url: &str, body: &Body<'_>, headers: &[(&str, &str)], follow: bool) -> Result<Response> {
         let mut last = None;
         for i in self.order(url) {
-            match self.send_once(i, url, body, headers, follow).await {
+            match self.send_once(i, url, body, headers, follow, None).await {
                 Ok(r) if r.is_challenge() => last = Some(Ok(r)),
                 Ok(r) => {
                     self.answered_by.lock().unwrap().insert(host_of(url), i);
@@ -320,6 +323,12 @@ impl Net {
         self.request(url, Body::None, &[], delay).await
     }
 
+    /// A large file (a phone's state file): the first client, no pacing or retries, and `timeout` for the whole of it
+    /// rather than the usual 90 seconds.
+    pub async fn download(&self, url: &str, timeout: Duration) -> Result<Response> {
+        self.send_once(0, url, &Body::None, &[], true, Some(timeout)).await
+    }
+
     pub async fn post_json(&self, url: &str, body: &serde_json::Value, headers: &[(&str, &str)], delay: Duration) -> Result<Response> {
         self.request(url, Body::Json(body), headers, delay).await
     }
@@ -327,7 +336,7 @@ impl Net {
     /// One request with one named client: no pacing, fallback or retries. For checking which clients a site answers.
     pub async fn probe(&self, client: &str, url: &str, body: Body<'_>, headers: &[(&str, &str)]) -> Result<Response> {
         let i = self.clients.iter().position(|(n, _)| *n == client).expect("a name from client_names");
-        self.send_once(i, url, &body, headers, true).await
+        self.send_once(i, url, &body, headers, true, None).await
     }
 }
 

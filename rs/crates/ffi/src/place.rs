@@ -15,7 +15,7 @@ pub struct Place {
     pub bbox: [f64; 4],
 }
 
-fn net() -> Result<&'static net::Net, String> {
+pub(crate) fn net() -> Result<&'static net::Net, String> {
     static NET: OnceLock<Result<net::Net, String>> = OnceLock::new();
     NET.get_or_init(|| net::Net::new().map_err(|e| e.to_string())).as_ref().map_err(Clone::clone)
 }

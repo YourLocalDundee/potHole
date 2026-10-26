@@ -4,6 +4,8 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
 import android.widget.ArrayAdapter
@@ -22,8 +24,9 @@ import java.util.Locale
 
 /**
  * Settings and state downloads (`SettingsView`, `DataView`): which price counts, deals you qualify for and your own
- * discounts, which every search then uses; and the states on the phone with their age and size. Downloads from minime,
- * the Update now button and its timer come with milestone 12; until then a state file is loaded by hand.
+ * discounts, which every search then uses; and the states on the phone with their age and size, Update now with a timer
+ * counting down to the next update on its own (then what the running one is doing), Add a state, the server they come
+ * from, and Load a state file by hand. Rust downloads, checks and swaps the files (`Core.update`).
  */
 class SettingsActivity : Activity() {
     private val bases = listOf("best" to "Best: sale price, my discounts and deals I qualify for", "sale" to "The menu's price", "regular" to "Regular price (ignore sales)")
@@ -37,7 +40,18 @@ class SettingsActivity : Activity() {
     private lateinit var discountsText: android.widget.TextView
     private lateinit var statesText: android.widget.TextView
     private lateinit var status: android.widget.TextView
+    private lateinit var timerText: android.widget.TextView
+    private lateinit var updateText: android.widget.TextView
+    private lateinit var server: EditText
     private var discounts = mutableListOf<Discount>()
+    private var info: UpdateInfo? = null
+    private val ticks = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() {
+            showTimer()
+            ticks.postDelayed(this, 1000)
+        }
+    }
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
@@ -46,6 +60,9 @@ class SettingsActivity : Activity() {
         discountsText = text()
         statesText = text()
         status = text()
+        timerText = text()
+        updateText = text()
+        server = EditText(this).apply { inputType = InputType.TYPE_TEXT_VARIATION_URI; textSize = 14f }
         val body = column(
             text("Which price counts", 16f), basis,
             text("Deals I qualify for", 16f), *boxes.toTypedArray(),
@@ -53,14 +70,118 @@ class SettingsActivity : Activity() {
             row(button("Add a discount") { addDiscount() }, button("Remove all") { discounts.clear(); showDiscounts() }),
             button("Save settings") { save() }, status,
             text("States on this phone", 16f), statesText,
-            row(button("Load a state file") { pick() }),
-            text("Updates from minime (the Update now button and its timer) come with the next part of the plan; state files load by hand until then."),
+            row(button("Update now") { update(emptyList()) }, button("Add a state") { addState() }),
+            timerText, updateText,
+            text("Updates from"), server,
+            row(button("Save server") { saveServer() }, button("Load a state file") { pick() }),
         )
         // The page scrolls under the screens bar; only the outer column takes the system bars' room.
         body.fitsSystemWindows = false
         setContentView(column(screens()).apply { addView(ScrollView(this@SettingsActivity).apply { addView(body) }) })
         read(Core.profile(WireOut().u8(1).bytes()))
         showStates()
+        showInfo(updateInfo())
+    }
+
+    override fun onResume() {
+        super.onResume()
+        ticks.post(tick)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        ticks.removeCallbacks(tick)
+    }
+
+    private fun showInfo(r: Result<UpdateInfo>) {
+        val i = r.getOrElse { updateText.text = it.message; return }
+        info = i
+        server.hint = i.minime
+        if (!server.hasFocus()) server.setText(i.url)
+        updateText.text = when {
+            i.lastCheck == 0L -> "Not updated from the server yet."
+            i.note.isNotEmpty() -> "Last try ${ago(i.lastCheck)}: ${i.note}" + if (i.lastOk > 0) "\nLast reached the server ${ago(i.lastOk)}." else ""
+            else -> "Last updated ${ago(i.lastCheck)}."
+        }
+        showTimer()
+    }
+
+    /** Counts down to the next update on its own, or says what the running one is doing. */
+    private fun showTimer() {
+        val doing = updateProgress()
+        val i = info
+        timerText.text = when {
+            doing.isNotEmpty() -> "Updating: $doing…"
+            i == null -> ""
+            else -> {
+                val left = (i.next - System.currentTimeMillis()) / 1000
+                if (i.lastCheck == 0L || left <= 0) "Next update on its own: as soon as the phone has a network"
+                else String.format(Locale.US, "Next update on its own in %d:%02d:%02d", left / 3600, left / 60 % 60, left % 60)
+            }
+        }
+    }
+
+    private fun ago(ms: Long): String {
+        val min = (System.currentTimeMillis() - ms) / 60_000
+        return when {
+            min < 1 -> "just now"
+            min < 60 -> "$min min ago"
+            min < 48 * 60 -> "${min / 60} h ago"
+            else -> "${min / 1440} days ago"
+        }
+    }
+
+    /** Updates every state on the phone, adding [add]; then shows what came of each. */
+    private fun update(add: List<String>) {
+        updateText.text = "Updating…"
+        Ui.work.execute {
+            val r = readUpdate(Core.update(updateRequest(true, add)))
+            runOnUiThread {
+                r.onFailure { updateText.text = it.message }.onSuccess { o ->
+                    showStates()
+                    showInfo(updateInfo())
+                    val lines = o.results.map { s ->
+                        when {
+                            s.to != s.from -> String.format(Locale.US, "%s: update #%d to #%d, %s (%.1f MB)", s.state, s.from, s.to, s.how, s.downloaded / 1e6)
+                            else -> "${s.state}: ${s.how}"
+                        }
+                    }
+                    val head = if (!o.reached || o.note.isNotEmpty()) o.note else if (o.results.isEmpty()) "No states on the phone to update." else "Updated."
+                    updateText.text = (listOf(head) + lines).joinToString("\n") +
+                        if (o.alerts > 0) "\n${o.alerts} new alert${if (o.alerts == 1) "" else "s"} on the Saved screen." else ""
+                }
+            }
+        }
+    }
+
+    /** The server's states not on the phone, to add one. */
+    private fun addState() {
+        updateText.text = "Asking the server which states it has…"
+        Ui.work.execute {
+            val r = readUpdate(Core.update(updateRequest(false)))
+            val have = readStates(Core.states()).getOrDefault(emptyList()).map { it.state }.toSet()
+            runOnUiThread {
+                r.onFailure { updateText.text = it.message }.onSuccess { o ->
+                    val choices = o.offered.filter { it.state !in have }
+                    updateText.text = o.note
+                    if (!o.reached) return@onSuccess
+                    if (choices.isEmpty()) {
+                        updateText.text = "Every state the server has is on the phone already."
+                        return@onSuccess
+                    }
+                    val labels = choices.map { String.format(Locale.US, "%s (%.1f MB, data from %s)", it.state, it.bytes / 1e6, Ui.date(it.builtAt)) }
+                    AlertDialog.Builder(this).setTitle("Add a state")
+                        .setItems(labels.toTypedArray()) { _, i -> update(listOf(choices[i].state)) }
+                        .setNegativeButton("Cancel", null).show()
+                }
+            }
+        }
+    }
+
+    private fun saveServer() {
+        showInfo(readUpdateInfo(Core.profile(WireOut().u8(22).text(server.text.toString()).bytes())))
+        server.clearFocus()
+        status.text = if (server.text.isBlank()) "Updates come from minime." else "Updates come from ${server.text}."
     }
 
     private fun read(bytes: ByteArray) {

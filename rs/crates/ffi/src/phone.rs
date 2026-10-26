@@ -12,17 +12,17 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// A state file this build reads: `<ST>-v<format>.pack`. A file of another format is left for its own build.
-fn file_name(st: State) -> String {
+pub(crate) fn file_name(st: State) -> String {
     format!("{}-v{}.pack", st.usps(), pack::FORMAT_VERSION)
 }
 
-struct Kept {
-    state: State,
-    map: memmap2::Mmap,
+pub(crate) struct Kept {
+    pub(crate) state: State,
+    pub(crate) map: memmap2::Mmap,
 }
 
 impl Kept {
-    fn file(&self) -> &pack::ArchivedStateFile {
+    pub(crate) fn file(&self) -> &pack::ArchivedStateFile {
         // Safety: only files `import` checked with `pack::open` are kept under this build's name, and nothing else
         // writes them.
         unsafe { pack::open_unchecked(&self.map) }
@@ -37,7 +37,8 @@ pub(crate) struct Last {
 }
 
 pub struct Phone {
-    dir: PathBuf,
+    /// The state files' folder.
+    pub(crate) dir: PathBuf,
     files_dir: PathBuf,
     /// Shared, so a search keeps reading its file while the lock is let go for the routing server, and an update
     /// can swap the file in under it.
@@ -69,6 +70,24 @@ impl Phone {
 
     pub(crate) fn save_profile(&self) -> Result<(), String> {
         self.profile.save(&self.files_dir)
+    }
+
+    /// The state files on the phone, shared (an update reads the one it starts from without the lock).
+    pub(crate) fn kept(&self) -> &[Arc<Kept>] {
+        &self.states
+    }
+
+    /// Puts a checked file in place of its state's (`updates`): `path` is renamed over the state's file and mapped.
+    /// A search still reading the old file keeps it until it's done.
+    pub(crate) fn swap_in(&mut self, st: State, path: &Path) -> Result<(), String> {
+        let to = self.dir.join(file_name(st));
+        // Let go of this map first: Windows won't rename over a mapped file (Android doesn't mind).
+        self.states.retain(|k| k.state != st);
+        let renamed = std::fs::rename(path, &to).map_err(|e| format!("{}: {e}", to.display()));
+        if to.exists() {
+            self.states.push(Arc::new(Kept { state: st, map: map(&to)? }));
+        }
+        renamed
     }
 
     /// The state files on the phone.

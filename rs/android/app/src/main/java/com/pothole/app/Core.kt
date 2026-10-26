@@ -42,6 +42,13 @@ object Core {
     /** The route through the cart's stores, asked of the routing server: call it off the screen's thread (`Phone::trip`). */
     @JvmStatic external fun trip(request: ByteArray): ByteArray
 
+    /** Brings the state files up to date from the server, or adds states ([updateRequest], [readUpdate]); the saved
+     *  searches' alerts run again after. Downloads: call it off the screen's thread (`Phone::update_answer`). */
+    @JvmStatic external fun update(request: ByteArray): ByteArray
+
+    /** What the running update is doing ("" when none runs), as one text. Safe on the screen's thread. */
+    @JvmStatic external fun updateProgress(): ByteArray
+
     /** A drawn outline ([ringRequest]) as one whole shape, crossings resolved and gaps filled ([readRing]). */
     @JvmStatic external fun shape(line: ByteArray): ByteArray
 

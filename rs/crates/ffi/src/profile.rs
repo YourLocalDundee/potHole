@@ -109,6 +109,19 @@ pub struct Trip {
     pub photos: Vec<String>,
 }
 
+/// State updates from minime (`updates`).
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+#[serde(default)]
+pub struct Updates {
+    /// Where the state files are (empty for minime's, `updates::STATES_URL`).
+    pub url: String,
+    /// When the phone last asked (ms), and last reached the server.
+    pub last_check: i64,
+    pub last_ok: i64,
+    /// Why the last update didn't reach the server or failed ("" when it went well).
+    pub note: String,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
 #[serde(default)]
 pub struct Profile {
@@ -122,6 +135,7 @@ pub struct Profile {
     pub alerts: Vec<Alert>,
     pub trips: Vec<Trip>,
     pub next_id: u32,
+    pub updates: Updates,
 }
 
 impl Profile {

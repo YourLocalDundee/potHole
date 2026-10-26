@@ -15,7 +15,7 @@ import com.pothole.app.Ui.text
 /**
  * Saved searches and their alerts (`SavedView`, `AlertsView`): run a saved search again, remove it, check the alerts
  * now (a new low, a drop, new matches, a new cheapest store), and read or clear them. Rust runs the searches and decides
- * what's new (`Core.profile`); after each state update they run on their own (milestone 12).
+ * what's new (`Core.profile`); after each state update they run on their own (`Core.update`).
  */
 class SavedActivity : Activity() {
     private class SavedRow(val id: Int, val text: String)

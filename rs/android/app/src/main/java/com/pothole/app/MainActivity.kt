@@ -735,6 +735,8 @@ class MainActivity : Activity() {
         val t = SystemClock.elapsedRealtime()
         var states = readStates(Core.open(filesDir.path))
         val ms = SystemClock.elapsedRealtime() - t
+        // State updates on their own from now on (a job already scheduled keeps its timing).
+        updateInfo().onSuccess { Updates.schedule(this, it.every) }
         runOnUiThread {
             showStates(states, "opened in $ms ms")
             showLayers()
@@ -755,7 +757,7 @@ class MainActivity : Activity() {
     private fun showStates(states: Result<List<Kept>>, how: String) {
         status.text = states.fold(
             { list ->
-                if (list.isEmpty()) "No state downloaded yet: tap State file ($how)."
+                if (list.isEmpty()) "No state downloaded yet: Add a state in Settings, or tap State file ($how)."
                 else list.joinToString(", ", postfix = " ($how). Tap Pin or Freehand.") { "${it.state} #${it.seq}, ${it.bytes / 1_000_000} MB" }
             },
             { "Couldn't open the states: ${it.message}" },
