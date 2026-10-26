@@ -12,6 +12,9 @@ object Core {
     /** Opens the state files kept in [filesDir]; gives the states on the phone. */
     @JvmStatic external fun open(filesDir: String): ByteArray
 
+    /** The state's outline and cameras for the map (`Phone::layers`). */
+    @JvmStatic external fun layers(): ByteArray
+
     /** The states on the phone ([readStates]). */
     @JvmStatic external fun states(): ByteArray
 

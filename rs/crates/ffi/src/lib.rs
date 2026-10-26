@@ -117,6 +117,13 @@ pub extern "system" fn Java_com_pothole_app_Core_profile<'l>(mut env: JNIEnv<'l>
     with_request(&mut env, &request, |p, r| p.profile_op(r))
 }
 
+/// `layers()`: the state's outline and cameras for the map (`Phone::layers`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pothole_app_Core_layers<'l>(mut env: JNIEnv<'l>, _: JClass<'l>) -> jbyteArray {
+    let bytes = answer(|| with_phone(|p| p.layers()));
+    give(&mut env, bytes)
+}
+
 /// `states()`: the states on the phone (`Phone::states`).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_pothole_app_Core_states<'l>(mut env: JNIEnv<'l>, _: JClass<'l>) -> jbyteArray {

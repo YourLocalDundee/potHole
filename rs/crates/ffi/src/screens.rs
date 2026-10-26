@@ -73,7 +73,8 @@ impl Phone {
     /// item id, tier, store id, store, city, miles, size, weight, price, price before a sale, price per gram, data
     /// problems, when it was first seen, the 30-day low and high, and when its sale started), smallest size and
     /// cheapest first; then products that might be the same (count, then each one's key, name, brand, score, reason
-    /// and how many items carry it).
+    /// and how many items carry it); then the item's price history (count of sizes, then each one's size and points:
+    /// count, then time, price and on sale as 0, 1 or 2).
     pub fn product(&self, request: &[u8]) -> Result<Vec<u8>, String> {
         let id = In::new(request).i64()?;
         let f = self.file().ok_or("No state is downloaded yet")?;
@@ -202,6 +203,47 @@ impl Phone {
         o.u32(similar.len() as u32);
         for (k, name, brand, score, reason, n) in &similar {
             o.text(k).text(&text(*name)).text(&text(*brand)).f64(*score).text(reason).u32(*n);
+        }
+        // The item's price history at its store, one series per size.
+        let run = &it.prices[row];
+        o.u32(run.len.to_native());
+        for pr in run.start.to_native()..run.start.to_native() + run.len.to_native() {
+            let pr = pr as usize;
+            let w = p.weight_g[pr].to_native();
+            let size = strings.opt(p.label[pr].to_native()).map(str::to_owned).unwrap_or_else(|| if w.is_nan() { String::new() } else { format!("{} g", normalize::js::num_text(w)) });
+            let h = &p.history[pr];
+            let (start, len) = (h.start.to_native() as usize, h.len.to_native() as usize);
+            o.text(&size).u32(len as u32);
+            for k in start..start + len {
+                o.i64(f.history_at[k].to_native()).f64(f.history_price[k].to_native()).u8(f.history_sale[k]);
+            }
+        }
+        Ok(o.finish())
+    }
+
+    /// `Core.layers`: what the map draws from the state file: the state's outline (count of rings, then each one's
+    /// points as count and longitude, latitude pairs), OpenStreetMap's cameras (count, then latitude, longitude, 1 for a
+    /// plate reader, maker, operator) and Flock Finder's suspected spots (count, then latitude, longitude, confidence).
+    pub fn layers(&self) -> Result<Vec<u8>, String> {
+        let f = self.file().ok_or("No state is downloaded yet")?;
+        let s = &f.strings;
+        let mut o = Out::ok();
+        let rings: Vec<_> = f.outline.iter().flat_map(|p| p.iter()).collect();
+        o.u32(rings.len() as u32);
+        for r in rings {
+            o.u32(r.len() as u32);
+            for pt in r.iter() {
+                o.f64(pt[0].to_native()).f64(pt[1].to_native());
+            }
+        }
+        o.u32(f.cameras.len() as u32);
+        for c in f.cameras.iter() {
+            o.f64(c.lat.to_native()).f64(c.lon.to_native()).u8(u8::from(c.alpr));
+            o.text(s.opt(c.manufacturer.to_native()).unwrap_or("")).text(s.opt(c.operator.to_native()).unwrap_or(""));
+        }
+        o.u32(f.suspected.len() as u32);
+        for c in f.suspected.iter() {
+            o.f64(c.lat.to_native()).f64(c.lon.to_native()).text(s.get(c.confidence.to_native()));
         }
         Ok(o.finish())
     }
@@ -355,6 +397,7 @@ impl Phone {
     /// - 8 save the search (name, its request bytes as a count then each, alert kind, drop percent); 9 the saved
     ///   searches (count, then id, name, alert, drop percent, last best, created); 10 remove one (id); 11 one's request.
     /// - 12 check the alerts now; 13 the alerts (count, then kind, title, body, time); 14 clear them.
+    /// - 19 the digest: 0 for the day, 1 for the week (`digest`).
     /// - 15 finish the trip (the cart becomes a trip); 16 the trips (`trips_answer`); 17 set what was paid at a stop
     ///   (trip, stop, amount, or NaN to clear); 18 add a receipt photo to a trip (trip, its file's path).
     pub fn profile_op(&mut self, request: &[u8]) -> Result<Vec<u8>, String> {
@@ -484,9 +527,41 @@ impl Phone {
                 self.save_profile()?;
                 self.trips_answer()
             }
+            19 => {
+                let weekly = r.u8()? == 1;
+                self.digest(weekly)
+            }
             _ => return Err(format!("unknown profile operation {op}")),
         };
         Ok(answer)
+    }
+
+    /// The daily or weekly digest (`buildDigest`): for each saved search, its best deals now (deal score, each product
+    /// once, five) and its alerts in the day or week. Count of searches, then each one's name, its deals (count, then
+    /// each described with its first two reasons) and its alerts (count, then each one's title).
+    fn digest(&self, weekly: bool) -> Vec<u8> {
+        let since = now_ms() - if weekly { 7 } else { 1 } * DAY_MS;
+        let mut o = Out::ok();
+        o.u32(self.profile.saved.len() as u32);
+        for s in &self.profile.saved {
+            o.text(&s.name);
+            let items = self.run(&s.request, Some(("deal_score", 5, true))).ok().and_then(|r| r["items"].as_array().cloned()).unwrap_or_default();
+            o.u32(items.len() as u32);
+            for i in &items {
+                let w = i["weightG"].as_f64().map_or(String::new(), |w| format!(" ({} g)", normalize::js::num_text(w)));
+                let per = i["effPricePerG"].as_f64().map_or(String::new(), |p| format!(" ({}/g)", money(p)));
+                let reasons: Vec<&str> = i["dealReasons"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).take(2).collect();
+                let why = if reasons.is_empty() { String::new() } else { format!(" ({})", reasons.join(", ")) };
+                o.text(&format!("{}{w} at {}: {}{per}{why}", i["name"].as_str().unwrap_or(""), i["storeName"].as_str().unwrap_or(""),
+                    money(i["effPrice"].as_f64().unwrap_or(0.0))));
+            }
+            let alerts: Vec<&Alert> = self.profile.alerts.iter().filter(|a| a.saved_id == s.id && a.at > since).collect();
+            o.u32(alerts.len() as u32);
+            for a in alerts {
+                o.text(&a.title);
+            }
+        }
+        o.finish()
     }
 
     fn settings_answer(&self) -> Vec<u8> {

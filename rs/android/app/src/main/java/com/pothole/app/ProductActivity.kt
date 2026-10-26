@@ -2,7 +2,15 @@ package com.pothole.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
 import android.os.Bundle
+import android.view.View
+import android.widget.LinearLayout
+import com.pothole.app.Ui.dp
 import com.pothole.app.Ui.button
 import com.pothole.app.Ui.column
 import com.pothole.app.Ui.fill
@@ -37,9 +45,13 @@ class ProductActivity : Activity() {
         status = text()
         val lines = Ui.Lines(this)
         val similar = text()
+        val chart = HistoryChart(this)
+        val history = text()
         val list = list(lines).apply { setOnItemClickListener { _, _, i, _ -> offers.getOrNull(i)?.let(::choose) } }
         setContentView(column(screens(), head, status,
             row(button("Add the cheapest") { offers.getOrNull(cheapest)?.let(::add) }, button("Add the closest") { offers.getOrNull(closest)?.let(::add) })).apply {
+            addView(history)
+            addView(chart, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(120)))
             fill(list)
             addView(similar)
         })
@@ -62,6 +74,15 @@ class ProductActivity : Activity() {
         val alike = List(r.u32()) { listOf(r.text(), r.text(), r.text(), String.format(Locale.US, "%.2f", r.f64()), r.text(), "${r.u32()} items") }
         similar.text = if (alike.isEmpty()) "" else "Might be the same product:\n" +
             alike.joinToString("\n") { a -> "· ${a[1]}${if (a[2].isEmpty()) "" else " (${a[2]})"}: ${a[4]}, ${a[5]}" }
+        // The price history at this store: the chart draws the first size's, the line says each size's.
+        val series = List(r.u32()) { r.text() to List(r.u32()) { Triple(r.i64(), r.f64(), r.u8()) } }
+        history.text = "Price history here: " + series.joinToString("; ") { (size, pts) ->
+            val changes = pts.size - 1
+            "$size ${Ui.money(pts.lastOrNull()?.second ?: Double.NaN)}" + if (pts.isEmpty()) "" else
+                ", tracked since ${Ui.date(pts.first().first)}, $changes change${if (changes == 1) "" else "s"}"
+        }
+        chart.points = series.firstOrNull()?.second.orEmpty().map { it.first to it.second }
+        chart.visibility = if (chart.points.size < 2) View.GONE else View.VISIBLE
     }
 
     private fun line(o: Offer): String {
@@ -85,6 +106,32 @@ class ProductActivity : Activity() {
 
     private fun add(o: Offer) {
         status.text = addToCart(o.itemId, o.tier).fold({ "Added to the trip: ${o.size} at ${o.store}" }, { it.message })
+    }
+
+    /** A price over time as a step line: each price holds until the next change, then to now. */
+    class HistoryChart(context: Context) : View(context) {
+        var points: List<Pair<Long, Double>> = emptyList()
+        private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(47, 125, 79); strokeWidth = 5f; style = Paint.Style.STROKE }
+        private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.GRAY; textSize = 28f }
+
+        override fun onDraw(canvas: Canvas) {
+            if (points.size < 2) return
+            val t0 = points.first().first
+            val t1 = maxOf(System.currentTimeMillis(), points.last().first + 1)
+            val lo = points.minOf { it.second }
+            val hi = points.maxOf { it.second }
+            val span = (hi - lo).takeIf { it > 0 } ?: 1.0
+            val top = 34f
+            fun x(t: Long) = ((t - t0).toDouble() / (t1 - t0) * (width - 1)).toFloat()
+            fun y(v: Double) = top + (height - 1 - top) - ((v - lo) / span * (height - 1 - top)).toFloat()
+            val path = Path()
+            points.forEachIndexed { i, (t, v) ->
+                if (i == 0) path.moveTo(x(t), y(v)) else { path.lineTo(x(t), y(points[i - 1].second)); path.lineTo(x(t), y(v)) }
+            }
+            path.lineTo(x(t1), y(points.last().second))
+            canvas.drawPath(path, line)
+            canvas.drawText("${Ui.money(lo)} to ${Ui.money(hi)}", 0f, 26f, label)
+        }
     }
 
     private operator fun <T> List<T>.component6() = this[5]

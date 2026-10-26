@@ -34,6 +34,7 @@ class SavedActivity : Activity() {
         setContentView(column(screens(), status, text("Saved searches", 16f)).apply {
             fill(savedList)
             addView(row(text("Alerts", 16f), button("Check now") { check() }, button("Clear") { alerts(Core.profile(WireOut().u8(14).bytes())) }))
+            addView(row(button("Today's digest") { digest(false) }, button("This week's digest") { digest(true) }))
             fill(list(alertLines))
         })
     }
@@ -80,6 +81,33 @@ class SavedActivity : Activity() {
                 status.text = r.fold({ val n = it.u32(); if (n == 0) "Nothing new." else "$n new alert${if (n > 1) "s" else ""}" }, { it.message })
                 show(Core.profile(WireOut().u8(9).bytes()))
                 alerts(Core.profile(WireOut().u8(13).bytes()))
+            }
+        }
+    }
+
+    /** Each saved search's best deals now and its alerts in the day or week (`buildDigest`, `digestText`). */
+    private fun digest(weekly: Boolean) {
+        status.text = "Making the digest…"
+        Ui.work.execute {
+            val r = answer(Core.profile(WireOut().u8(19).u8(if (weekly) 1 else 0).bytes()))
+            runOnUiThread {
+                val body = r.fold({ a ->
+                    val out = StringBuilder()
+                    repeat(a.u32()) {
+                        out.append(a.text()).append('\n')
+                        val deals = List(a.u32()) { a.text() }
+                        val alerts = List(a.u32()) { a.text() }
+                        alerts.forEach { out.append("• ").append(it).append('\n') }
+                        if (deals.isNotEmpty()) out.append("Best deals now:\n")
+                        deals.forEach { out.append("  - ").append(it).append('\n') }
+                        if (deals.isEmpty() && alerts.isEmpty()) out.append("Nothing new.\n")
+                        out.append('\n')
+                    }
+                    out.toString().ifBlank { "Nothing saved yet." }
+                }, { it.message ?: "" })
+                status.text = ""
+                AlertDialog.Builder(this).setTitle(if (weekly) "potHole weekly digest" else "potHole daily digest")
+                    .setMessage(body).setPositiveButton("Close", null).show()
             }
         }
     }

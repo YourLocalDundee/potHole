@@ -15,7 +15,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "0.5.0-m10"
+        versionName = "0.5.0-m10b"
         // The three ABIs the plan ships ("Native library rules"); MapLibre would add 32-bit x86 too.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }

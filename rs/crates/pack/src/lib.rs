@@ -13,7 +13,7 @@
 use rkyv::{Archive, Deserialize, Serialize};
 
 /// Bumped whenever the layout changes; a phone with an older file downloads a new full one.
-pub const FORMAT_VERSION: u32 = 5;
+pub const FORMAT_VERSION: u32 = 6;
 /// No string, no row.
 pub const NONE: u32 = u32::MAX;
 /// No time.
@@ -208,6 +208,9 @@ pub struct Prices {
     pub min30: Vec<f64>,
     pub max30: Vec<f64>,
     pub sale_since: Vec<i64>,
+    /// Into the history columns (`StateFile::history_at` and the rest): the price's whole history, oldest first, for
+    /// the product page's chart.
+    pub history: Vec<Run>,
     /// The same product at the same size (product key, or the item when it has none, and weight), numbered from 0:
     /// grouped results fold by it.
     pub group: Vec<u32>,
@@ -393,6 +396,10 @@ pub struct StateFile {
     /// The store grid: (0.02° cell as lat << 16 | lon, sign bits flipped, store row), sorted.
     pub grid: Vec<(u32, u32)>,
     pub text: TextIndex,
+    /// Every price's history (a row only when it changed): when, the price, and 0, 1 or 2 for on sale unknown, no, yes.
+    pub history_at: Vec<i64>,
+    pub history_price: Vec<f64>,
+    pub history_sale: Vec<u8>,
     pub tax: Vec<Tax>,
     pub rules: Rules,
     pub reports: Reports,

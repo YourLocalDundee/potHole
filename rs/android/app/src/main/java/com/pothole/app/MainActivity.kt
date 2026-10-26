@@ -88,10 +88,15 @@ class MainActivity : Activity() {
     /** The outline being drawn: a Freehand stroke, or a Shape's corners so far. */
     private val stroke = mutableListOf<DoubleArray>()
     private var mode = Mode.MOVE
-    /** Earlier areas, for Undo. */
+    /** Earlier areas for Undo, and undone ones for Redo. */
     private val history = ArrayDeque<Pair<LatLng?, List<List<DoubleArray>>>>()
+    private val redone = ArrayDeque<Pair<LatLng?, List<List<DoubleArray>>>>()
+    /** Edit: the shape and corner being dragged (corner -1 drags the whole shape), and where the drag started. */
+    private var editing: Pair<Int, Int>? = null
+    private var dragFrom: LatLng? = null
+    private lateinit var cameras: CheckBox
 
-    private enum class Mode { MOVE, PIN, FREEHAND, SHAPE }
+    private enum class Mode { MOVE, PIN, FREEHAND, SHAPE, EDIT }
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
@@ -107,8 +112,8 @@ class MainActivity : Activity() {
 
         status = TextView(this).apply { text = "Opening…" }
         mapView = MapView(this).apply { onCreate(saved) }
-        // Freehand: while drawing, this layer over the map takes the touches, so the map doesn't move.
-        draw = View(this).apply { visibility = View.GONE; setOnTouchListener { _, e -> freehand(e) } }
+        // Freehand and Edit: while drawing or editing, this layer over the map takes the touches, so the map doesn't move.
+        draw = View(this).apply { visibility = View.GONE; setOnTouchListener { _, e -> if (mode == Mode.EDIT) edit(e) else freehand(e) } }
         val mapBox = FrameLayout(this).apply {
             addView(mapView, MATCH_PARENT, MATCH_PARENT)
             addView(draw, MATCH_PARENT, MATCH_PARENT)
@@ -121,6 +126,7 @@ class MainActivity : Activity() {
         group = CheckBox(this).apply { text = "Each product once" }
         onSale = CheckBox(this).apply { text = "On sale" }
         several = CheckBox(this).apply { text = "Several areas" }
+        cameras = CheckBox(this).apply { text = "Cameras"; setOnCheckedChangeListener { _, _ -> showCameras() } }
         type = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, types)
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -146,8 +152,9 @@ class MainActivity : Activity() {
             })
             addView(mapBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1.1f))
             addView(row(button("Pin") { setMode(Mode.PIN) }, button("Shape") { setMode(Mode.SHAPE) },
-                button("Freehand") { setMode(Mode.FREEHAND) }, button("Undo") { undo() }, button("Clear") { clearArea() }))
-            addView(row(button("My location") { here() }, button("State file") { pick() }, several))
+                button("Freehand") { setMode(Mode.FREEHAND) }, button("Edit") { setMode(if (mode == Mode.EDIT) Mode.MOVE else Mode.EDIT) }))
+            addView(row(button("Undo") { undo() }, button("Redo") { redo() }, button("Clear") { clearArea() }, button("My location") { here() }))
+            addView(row(button("State file") { pick() }, several, cameras))
             addView(row(miles, nearest, size))
             addView(words, MATCH_PARENT, WRAP_CONTENT)
             addView(row(type, sort))
@@ -163,7 +170,7 @@ class MainActivity : Activity() {
         mapView.getMapAsync { m ->
             map = m
             m.cameraPosition = CameraPosition.Builder().target(LatLng(36.154, -95.9928)).zoom(8.5).build()
-            m.setStyle(Style.Builder().fromUri(STYLE)) { style -> addLayers(style) }
+            m.setStyle(Style.Builder().fromUri(STYLE)) { style -> addLayers(style); showLayers() }
             m.addOnMapClickListener { at -> tapped(m, at) }
         }
         openStates()
@@ -173,13 +180,15 @@ class MainActivity : Activity() {
 
     private fun setMode(m: Mode) {
         mode = m
-        draw.visibility = if (m == Mode.FREEHAND) View.VISIBLE else View.GONE
+        draw.visibility = if (m == Mode.FREEHAND || m == Mode.EDIT) View.VISIBLE else View.GONE
         status.text = when (m) {
             Mode.PIN -> "Tap the map to drop a pin"
             Mode.FREEHAND -> "Draw the area with your finger"
             Mode.SHAPE -> "Tap each corner; tap the first corner to close the shape"
+            Mode.EDIT -> if (shapes.isEmpty()) "Draw a shape first, then Edit moves it or its corners" else "Drag a corner to move it, or drag inside a shape to move it all; Edit again when done"
             Mode.MOVE -> status.text
         }
+        showHandles()
     }
 
     /** A tap on the map: a pin, a corner, or (moving) a store pin's details. */
@@ -200,7 +209,7 @@ class MainActivity : Activity() {
                 }
                 if (near) closeOutline() else { stroke.add(doubleArrayOf(at.longitude, at.latitude)); showStroke() }
             }
-            Mode.FREEHAND -> {}
+            Mode.FREEHAND, Mode.EDIT -> {}
             Mode.MOVE -> {
                 val hit = m.queryRenderedFeatures(m.projection.toScreenLocation(at), "stores-dot").firstOrNull() ?: return false
                 val id = hit.getNumberProperty("id").toInt()
@@ -254,21 +263,92 @@ class MainActivity : Activity() {
         showArea()
     }
 
-    /** Keeps the area as it is, for Undo. */
+    /** Keeps the area as it is, for Undo; a new change ends what Redo could bring back. */
     private fun remember() {
         history.addLast(pin to shapes.toList())
         if (history.size > 50) history.removeFirst()
+        redone.clear()
+    }
+
+    private fun restore(to: Pair<LatLng?, List<List<DoubleArray>>>) {
+        pin = to.first
+        shapes.clear()
+        shapes.addAll(to.second)
+        stroke.clear()
+        showStroke()
+        setMode(if (mode == Mode.EDIT) Mode.EDIT else Mode.MOVE)
+        showArea()
     }
 
     private fun undo() {
-        val (p, s) = history.removeLastOrNull() ?: return
-        pin = p
-        shapes.clear()
-        shapes.addAll(s)
-        stroke.clear()
-        showStroke()
-        setMode(Mode.MOVE)
-        showArea()
+        val before = history.removeLastOrNull() ?: return
+        redone.addLast(pin to shapes.toList())
+        restore(before)
+    }
+
+    private fun redo() {
+        val after = redone.removeLastOrNull() ?: return
+        history.addLast(pin to shapes.toList())
+        restore(after)
+    }
+
+    /** Edit: a drag on a corner moves it, a drag inside a shape moves the shape; when it lets go, Rust makes the outline
+     *  whole again. Only Edit changes a finished shape. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun edit(e: MotionEvent): Boolean {
+        val m = map ?: return false
+        val at = m.projection.fromScreenLocation(PointF(e.x, e.y))
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val near = CLOSE_PX * resources.displayMetrics.density
+                var best: Pair<Int, Int>? = null
+                var bestDist = Double.MAX_VALUE
+                shapes.forEachIndexed { si, ring ->
+                    for (ci in 0 until ring.size - 1) {
+                        val p = m.projection.toScreenLocation(LatLng(ring[ci][1], ring[ci][0]))
+                        val d = Math.hypot((p.x - e.x).toDouble(), (p.y - e.y).toDouble())
+                        if (d < near && d < bestDist) { best = si to ci; bestDist = d }
+                    }
+                }
+                if (best == null) {
+                    val hit = m.queryRenderedFeatures(PointF(e.x, e.y), "area-fill").firstOrNull()?.getNumberProperty("shape")?.toInt()
+                    if (hit != null && hit >= 0) best = hit to -1
+                }
+                editing = best
+                dragFrom = at
+                if (best != null) remember()
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val (si, ci) = editing ?: return true
+                val from = dragFrom ?: return true
+                val ring = shapes[si].map { it.clone() }.toMutableList()
+                if (ci >= 0) {
+                    ring[ci] = doubleArrayOf(at.longitude, at.latitude)
+                    if (ci == 0) ring[ring.size - 1] = ring[0]
+                } else {
+                    val (dLon, dLat) = at.longitude - from.longitude to at.latitude - from.latitude
+                    for (k in ring.indices) ring[k] = doubleArrayOf(ring[k][0] + dLon, ring[k][1] + dLat)
+                    dragFrom = at
+                }
+                shapes[si] = ring
+                showArea()
+                showHandles()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val (si, _) = editing ?: return true
+                editing = null
+                readRing(Core.shape(ringRequest(shapes[si]))).onSuccess { shapes[si] = it.points }.onFailure { status.text = it.message }
+                showArea()
+                showHandles()
+            }
+        }
+        return true
+    }
+
+    /** The corners Edit can drag. */
+    private fun showHandles() {
+        val corners = if (mode != Mode.EDIT) emptyList() else shapes.flatMap { ring -> ring.dropLast(1).map { Feature.fromGeometry(Point.fromLngLat(it[0], it[1])) } }
+        source("handles")?.setGeoJson(FeatureCollection.fromFeatures(corners))
     }
 
     /** The outline drawn so far as one whole shape (Rust), and the map back to moving: later touches leave it be. */
@@ -335,7 +415,7 @@ class MainActivity : Activity() {
     private fun showArea() {
         val features = mutableListOf<Feature>()
         var sq = 0.0
-        for (s in shapes) features.add(polygon(s))
+        shapes.forEachIndexed { i, s -> features.add(polygon(s).apply { addNumberProperty("shape", i) }) }
         pin?.let { p ->
             features.add(Feature.fromGeometry(Point.fromLngLat(p.longitude, p.latitude)))
             if (milesValue() > 0) {
@@ -372,14 +452,55 @@ class MainActivity : Activity() {
 
     private fun source(id: String) = map?.style?.getSourceAs<GeoJsonSource>(id)
 
+    /** The state's outline, always; its mapped cameras (plate readers red) and Flock Finder's suspected spots (orange)
+     *  when Cameras is ticked. From the state file (`Core.layers`). */
+    private fun showLayers() {
+        val style = map?.style ?: return
+        val r = answer(Core.layers()).getOrNull() ?: return
+        val rings = List(r.u32()) { List(r.u32()) { Point.fromLngLat(r.f64(), r.f64()) } }
+        source("state")?.setGeoJson(FeatureCollection.fromFeatures(rings.map { Feature.fromGeometry(LineString.fromLngLats(it)) }))
+        val cams = List(r.u32()) {
+            val (lat, lon) = r.f64() to r.f64()
+            val alpr = r.u8() == 1
+            val (maker, operator) = r.text() to r.text()
+            Feature.fromGeometry(Point.fromLngLat(lon, lat)).apply {
+                addBooleanProperty("alpr", alpr)
+                addStringProperty("about", listOf(if (alpr) "Plate reader" else "Camera", maker, operator).filter { it.isNotEmpty() }.joinToString(" · "))
+            }
+        }
+        val suspected = List(r.u32()) {
+            val (lat, lon) = r.f64() to r.f64()
+            val confidence = r.text()
+            Feature.fromGeometry(Point.fromLngLat(lon, lat)).apply { addStringProperty("about", "Suspected Flock camera ($confidence)") }
+        }
+        source("cameras")?.setGeoJson(FeatureCollection.fromFeatures(cams))
+        source("suspected")?.setGeoJson(FeatureCollection.fromFeatures(suspected))
+        showCameras()
+        if (style.isFullyLoaded && cams.isEmpty() && suspected.isEmpty()) cameras.text = "Cameras (none in this file)"
+    }
+
+    private fun showCameras() {
+        val style = map?.style ?: return
+        val shown = if (cameras.isChecked) org.maplibre.android.style.layers.Property.VISIBLE else org.maplibre.android.style.layers.Property.NONE
+        for (id in listOf("cameras-dot", "suspected-dot")) style.getLayer(id)?.setProperties(PropertyFactory.visibility(shown))
+    }
+
     private fun addLayers(style: Style) {
-        for (id in listOf("area", "stroke", "stores")) style.addSource(GeoJsonSource(id))
+        for (id in listOf("area", "stroke", "stores", "handles", "state", "cameras", "suspected")) style.addSource(GeoJsonSource(id))
+        style.addLayer(LineLayer("state-line", "state").withProperties(PropertyFactory.lineColor(Color.rgb(58, 63, 69)), PropertyFactory.lineWidth(2.5f)))
+        style.addLayer(CircleLayer("suspected-dot", "suspected").withProperties(PropertyFactory.circleRadius(4f),
+            PropertyFactory.circleColor(Color.rgb(234, 88, 12)), PropertyFactory.visibility(org.maplibre.android.style.layers.Property.NONE)))
+        style.addLayer(CircleLayer("cameras-dot", "cameras").withProperties(PropertyFactory.circleRadius(4f),
+            PropertyFactory.circleColor(Expression.switchCase(Expression.get("alpr"), Expression.color(Color.rgb(220, 38, 38)), Expression.color(Color.GRAY))),
+            PropertyFactory.visibility(org.maplibre.android.style.layers.Property.NONE)))
         style.addLayer(FillLayer("area-fill", "area").withProperties(PropertyFactory.fillColor(Color.rgb(47, 125, 79)), PropertyFactory.fillOpacity(0.12f)))
         style.addLayer(LineLayer("area-line", "area").withProperties(PropertyFactory.lineColor(Color.rgb(47, 125, 79)), PropertyFactory.lineWidth(2f)))
         style.addLayer(LineLayer("stroke-line", "stroke").withProperties(PropertyFactory.lineColor(Color.rgb(124, 58, 237)), PropertyFactory.lineWidth(3f)))
         style.addLayer(CircleLayer("stores-dot", "stores").withProperties(
             PropertyFactory.circleRadius(7f), PropertyFactory.circleColor(Expression.toColor(Expression.get("color"))),
             PropertyFactory.circleStrokeColor(Color.WHITE), PropertyFactory.circleStrokeWidth(1.5f)))
+        style.addLayer(CircleLayer("handles-dot", "handles").withProperties(PropertyFactory.circleRadius(6f),
+            PropertyFactory.circleColor(Color.WHITE), PropertyFactory.circleStrokeColor(Color.rgb(47, 125, 79)), PropertyFactory.circleStrokeWidth(2f)))
     }
 
     // ---- searching ----
@@ -608,6 +729,7 @@ class MainActivity : Activity() {
         val ms = SystemClock.elapsedRealtime() - t
         runOnUiThread {
             showStates(states, "opened in $ms ms")
+            showLayers()
             reportFullyDrawn()
         }
         // State files copied over USB into Android/data/com.pothole.app.next/files are taken in, then removed.

@@ -505,7 +505,14 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             let mut prices = v.prices_of(&key)?;
             prices.sort_by_key(|p| p.tier);
             for p in prices {
-                let (tracked, min30, max30, sale_since) = history_badges(&v.history_of(&key, p.tier)?, now);
+                let points = v.history_of(&key, p.tier)?;
+                let (tracked, min30, max30, sale_since) = history_badges(&points, now);
+                let history = Run { start: f.history_at.len() as u32, len: points.len() as u32 };
+                for h in &points {
+                    f.history_at.push(h.observed_at.0);
+                    f.history_price.push(h.price);
+                    f.history_sale.push(tri(h.on_sale));
+                }
                 let fl = f.flags.len() as u32;
                 for x in &p.flags {
                     let n = t.id(*x)?;
@@ -556,6 +563,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
                 ps.min30.push(min30);
                 ps.max30.push(max30);
                 ps.sale_since.push(sale_since);
+                ps.history.push(history);
                 let g = *group_ids.entry(group_key(x.8, it.id, nan(p.weight_g))).or_insert_with(|| {
                     groups += 1;
                     groups - 1
