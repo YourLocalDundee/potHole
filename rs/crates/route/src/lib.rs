@@ -134,10 +134,11 @@ impl Router {
     }
 
     /// Drive minutes from one point to each target, to a tenth (None where no road route was found). Targets go in
-    /// batches of 400 so the request stays under Valhalla's matrix size limit.
+    /// batches of 99 so each request stays under the public server's 100 locations (today's TypeScript sends 400 to
+    /// minime's own server, which has no such limit; the phone may be on either).
     pub async fn minutes_from(&self, from: LatLon, targets: &[LatLon]) -> Result<Vec<Option<f64>>> {
         let mut out = Vec::with_capacity(targets.len());
-        for batch in targets.chunks(400) {
+        for batch in targets.chunks(99) {
             let d = self
                 .post("/sources_to_targets", &json!({
                     "sources": [{ "lat": from.lat, "lon": from.lon }],
@@ -296,6 +297,9 @@ mod tests {
         assert!((3.0..20.0).contains(&min), "{min} min");
         let mins = rt.block_on(r.minutes_from(miami, &[commerce, tulsa])).unwrap();
         assert!(mins[0].is_some());
+        // More targets than the public server takes in one request: sent in batches.
+        let many = rt.block_on(r.minutes_from(miami, &[commerce; 150])).unwrap();
+        assert!(many.len() == 150 && many.iter().all(Option::is_some));
         let iso = rt.block_on(r.isochrone(miami, 20.0)).unwrap();
         assert!(!iso.is_empty());
         let route = rt.block_on(r.route(&[miami, tulsa])).unwrap();

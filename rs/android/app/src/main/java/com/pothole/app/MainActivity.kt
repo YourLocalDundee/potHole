@@ -61,6 +61,9 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var miles: EditText
     private lateinit var nearest: EditText
+    /** Drive minutes the area reaches (from the pin, or from points of each shape). */
+    private lateinit var minutes: EditText
+    private lateinit var driveTimes: CheckBox
     private lateinit var words: EditText
     private lateinit var where: EditText
     private lateinit var size: EditText
@@ -121,6 +124,8 @@ class MainActivity : Activity() {
         where = field("City, address or ZIP", "", InputType.TYPE_CLASS_TEXT)
         miles = field("Miles", "25", number)
         nearest = field("Or nearest N", "", InputType.TYPE_CLASS_NUMBER)
+        minutes = field("Or drive min", "", number)
+        driveTimes = CheckBox(this).apply { text = "Drive times" }
         size = field("Size g", "", number)
         words = field("What (blue dream, sativa eighth under 40…)", "", InputType.TYPE_CLASS_TEXT)
         group = CheckBox(this).apply { text = "Each product once" }
@@ -154,8 +159,8 @@ class MainActivity : Activity() {
             addView(row(button("Pin") { setMode(Mode.PIN) }, button("Shape") { setMode(Mode.SHAPE) },
                 button("Freehand") { setMode(Mode.FREEHAND) }, button("Edit") { setMode(if (mode == Mode.EDIT) Mode.MOVE else Mode.EDIT) }))
             addView(row(button("Undo") { undo() }, button("Redo") { redo() }, button("Clear") { clearArea() }, button("My location") { here() }))
-            addView(row(button("State file") { pick() }, several, cameras))
-            addView(row(miles, nearest, size))
+            addView(row(button("State file") { pick() }, several, cameras, driveTimes))
+            addView(row(miles, minutes, nearest, size))
             addView(words, MATCH_PARENT, WRAP_CONTENT)
             addView(row(type, sort))
             filtersButton = button("Filters") { chooseFilters() }
@@ -518,6 +523,7 @@ class MainActivity : Activity() {
         val wants = Wants(
             milesValue(), nearest.text.toString().toIntOrNull() ?: 0, group.isChecked, words.text.toString(),
             SORTS[sort.selectedItemPosition].second, all,
+            minutes.text.toString().toDoubleOrNull() ?: 0.0, driveTimes.isChecked,
         )
         run(Search.request("", area, wants, LIMIT))
     }
@@ -540,7 +546,8 @@ class MainActivity : Activity() {
         found.onSuccess { f ->
             shown = f.rows
             val sq = if (f.squareMiles.isNaN()) "" else String.format(Locale.US, ", %,.0f sq mi", f.squareMiles)
-            status.text = String.format(Locale.US, "%,d offers at %d stores%s: search %.0f ms, %d ms in all", f.offers, f.stores, sq, f.ms, ms)
+            status.text = String.format(Locale.US, "%,d offers at %d stores%s: search %.0f ms, %d ms in all", f.offers, f.stores, sq, f.ms, ms) +
+                f.warnings.joinToString("") { "\n⚠ $it" }
             rows.addAll(f.rows.map(::line))
             showPins(f.pins)
             lastPins = f.pins
@@ -572,8 +579,9 @@ class MainActivity : Activity() {
         val trust = if (r.trust.isNaN()) "" else String.format(Locale.US, " · trust %.0f%%", r.trust)
         val reasons = if (r.reasons.isEmpty()) "" else "\n${r.reasons}"
         val notes = if (r.notes.isEmpty()) "" else "\nNotes: ${r.notes}"
+        val drive = if (r.driveMin.isNaN()) "" else String.format(Locale.US, " · %.0f min drive", r.driveMin)
         return "$who${r.name}\n$brand$size$stock$thc\n${money(r.effPrice)}$was$perG$tax$typical\n" +
-            "${r.store}, ${r.city} · ${r.miles} mi · ${r.source}$trust$others$reasons$notes"
+            "${r.store}, ${r.city} · ${r.miles} mi$drive · ${r.source}$trust$others$reasons$notes"
     }
 
     /** A tapped row: its product page, or the cart. */
@@ -801,6 +809,6 @@ class MainActivity : Activity() {
         /** The search's deal kinds and store offers (model's `DealKind` and `Service`). */
         val DEALS = listOf("bogo", "bundle", "pct_off", "dollar_off", "loyalty", "sale")
         val SERVICES = listOf("storefront", "pickup", "delivery", "curbside")
-        val SORTS = listOf("Cheapest per g" to "", "Price" to "price", "Distance" to "distance", "Best deal" to "deal_score")
+        val SORTS = listOf("Cheapest per g" to "", "Price" to "price", "Distance" to "distance", "Drive time" to "drive", "Best deal" to "deal_score")
     }
 }

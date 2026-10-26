@@ -1,10 +1,15 @@
 package com.pothole.app
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Bundle
+import android.text.InputType
+import android.widget.EditText
 import com.pothole.app.Ui.button
 import com.pothole.app.Ui.column
 import com.pothole.app.Ui.fill
@@ -13,39 +18,55 @@ import com.pothole.app.Ui.navigate
 import com.pothole.app.Ui.row
 import com.pothole.app.Ui.screens
 import com.pothole.app.Ui.text
+import java.util.Calendar
 
 /**
- * The trip cart (`CartPanel`): items by store with each store's subtotal and after tax, the total, and where the cart
- * goes over a state's purchase limits (Rust, `trip::limits`). Tap an item to tick it off on the way, hold it to take it
- * out; Navigate to the next stop, open the whole trip in Maps, or finish the trip and save its bill. Planning the
- * fastest order and drive times comes with `route` (milestone 11).
+ * The trip cart (`CartPanel`, `BillTable`): items by store with each store's bill (subtotal, estimated tax, total, what
+ * was paid, savings), the whole cart's bill, and where it goes over a state's purchase limits. Tap an item to tick it
+ * off, hold it to take it out; tap a store to enter what its receipt said. Plan route works out the fastest order
+ * through the stores with a window of times to leave so every store is open while you're there, and the cart then lists
+ * its stores in that order (Rust: `trip`, `route`).
  */
 class CartActivity : Activity() {
-    /** A list line: a store's heading (index -1) or one of its items. */
-    private class Line(val index: Int, val text: String)
+    /** A list line: a store's heading (its store id, index -1), or one of its items (its index). */
+    private class Line(val index: Int, val storeId: Int, val text: String)
 
-    private class Stop(val name: String, val lat: Double, val lon: Double, val allDone: Boolean)
+    private class Stop(val id: Int, val name: String, val lat: Double, val lon: Double, val allDone: Boolean)
 
     private lateinit var status: android.widget.TextView
+    private lateinit var planText: android.widget.TextView
+    private lateinit var perStop: EditText
+    private lateinit var leaveAt: EditText
     private lateinit var lines: Ui.Lines
     private var shown: List<Line> = emptyList()
     private var stops: List<Stop> = emptyList()
+    /** The planned trip's stops in order and its whole-trip link, once planned. */
+    private var planned: List<Stop> = emptyList()
+    private var tripLink: String? = null
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         status = text()
+        planText = text()
+        perStop = EditText(this).apply { hint = "Minutes in each store"; setText("15"); inputType = InputType.TYPE_CLASS_NUMBER }
+        leaveAt = EditText(this).apply { hint = "Leave at (14:30; blank now)"; inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_TIME }
         lines = Ui.Lines(this)
         val list = list(lines).apply {
-            setOnItemClickListener { _, _, i, _ -> shown.getOrNull(i)?.takeIf { it.index >= 0 }?.let { op(WireOut().u8(5).u32(it.index)) } }
+            setOnItemClickListener { _, _, i, _ ->
+                val l = shown.getOrNull(i) ?: return@setOnItemClickListener
+                if (l.index >= 0) op(WireOut().u8(5).u32(l.index)) else askPaid(l.storeId)
+            }
             setOnItemLongClickListener { _, _, i, _ ->
                 shown.getOrNull(i)?.takeIf { it.index >= 0 }?.let { op(WireOut().u8(4).u32(it.index)) }
                 true
             }
         }
         setContentView(column(screens(),
+            row(perStop, leaveAt),
+            row(button("Plan route") { plan(Double.NaN, Double.NaN, false) }, button("Re-plan from here") { fromHere() }),
             row(button("Next stop") { nextStop() }, button("Whole trip in Maps") { wholeTrip() }),
-            row(button("Finish trip") { finishTrip() }, button("Empty cart") { op(WireOut().u8(6)) }),
-            status).apply { fill(list) })
+            row(button("Finish trip") { finishTrip() }, button("Empty cart") { op(WireOut().u8(6)); clearPlan() }),
+            planText, status).apply { fill(list) })
     }
 
     override fun onResume() {
@@ -58,10 +79,26 @@ class CartActivity : Activity() {
         val out = mutableListOf<Line>()
         val found = mutableListOf<Stop>()
         repeat(r.u32()) {
+            val id = r.u32()
             val (store, city) = r.text() to r.text()
             val (lat, lon) = r.f64() to r.f64()
-            val (sub, taxed) = r.f64() to r.f64()
-            out.add(Line(-1, "$store${if (city.isEmpty()) "" else ", $city"}: ${Ui.money(sub)}, about ${Ui.money(taxed)} after tax"))
+            val (sub, tax, rate) = Triple(r.f64(), r.f64(), r.f64())
+            val (included, unknown) = (r.u8() == 1) to (r.u8() == 1)
+            val (total, paid) = r.f64() to r.f64()
+            val (sale, typical) = r.f64() to r.f64()
+            val taxText = when {
+                included -> "prices include tax"
+                unknown -> "tax unknown"
+                rate.isNaN() -> "tax ${Ui.money(tax)}"
+                else -> "tax ${Ui.money(tax)} (${trim(rate)}%)"
+            }
+            val paidText = if (paid.isNaN()) "tap to enter paid" else "paid ${Ui.money(paid)}"
+            val saved = listOfNotNull(
+                if (sale > 0) "sales took off ${Ui.money(sale)}" else null,
+                if (typical != 0.0) "${Ui.money(Math.abs(typical))} ${if (typical > 0) "under" else "over"} typical" else null,
+            ).joinToString(", ")
+            out.add(Line(-1, id, "$store${if (city.isEmpty()) "" else ", $city"}\n${Ui.money(sub)} + $taxText = ${Ui.money(total)} · $paidText" +
+                if (saved.isEmpty()) "" else "\n$saved"))
             var allDone = true
             repeat(r.u32()) {
                 val i = r.u32()
@@ -69,29 +106,125 @@ class CartActivity : Activity() {
                 val price = r.f64()
                 val done = r.u8() == 1
                 if (!done) allDone = false
-                out.add(Line(i, "${if (done) "✓ " else "   "}$name $size  ${Ui.money(price)}"))
+                out.add(Line(i, id, "${if (done) "✓ " else "   "}$name $size  ${Ui.money(price)}"))
             }
-            found.add(Stop(store, lat, lon, allDone))
+            found.add(Stop(id, store, lat, lon, allDone))
         }
-        val (total, taxed) = r.f64() to r.f64()
+        val (sub, tax, total) = Triple(r.f64(), r.f64(), r.f64())
+        val (paid, difference) = r.f64() to r.f64()
+        val (sale, typical) = r.f64() to r.f64()
+        val unknown = r.u8() == 1
         val warnings = List(r.u32()) { r.text() }
         shown = out
         stops = found
         lines.clear()
         lines.addAll(out.map { it.text })
+        val items = out.count { it.index >= 0 }
         status.text = if (out.isEmpty()) "The cart is empty. Add items from a search or a product page."
-        else "Total ${Ui.money(total)}, about ${Ui.money(taxed)} after tax. Tap an item to tick it off, hold it to take it out." +
-            warnings.joinToString("") { "\n⚠ $it" }
+        else buildString {
+            append("$items item${if (items == 1) "" else "s"} at ${found.size} store${if (found.size == 1) "" else "s"}: ")
+            append("${Ui.money(total)} with estimated tax (${Ui.money(sub)} + ${Ui.money(tax)})")
+            if (unknown) append(", tax unknown at some stores")
+            if (!paid.isNaN()) append("\nPaid ${Ui.money(paid)}, ${Ui.money(Math.abs(difference))} ${if (difference > 0) "more" else "less"} than planned")
+            if (sale > 0) append("\nSales took off ${Ui.money(sale)}")
+            if (typical != 0.0) append("\n${Ui.money(Math.abs(typical))} ${if (typical > 0) "under" else "over"} typical prices nearby")
+            append("\nTap an item to tick it off, hold it to take it out; tap a store to enter what you paid.")
+            warnings.forEach { append("\n⚠ $it") }
+        }
     }
 
-    /** Directions to the first stop with something left to buy. */
+    private fun trim(x: Double) = if (x == Math.floor(x)) x.toLong().toString() else x.toString()
+
+    /** What a store's receipt said (empty clears it). */
+    private fun askPaid(storeId: Int) {
+        val input = EditText(this).apply { inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; hint = "Receipt total" }
+        AlertDialog.Builder(this).setTitle("Paid at ${stops.firstOrNull { it.id == storeId }?.name ?: "this store"}").setView(input)
+            .setPositiveButton("Save") { _, _ -> op(WireOut().u8(20).u32(storeId).f64(input.text.toString().toDoubleOrNull() ?: Double.NaN)) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    /** The time typed in Leave at, today (tomorrow when it's past); 0 for now. */
+    private fun leaveAfter(): Long {
+        val m = Regex("""(\d{1,2}):(\d{2})""").matchEntire(leaveAt.text.toString().trim()) ?: return 0
+        val c = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, m.groupValues[1].toInt()); set(Calendar.MINUTE, m.groupValues[2].toInt())
+            set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+        }
+        if (c.timeInMillis < System.currentTimeMillis()) c.add(Calendar.DAY_OF_MONTH, 1)
+        return c.timeInMillis
+    }
+
+    /** Plans the route (NaN start: the middle of the last search's area); [onlyLeft] plans the stores still to visit. */
+    private fun plan(lat: Double, lon: Double, onlyLeft: Boolean) {
+        val req = WireOut().f64(lat).f64(lon).u32(perStop.text.toString().toIntOrNull() ?: 15).i64(leaveAfter()).u8(if (onlyLeft) 1 else 0)
+        planText.text = "Planning…"
+        Ui.work.execute {
+            val got = answer(Core.trip(req.bytes()))
+            runOnUiThread {
+                got.onSuccess { r -> showPlan(r) }.onFailure { planText.text = it.message; planned = emptyList(); tripLink = null }
+                op(WireOut().u8(7))
+            }
+        }
+    }
+
+    private fun showPlan(r: WireIn) {
+        val (min, miles) = r.f64() to r.f64()
+        r.u8()
+        val leave = r.text()
+        r.u8()
+        val problems = List(r.u32()) { r.text() }
+        val found = mutableListOf<Stop>()
+        val text = StringBuilder(String.format(java.util.Locale.US, "%.0f min, %.1f mi driving\n%s", min, miles, leave))
+        repeat(r.u32()) { k ->
+            val id = r.u32()
+            val (name, city) = r.text() to r.text()
+            val (lat, lon) = r.f64() to r.f64()
+            val times = r.text()
+            r.text()
+            found.add(Stop(id, name, lat, lon, false))
+            text.append("\n${k + 1}. $name${if (city.isEmpty()) "" else ", $city"}: $times")
+        }
+        tripLink = r.text()
+        problems.forEach { text.append("\n⚠ $it") }
+        planned = found
+        planText.text = text
+    }
+
+    private fun clearPlan() {
+        planned = emptyList()
+        tripLink = null
+        planText.text = ""
+    }
+
+    /** Re-plans the stores still to visit from where the phone is. */
+    private fun fromHere() {
+        if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION), LOCATE)
+            return
+        }
+        val lm = getSystemService(LocationManager::class.java)
+        val fix = lm.getProviders(true).mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }.maxByOrNull { it.time }
+            ?: run { planText.text = "No location yet: turn on location and try again"; return }
+        leaveAt.setText("")
+        plan(fix.latitude, fix.longitude, true)
+    }
+
+    override fun onRequestPermissionsResult(request: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(request, permissions, results)
+        if (request == LOCATE && results.any { it == PackageManager.PERMISSION_GRANTED }) fromHere()
+    }
+
+    /** Directions to the first stop with something left to buy, in the planned order when there is one. */
     private fun nextStop() {
-        val s = stops.firstOrNull { !it.allDone && !it.lat.isNaN() } ?: run { status.text = "Every stop is done"; return }
+        val done = stops.filter { it.allDone }.map { it.id }.toSet()
+        val s = (planned.ifEmpty { stops }).firstOrNull { it.id !in done && !it.lat.isNaN() }
+            ?: run { status.text = "Every stop is done"; return }
         navigate(s.lat, s.lon)
     }
 
-    /** The stops in Maps, in the cart's order: the last one the destination, the rest waypoints. */
+    /** The whole trip in Maps: the planned route from its start, else the stops in the cart's order. */
     private fun wholeTrip() {
+        tripLink?.let { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))); return }
         val pts = stops.filter { !it.lat.isNaN() }
         if (pts.isEmpty()) return
         val last = pts.last()
@@ -103,12 +236,16 @@ class CartActivity : Activity() {
 
     private fun finishTrip() {
         AlertDialog.Builder(this).setTitle("Finish trip and save the bill?")
-            .setMessage("The cart becomes a trip on the Trips screen, where you can fill in what you paid.")
+            .setMessage("The cart becomes a trip on the Trips screen, with each store's bill and what you paid.")
             .setPositiveButton("Finish") { _, _ ->
                 answer(Core.profile(WireOut().u8(15).bytes())).fold(
-                    { startActivity(Intent(this, TripsActivity::class.java)) },
+                    { clearPlan(); startActivity(Intent(this, TripsActivity::class.java)) },
                     { status.text = it.message },
                 )
             }.setNegativeButton("Cancel", null).show()
+    }
+
+    companion object {
+        const val LOCATE = 2
     }
 }

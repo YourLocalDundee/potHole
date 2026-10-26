@@ -39,6 +39,9 @@ object Core {
     /** One operation on the phone's own data: settings, cart, saved searches, alerts, trips (`Phone::profile_op`). */
     @JvmStatic external fun profile(request: ByteArray): ByteArray
 
+    /** The route through the cart's stores, asked of the routing server: call it off the screen's thread (`Phone::trip`). */
+    @JvmStatic external fun trip(request: ByteArray): ByteArray
+
     /** A drawn outline ([ringRequest]) as one whole shape, crossings resolved and gaps filled ([readRing]). */
     @JvmStatic external fun shape(line: ByteArray): ByteArray
 

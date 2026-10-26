@@ -59,6 +59,8 @@ data class Row(
     val groupOffers: Int, val groupStores: Int, val itemId: Long, val tier: Int, val storeId: Int, val original: Double, val afterTax: Double,
     val typicalPerG: Double, val trust: Double, val license: String, val thc: Double, val thcUnit: String, val stock: Long,
     val reasons: String, val notes: String,
+    /** Its store's drive minutes (NaN unless drive times were asked for). */
+    val driveMin: Double,
 )
 
 /** A store's pin, coloured by Rust from its cheapest matching price per gram. */
@@ -71,6 +73,8 @@ class Found(
     val offers: Int, val stores: Int, val ms: Double, val squareMiles: Double, val rows: List<Row>, val pins: List<Pin>,
     /** Each filter list's choices, by the search's name for it (productTypes, forms, brands, stores, ...). */
     val facets: Map<String, List<Choice>>,
+    /** What the search couldn't do ("Drive times not available: ..."). */
+    val warnings: List<String>,
 )
 
 /** One filter's value, by the search's own filter names (rs/crates/search, `Filters`). */
@@ -89,9 +93,10 @@ sealed class Area {
     class Shapes(val rings: List<List<DoubleArray>>) : Area()
 }
 
-/** What to search for. */
+/** What to search for. [minutes] grows the area by drive time (0 for none); [driveTimes] asks each store's. */
 class Wants(
     val miles: Double, val nearest: Int, val group: Boolean, val text: String, val sort: String, val filters: Map<String, Filter>,
+    val minutes: Double = 0.0, val driveTimes: Boolean = false,
 )
 
 /** A place to jump to: a label, a point, and a box (west, south, east, north; NaN when none). */
@@ -145,6 +150,7 @@ object Search {
                 is Filter.Text -> w.u8(5).text(f.value)
             }
         }
+        w.f64(wants.minutes).u8(if (wants.driveTimes) 1 else 0)
         return w.bytes()
     }
 
@@ -157,10 +163,12 @@ object Search {
             Row(
                 r.text(), r.text(), r.text(), r.text(), r.f64(), r.text(), r.f64(), r.f64(), r.f64(), r.f64(), r.text(), r.u32(), r.u32(),
                 r.i64(), r.u32(), r.u32(), r.f64(), r.f64(), r.f64(), r.f64(), r.text(), r.f64(), r.text(), r.i64(), r.text(), r.text(),
+                r.f64(),
             )
         }
         val pins = List(r.u32()) { Pin(r.u32(), r.f64(), r.f64(), r.text(), r.u32(), r.u32(), r.text()) }
         val facets = (0 until r.u32()).associate { r.text() to List(r.u32()) { Choice(r.text(), r.u32(), r.text()) } }
-        return Result.success(Found(offers, stores, ms, sq, rows, pins, facets))
+        val warnings = List(r.u32()) { r.text() }
+        return Result.success(Found(offers, stores, ms, sq, rows, pins, facets, warnings))
     }
 }
