@@ -128,15 +128,18 @@ impl Phone {
     /// - the sort ("" for cheapest per gram);
     /// - the filters, any of the search's by name (`search::Filters`): a count, then each one's name and kind with its
     ///   value: 0 texts (count, then each), 1 a number, 2 yes, 3 numbers (count, then each), 4 whole numbers (count,
-    ///   then each as a u32), 5 a text.
+    ///   then each as a u32), 5 a text;
+    /// - then, when the request goes on (older saved searches end before them): the drive minutes the area reaches
+    ///   from it (0 for none) and 1 to get each store's drive minutes.
     ///
     /// The answer: offers, stores, the search's milliseconds and the area's square miles; the rows (count, then each
     /// one's name, brand, store, city, weight in grams, the size's label, price, the price that counts, its price per
     /// gram, miles, source, the product's offers and stores, then its item id, tier, store id, price before a sale, price
     /// after tax, typical price per gram nearby, trust (0 to 100), who can buy it, THC and its unit, stock (-1 when not
-    /// said), the deal's reasons and the trust notes, each joined with "; "); the store pins (count, then each one's id, latitude,
-    /// longitude, name, matches, colour as ARGB and label); then the filter choices with their counts (count, then each
-    /// list's name and its choices: value, count and label).
+    /// said), the deal's reasons and the trust notes, each joined with "; ", and its store's drive minutes); the store
+    /// pins (count, then each one's id, latitude, longitude, name, matches, colour as ARGB and label); the filter choices
+    /// with their counts (count, then each list's name and its choices: value, count and label); then the search's
+    /// warnings (count, then each).
     pub fn search(&mut self, request: &[u8]) -> Result<Vec<u8>, String> {
         let started = Instant::now();
         let (st, result, square_miles) = self.query(request, None)?;
@@ -191,6 +194,7 @@ impl Phone {
             };
             filters.insert(name, value);
         }
+        let (minutes, drive) = if r.at_end() { (0.0, false) } else { (r.f64()?, r.u8()? == 1) };
         let settings = &self.profile.settings;
         let discounts: Vec<Value> = settings
             .discounts
@@ -200,6 +204,8 @@ impl Phone {
         let mut body = serde_json::json!({
             "area": area,
             "travelMiles": if nearest > 0 { 0.0 } else { miles },
+            "travelMinutes": (nearest == 0 && minutes > 0.0).then_some(minutes),
+            "driveTimes": drive,
             "nearest": (nearest > 0).then_some(nearest),
             "group": group == 1,
             "limit": limit,
@@ -216,8 +222,10 @@ impl Phone {
             body["group"] = group.into();
         }
         let query: search::Query = serde_json::from_value(body).map_err(|e| e.to_string())?;
-        let result = search::search(kept.file(), &query, now_ms()).map_err(|e| e.0)?;
+        let result = search::search_with(kept.file(), &query, now_ms(), Some(&crate::roads::PhoneRoads)).map_err(|e| e.0)?;
         let square_miles = match &shapes {
+            // A drive-time area's size isn't worked out.
+            _ if minutes > 0.0 && nearest == 0 => f64::NAN,
             Some(polys) => polys.iter().map(|p| search::shape::square_miles(std::slice::from_ref(p))).sum(),
             None if miles > 0.0 && nearest == 0 => std::f64::consts::PI * miles * miles,
             None => f64::NAN,
@@ -247,7 +255,7 @@ fn answer(result: &Value, took: f64, square_miles: f64) -> Vec<u8> {
             o.i64(it["id"].as_i64().unwrap_or(0)).u32(it["tier"].as_u64().unwrap_or(0) as u32).u32(it["storeId"].as_u64().unwrap_or(0) as u32);
             o.f64(num(&it["originalPrice"])).f64(num(&it["afterTax"])).f64(num(&it["typicalPricePerG"])).f64(num(&it["confidence"]));
             o.text(&text(&it["licenseType"])).f64(num(&it["thc"])).text(&text(&it["thcUnit"])).i64(it["stock"].as_i64().unwrap_or(-1));
-            o.text(&joined(&it["dealReasons"])).text(&joined(&it["confidenceNotes"]));
+            o.text(&joined(&it["dealReasons"])).text(&joined(&it["confidenceNotes"])).f64(num(&it["driveMin"]));
         }
         // Pins coloured by each store's cheapest matching price per gram, green to red (`priceColor`).
         let stores = result["stores"].as_array().map_or(&[][..], Vec::as_slice);
@@ -270,6 +278,11 @@ fn answer(result: &Value, took: f64, square_miles: f64) -> Vec<u8> {
             for f in list {
                 o.text(&text(&f["value"])).u32(f["count"].as_u64().unwrap_or(0) as u32).text(&text(&f["label"]));
             }
+        }
+        let warnings = result["warnings"].as_array().map_or(&[][..], Vec::as_slice);
+        o.u32(warnings.len() as u32);
+        for w in warnings {
+            o.text(&text(w));
         }
         o.finish()
     }
@@ -403,6 +416,72 @@ mod tests {
         assert_eq!(t.u32().unwrap(), 1, "one trip");
         // The profile was written and reads back.
         assert_eq!(crate::profile::Profile::load(dir.path()).trips.len(), 1);
+    }
+
+    /// Milestone 11 on a real state file (`POTHOLE_TEST_PACK`), asking the routing servers (`POTHOLE_LIVE`): a 20-minute
+    /// drive-time search from Miami, OK sorted by drive time, then a cart at two of its stores with its bill and route.
+    #[test]
+    fn drive_and_trip_on_a_real_file() {
+        let (Some(file), Some(_)) = (std::env::var_os("POTHOLE_TEST_PACK"), std::env::var_os("POTHOLE_LIVE")) else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let mut phone = Phone::open(dir.path()).unwrap();
+        phone.import(Path::new(&file)).unwrap();
+        let mut req = Out::default();
+        req.text("").u8(0).f64(36.8745).f64(-94.8775).f64(0.0).u32(0).u8(0).u32(2000).text("").text("drive").u32(0);
+        req.f64(20.0).u8(1);
+        let (_, result, _) = phone.query(&req.finish(), None).unwrap();
+        let items = result["items"].as_array().unwrap();
+        let stores = result["stores"].as_array().unwrap();
+        eprintln!("{} offers at {} stores; warnings {}", result["total"]["offers"], stores.len(), result["warnings"]);
+        assert!(!stores.is_empty() && result["warnings"].as_array().unwrap().is_empty());
+        let mins: Vec<f64> = items.iter().filter_map(|i| i["driveMin"].as_f64()).collect();
+        assert_eq!(mins.len(), items.len(), "every row has its drive minutes");
+        assert!(mins.windows(2).all(|w| w[0] <= w[1]), "sorted by drive time");
+        assert!(mins.iter().all(|m| *m <= 25.0), "inside the 20-minute area, give or take the area's smoothing");
+        let mut req = Out::default();
+        req.text("").u8(0).f64(36.8745).f64(-94.8775).f64(0.0).u32(0).u8(0).u32(2000).text("").text("drive").u32(0);
+        req.f64(20.0).u8(1);
+        phone.search(&req.finish()).unwrap();
+
+        // One item at each of the two nearest stores by road.
+        let mut picked: Vec<(i64, u32, u64)> = Vec::new();
+        for i in items {
+            let store = i["storeId"].as_u64().unwrap();
+            if !picked.iter().any(|p| p.2 == store) {
+                picked.push((i["id"].as_i64().unwrap(), i["tier"].as_u64().unwrap() as u32, store));
+            }
+            if picked.len() == 2 {
+                break;
+            }
+        }
+        for (id, tier, _) in &picked {
+            phone.profile_op(&Out::default().u8(3).i64(*id).u32(*tier).finish()).unwrap();
+        }
+        let bill = phone.cart_bill();
+        eprintln!("bill: subtotal {} tax {} total {} at {} stores", bill.subtotal, bill.tax, bill.total, bill.stores.len());
+        for s in &bill.stores {
+            let row = items.iter().find(|i| i["storeId"].as_u64() == Some(u64::from(s.store_id))).unwrap();
+            eprintln!("  {}: tax {} rate {:?} included {}; the search's after tax {} for {}", s.store_name, s.tax, s.tax_rate, s.tax_included, row["afterTax"], row["effPrice"]);
+            // The bill's tax agrees with the search's after-tax price.
+            assert_eq!(s.tax_included, row["taxIncluded"].as_bool().unwrap());
+        }
+        assert_eq!(bill.stores.len(), picked.len());
+        assert!(bill.stores.iter().all(|s| !s.tax_unknown), "Oklahoma's file has its tax rates");
+        let t = phone.trip(&Out::default().f64(f64::NAN).f64(f64::NAN).u32(15).i64(0).u8(0).finish()).unwrap();
+        let mut a = In::new(&t).skip_ok();
+        let (min, miles, fits, leave, leaves) = (a.f64().unwrap(), a.f64().unwrap(), a.u8().unwrap(), a.text().unwrap().to_owned(), a.u8().unwrap());
+        let problems: Vec<String> = (0..a.u32().unwrap()).map(|_| a.text().unwrap().to_owned()).collect();
+        let n = a.u32().unwrap();
+        eprintln!("{min} min, {miles} mi, fits {fits}: {leave}; leaves the state {leaves}; {problems:?}");
+        assert_eq!(n as usize, picked.len());
+        for _ in 0..n {
+            let (id, name, city) = (a.u32().unwrap(), a.text().unwrap().to_owned(), a.text().unwrap().to_owned());
+            let (_lat, _lon, times) = (a.f64().unwrap(), a.f64().unwrap(), a.text().unwrap().to_owned());
+            a.text().unwrap();
+            eprintln!("  {id} {name}, {city}: {times}");
+        }
+        assert!(a.text().unwrap().starts_with("https://www.google.com/maps/dir/?api=1&origin="));
+        assert_eq!(phone.cart_stores().len(), picked.len(), "the planned order is kept");
     }
 
     #[test]

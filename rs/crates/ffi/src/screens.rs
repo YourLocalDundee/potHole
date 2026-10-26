@@ -393,7 +393,8 @@ impl Phone {
     /// - 1 settings: the price basis, the deals you qualify for (count, then each), your discounts (count, then each
     ///   one's store id (0 for any), brand ("" for any) and percent). 2 sets them, in the same layout.
     /// - 3 add to the cart (item id, tier), from the last search's row or the state file; 4 remove a line (index);
-    ///   5 tick or untick one; 6 empty the cart; 7 the cart (`cart_answer`).
+    ///   5 tick or untick one; 6 empty the cart; 7 the cart (`cart_answer`); 20 what was paid at a store (store id,
+    ///   amount, or NaN to clear).
     /// - 8 save the search (name, its request bytes as a count then each, alert kind, drop percent); 9 the saved
     ///   searches (count, then id, name, alert, drop percent, last best, created); 10 remove one (id); 11 one's request.
     /// - 12 check the alerts now; 13 the alerts (count, then kind, title, body, time); 14 clear them.
@@ -433,6 +434,9 @@ impl Phone {
                 if i < self.profile.cart.len() {
                     if op == 4 {
                         self.profile.cart.remove(i);
+                        // A store with nothing left in the cart has nothing paid there either.
+                        let cart = &self.profile.cart;
+                        self.profile.cart_paid.retain(|id, _| cart.iter().any(|l| l.store_id == *id));
                     } else {
                         self.profile.cart[i].done = !self.profile.cart[i].done;
                     }
@@ -442,10 +446,22 @@ impl Phone {
             }
             6 => {
                 self.profile.cart.clear();
+                self.profile.cart_paid.clear();
+                self.profile.cart_order.clear();
                 self.save_profile()?;
                 self.cart_answer()
             }
             7 => self.cart_answer(),
+            20 => {
+                let (store, amount) = (r.u32()?, r.f64()?);
+                if amount.is_nan() || amount < 0.0 {
+                    self.profile.cart_paid.remove(&store);
+                } else {
+                    self.profile.cart_paid.insert(store, trip::bill::cents(amount));
+                }
+                self.save_profile()?;
+                self.cart_answer()
+            }
             8 => {
                 let name = r.text()?.to_owned();
                 let req: Vec<u8> = (0..r.u32()?).map(|_| r.u8()).collect::<Result<_, _>>()?;
@@ -491,22 +507,25 @@ impl Phone {
                 if self.profile.cart.is_empty() {
                     return Err("The cart is empty".into());
                 }
-                let mut stops: Vec<TripStop> = Vec::new();
-                for l in &self.profile.cart {
-                    let i = match stops.iter().position(|s| s.store == l.store && s.city == l.city) {
-                        Some(i) => i,
-                        None => {
-                            stops.push(TripStop { store: l.store.clone(), city: l.city.clone(), ..Default::default() });
-                            stops.len() - 1
-                        }
-                    };
-                    let s = &mut stops[i];
-                    s.items.push(format!("{} {}", l.name, l.size).trim().to_owned());
-                    s.subtotal += l.price;
-                    s.tax += l.after_tax.map_or(0.0, |a| a - l.price);
-                }
+                // The trip keeps the bill: each store's subtotal, estimated tax and what was paid, in the cart's order.
+                let bill = self.cart_bill();
+                let stops: Vec<TripStop> = self
+                    .cart_stores()
+                    .iter()
+                    .filter_map(|id| bill.stores.iter().find(|b| b.store_id == *id))
+                    .map(|b| TripStop {
+                        store: b.store_name.clone(),
+                        city: b.city.clone().unwrap_or_default(),
+                        items: self.profile.cart.iter().filter(|l| l.store_id == b.store_id).map(|l| format!("{} {}", l.name, l.size).trim().to_owned()).collect(),
+                        subtotal: b.subtotal,
+                        tax: b.tax,
+                        paid: b.paid,
+                    })
+                    .collect();
                 self.profile.trips.push(Trip { at: now_ms(), stops, photos: vec![] });
                 self.profile.cart.clear();
+                self.profile.cart_paid.clear();
+                self.profile.cart_order.clear();
                 self.save_profile()?;
                 self.trips_answer()
             }
@@ -590,6 +609,8 @@ impl Phone {
                 let store = last.result["stores"].as_array().into_iter().flatten().find(|s| s["id"].as_u64() == Some(u64::from(store_id)));
                 let w = it["weightG"].as_f64();
                 let size = if t("label").is_empty() { w.map_or(String::new(), |w| format!("{} g", normalize::js::num_text(w))) } else { t("label") };
+                // For the bill, as the results table adds them (`ResultsTable`).
+                let typical = it["typicalPricePerG"].as_f64().zip(w.filter(|w| *w != 0.0)).map(|(p, w)| trip::bill::cents(p * w));
                 return Ok(CartLine {
                     item_id: id, tier, store_id, store: t("storeName"), city: t("city"), state: st,
                     lat: store.and_then(|s| s["lat"].as_f64()).unwrap_or(f64::NAN), lon: store.and_then(|s| s["lon"].as_f64()).unwrap_or(f64::NAN),
@@ -597,6 +618,8 @@ impl Phone {
                     thc_mg: (it["thcUnit"].as_str() == Some("mg")).then(|| it["thc"].as_f64()).flatten(),
                     product_type: it["productType"].as_str().map(str::to_owned), license: it["licenseType"].as_str().map(str::to_owned),
                     price: it["effPrice"].as_f64().unwrap_or(0.0), after_tax: it["afterTax"].as_f64(), done: false,
+                    original_price: if it["onSale"].as_bool() == Some(true) { it["originalPrice"].as_f64() } else { None },
+                    tax_rate: it["taxRate"].as_f64(), tax_included: it["taxIncluded"].as_bool().unwrap_or(false), typical_price: typical,
                 });
             }
         }
@@ -619,35 +642,38 @@ impl Phone {
             product_type: ProductType::from_code(it.product_type[row]).map(|t| t.text().to_owned()),
             license: License::from_code(it.license[row]).map(|l| l.text().to_owned()),
             price: p.price[pr].to_native(), after_tax: None, done: false,
+            // As the product page adds them: the regular price when on sale; the store's tax comes from the state file.
+            original_price: if tri_of(p.on_sale[pr]) == Some(true) { opt(p.original[pr].to_native()) } else { None },
+            ..Default::default()
         })
     }
 
-    /// The cart by store, in the order stores were added: count of stores, then each one's name, city, latitude,
-    /// longitude, subtotal, subtotal after tax and its lines (count, then each one's index, name, size, price, done);
-    /// then the total, the total after tax, and where the cart goes over a state's purchase limits (count, then each).
+    /// The cart by store with its bill (`billFor`), the stores in the planned order (`Core.trip`), else the order they
+    /// were added: count of stores, then each one's id, name, city, latitude, longitude, subtotal, estimated tax, tax
+    /// rate (NaN when none), 1 when its prices include tax, 1 when its tax is unknown, total, paid (NaN when not
+    /// entered), sale savings, savings against typical prices, and its lines (count, then each one's index, name,
+    /// size, price, done); then the whole cart's subtotal, tax, total, paid and the difference (NaN unless every store
+    /// has paid), sale savings, typical savings, 1 when some store's tax is unknown, and where the cart goes over a
+    /// state's purchase limits (count, then each).
     fn cart_answer(&self) -> Vec<u8> {
         let cart = &self.profile.cart;
-        let mut order: Vec<u32> = Vec::new();
-        for l in cart {
-            if !order.contains(&l.store_id) {
-                order.push(l.store_id);
-            }
-        }
+        let bill = self.cart_bill();
+        let order = self.cart_stores();
         let mut o = Out::ok();
         o.u32(order.len() as u32);
-        let (mut total, mut taxed) = (0.0, 0.0);
         for id in &order {
             let lines: Vec<(usize, &CartLine)> = cart.iter().enumerate().filter(|(_, l)| l.store_id == *id).collect();
-            let sub: f64 = lines.iter().map(|(_, l)| l.price).sum();
-            let sub_tax: f64 = lines.iter().map(|(_, l)| l.after_tax.unwrap_or(l.price)).sum();
-            total += sub;
-            taxed += sub_tax;
+            let Some(b) = bill.stores.iter().find(|b| b.store_id == *id) else { continue };
             let first = lines[0].1;
-            o.text(&first.store).text(&first.city).f64(first.lat).f64(first.lon).f64(sub).f64(sub_tax).u32(lines.len() as u32);
+            o.u32(*id).text(&first.store).text(&first.city).f64(first.lat).f64(first.lon);
+            o.f64(b.subtotal).f64(b.tax).f64(nan(b.tax_rate)).u8(u8::from(b.tax_included)).u8(u8::from(b.tax_unknown));
+            o.f64(b.total).f64(nan(b.paid)).f64(b.sale_savings).f64(b.typical_savings).u32(lines.len() as u32);
             for (i, l) in lines {
                 o.u32(i as u32).text(&l.name).text(&l.size).f64(l.price).u8(u8::from(l.done));
             }
         }
+        o.f64(bill.subtotal).f64(bill.tax).f64(bill.total).f64(nan(bill.paid)).f64(nan(bill.difference));
+        o.f64(bill.sale_savings).f64(bill.typical_savings).u8(u8::from(bill.tax_unknown));
         let items: Vec<trip::limits::LimitItem> = cart
             .iter()
             .map(|l| trip::limits::LimitItem {
@@ -657,7 +683,7 @@ impl Phone {
             })
             .collect();
         let warnings = trip::limits::cart_warnings(&self.limits(), &items);
-        o.f64(total).f64(taxed).u32(warnings.len() as u32);
+        o.u32(warnings.len() as u32);
         for w in &warnings {
             o.text(w);
         }

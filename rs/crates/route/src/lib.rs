@@ -5,7 +5,8 @@
 //!
 //! As in the TypeScript: a server that can't be reached, times out (30 s) or answers with a server error is skipped,
 //! and the next goes first for a minute after the main one fails; a "not on this map" answer tries the next server;
-//! any other refusal ("no route found") is final. A 404 is taken as a server without Valhalla behind it and skipped.
+//! any other refusal ("no route found") is final. A 404, or an answer that isn't a JSON object (a web page), is taken
+//! as a server without Valhalla behind it and skipped.
 
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -98,6 +99,8 @@ impl Router {
                 Err(_) => "timed out".to_owned(),
                 Ok(Err(e)) => e.to_string(),
                 Ok(Ok(res)) if res.status >= 500 || res.status == 404 => format!("answered {}", res.status),
+                // A web page instead of Valhalla's JSON (minime's web app answers any path it doesn't know).
+                Ok(Ok(res)) if !res.json().is_ok_and(|d| d.is_object()) => format!("not a routing server (answered {})", res.status),
                 Ok(Ok(res)) => {
                     if *server == main {
                         *self.main_down_until.lock().unwrap() = None;
@@ -284,7 +287,8 @@ mod tests {
             return;
         }
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let r = Router::new(&[]).unwrap();
+        // minime's web app first, as the phone asks (it answers with a web page today, so it's skipped).
+        let r = Router::new(&["https://pothole.minijoe.dev/valhalla"]).unwrap();
         let (miami, commerce, tulsa) =
             (LatLon { lat: 36.8745, lon: -94.8775 }, LatLon { lat: 36.9334, lon: -94.873 }, LatLon { lat: 36.154, lon: -95.9928 });
         let m = rt.block_on(r.matrix(&[miami, commerce])).unwrap();

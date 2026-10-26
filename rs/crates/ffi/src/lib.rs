@@ -5,7 +5,9 @@
 pub mod phone;
 pub mod place;
 pub mod profile;
+pub mod roads;
 pub mod screens;
+pub mod trip_plan;
 pub mod wire;
 
 use jni::objects::{JByteArray, JClass, JString};
@@ -115,6 +117,13 @@ pub extern "system" fn Java_com_pothole_app_Core_reports<'l>(mut env: JNIEnv<'l>
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_pothole_app_Core_profile<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, request: JByteArray<'l>) -> jbyteArray {
     with_request(&mut env, &request, |p, r| p.profile_op(r))
+}
+
+/// `trip(request)`: the route through the cart's stores (`Phone::trip`). Asks the routing server, so not on the UI
+/// thread.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pothole_app_Core_trip<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, request: JByteArray<'l>) -> jbyteArray {
+    with_request(&mut env, &request, |p, r| p.trip(r))
 }
 
 /// `layers()`: the state's outline and cameras for the map (`Phone::layers`).

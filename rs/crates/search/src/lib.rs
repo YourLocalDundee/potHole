@@ -217,7 +217,8 @@ fn in_ring(lon: f64, lat: f64, ring: &[[f64; 2]]) -> bool {
     inside
 }
 
-fn in_shape(lon: f64, lat: f64, rings: &[Vec<[f64; 2]>]) -> bool {
+/// A point inside a polygon (outer ring, then holes; longitude, latitude).
+pub fn in_shape(lon: f64, lat: f64, rings: &[Vec<[f64; 2]>]) -> bool {
     rings.first().is_some_and(|o| in_ring(lon, lat, o)) && !rings.iter().skip(1).any(|h| in_ring(lon, lat, h))
 }
 
@@ -390,6 +391,34 @@ const FM_STORE: usize = 4;
 const FM_KIND: usize = 5;
 const FM_TIER: usize = 6;
 
+/// The hours of the store in row `i` of a state file; None when it has none.
+pub fn store_hours(f: &ArchivedStateFile, i: usize) -> Option<model::WeekHours> {
+    let s = &f.stores;
+    let closed = s.closed_days[i];
+    if closed == 0xFF {
+        return None;
+    }
+    let mut days: [Option<Vec<model::Span>>; 7] = Default::default();
+    for (d, day) in days.iter_mut().enumerate() {
+        if closed & (1 << d) != 0 {
+            *day = Some(vec![]);
+        }
+    }
+    let r = &s.hours[i];
+    let (start, len) = (r.start.to_native() as usize, r.len.to_native() as usize);
+    for sp in &f.spans[start..start + len] {
+        days[sp.day as usize].get_or_insert_with(Vec::new).push(model::Span { open: sp.open.to_native(), close: sp.close.to_native() });
+    }
+    Some(model::WeekHours { days })
+}
+
+/// Whether a store's prices include tax: one of its listings says "out the door" or flags taxes as included.
+pub fn store_tax_included(f: &ArchivedStateFile, i: usize) -> bool {
+    let r = &f.stores.listings[i];
+    let (start, len) = (r.start.to_native() as usize, r.len.to_native() as usize);
+    f.listings[start..start + len].iter().any(|l| tri_of(l.says_out_the_door) == Some(true) || tri_of(l.taxes_included_flag) == Some(true))
+}
+
 /// Runs a search on a state file at `now` (ms since 1970), with no roads: no drive-time areas or drive minutes.
 pub fn search(f: &ArchivedStateFile, b: &Query, now: i64) -> Result<Value, SearchError> {
     search_with(f, b, now, None)
@@ -510,22 +539,7 @@ pub fn search_with(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dy
     lap("drive times done");
     let eligibility: Vec<Eligibility> = b.eligibility.iter().filter_map(|e| Eligibility::from_text(e)).collect();
     let run_of = |r: &pack::ArchivedRun| r.start.to_native() as usize..(r.start.to_native() + r.len.to_native()) as usize;
-    let hours_of = |i: usize| -> Option<model::WeekHours> {
-        let closed = s.closed_days[i];
-        if closed == 0xFF {
-            return None;
-        }
-        let mut days: [Option<Vec<model::Span>>; 7] = Default::default();
-        for (d, day) in days.iter_mut().enumerate() {
-            if closed & (1 << d) != 0 {
-                *day = Some(vec![]);
-            }
-        }
-        for sp in &f.spans[run_of(&s.hours[i])] {
-            days[sp.day as usize].get_or_insert_with(Vec::new).push(model::Span { open: sp.open.to_native(), close: sp.close.to_native() });
-        }
-        Some(model::WeekHours { days })
-    };
+    let hours_of = |i: usize| store_hours(f, i);
     let tz_of = |i: usize| strings.opt(s.timezone[i].to_native());
     let deals_of = |i: usize| f.deals[run_of(&s.deals[i])].iter().filter(|d| d.ends_at.to_native() == NO_TIME || d.ends_at.to_native() > now);
     let listings_of = |i: usize| &f.listings[run_of(&s.listings[i])];
@@ -552,8 +566,7 @@ pub fn search_with(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dy
                 _ => {}
             }
         }
-        let tax_included =
-            listings_of(i).iter().any(|l| tri_of(l.says_out_the_door) == Some(true) || tri_of(l.taxes_included_flag) == Some(true));
+        let tax_included = store_tax_included(f, i);
         let hours = hours_of(i);
         let open_now = normalize::hours::is_open_at(hours.as_ref(), tz_of(i), now as f64);
         let elig_pct = if eligibility.is_empty() || b.price_basis != "best" {

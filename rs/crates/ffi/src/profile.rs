@@ -54,6 +54,12 @@ pub struct CartLine {
     pub after_tax: Option<f64>,
     /// Ticked off on the way.
     pub done: bool,
+    /// For the bill (`CartItem`): the regular price when on sale, the search's tax rate and whether the store's prices
+    /// include tax, and the typical price nearby for this size.
+    pub original_price: Option<f64>,
+    pub tax_rate: Option<f64>,
+    pub tax_included: bool,
+    pub typical_price: Option<f64>,
 }
 
 /// A saved search: its request (the bytes `Core.search` takes) and its alert.
@@ -108,6 +114,10 @@ pub struct Trip {
 pub struct Profile {
     pub settings: Settings,
     pub cart: Vec<CartLine>,
+    /// What the receipt said at each store on the trip, by store id (the bill's Paid boxes).
+    pub cart_paid: std::collections::BTreeMap<u32, f64>,
+    /// The planned visiting order of the cart's stores (`Core.trip`); stores not in it come after, in the order added.
+    pub cart_order: Vec<u32>,
     pub saved: Vec<Saved>,
     pub alerts: Vec<Alert>,
     pub trips: Vec<Trip>,

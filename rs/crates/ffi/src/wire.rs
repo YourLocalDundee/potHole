@@ -72,6 +72,11 @@ impl<'a> In<'a> {
         Ok(self.take(1)?[0])
     }
 
+    /// Nothing left to read (a request from an older build that ends before newer fields).
+    pub fn at_end(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Past an answer's first byte, which must say it's an answer (tests).
     #[cfg(test)]
     pub fn skip_ok(mut self) -> Self {

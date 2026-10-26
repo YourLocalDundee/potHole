@@ -12,7 +12,8 @@ normalize.workspace = true
 net.workspace = true
 tokio = { version = "1", features = ["rt"] }
 trip.workspace = true
-serde = { version = "1", features = ["derive"] }
+route.workspace = true
+serde ={ version = "1", features = ["derive"] }
 jiff = "0.2"
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 zstd = "0.13"
