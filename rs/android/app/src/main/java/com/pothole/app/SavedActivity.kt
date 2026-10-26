@@ -1,0 +1,99 @@
+package com.pothole.app
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.os.Bundle
+import com.pothole.app.Ui.button
+import com.pothole.app.Ui.column
+import com.pothole.app.Ui.fill
+import com.pothole.app.Ui.list
+import com.pothole.app.Ui.row
+import com.pothole.app.Ui.screens
+import com.pothole.app.Ui.text
+
+/**
+ * Saved searches and their alerts (`SavedView`, `AlertsView`): run a saved search again, remove it, check the alerts
+ * now (a new low, a drop, new matches, a new cheapest store), and read or clear them. Rust runs the searches and decides
+ * what's new (`Core.profile`); after each state update they run on their own (milestone 12).
+ */
+class SavedActivity : Activity() {
+    private class SavedRow(val id: Int, val text: String)
+
+    private lateinit var status: android.widget.TextView
+    private lateinit var savedLines: Ui.Lines
+    private lateinit var alertLines: Ui.Lines
+    private var saved: List<SavedRow> = emptyList()
+
+    override fun onCreate(saved: Bundle?) {
+        super.onCreate(saved)
+        status = text()
+        savedLines = Ui.Lines(this)
+        alertLines = Ui.Lines(this)
+        val savedList = list(savedLines).apply { setOnItemClickListener { _, _, i, _ -> this@SavedActivity.saved.getOrNull(i)?.let(::open) } }
+        setContentView(column(screens(), status, text("Saved searches", 16f)).apply {
+            fill(savedList)
+            addView(row(text("Alerts", 16f), button("Check now") { check() }, button("Clear") { alerts(Core.profile(WireOut().u8(14).bytes())) }))
+            fill(list(alertLines))
+        })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        show(Core.profile(WireOut().u8(9).bytes()))
+        alerts(Core.profile(WireOut().u8(13).bytes()))
+    }
+
+    private fun show(bytes: ByteArray) {
+        val r = answer(bytes).getOrElse { status.text = it.message; return }
+        val kinds = mapOf("new_low" to "alert on a new low", "drop" to "alert on a drop", "new_match" to "alert on new matches",
+            "follow_cheapest" to "alert when the cheapest store changes")
+        saved = List(r.u32()) {
+            val id = r.u32()
+            val (name, alert) = r.text() to r.text()
+            val drop = r.f64()
+            val best = r.f64()
+            val created = r.i64()
+            val alertText = kinds[alert]?.let { if (alert == "drop") "alert on a ${drop.toInt()}% drop" else it } ?: "no alert"
+            SavedRow(id, "$name\n$alertText${if (best.isNaN()) "" else " · best so far ${Ui.money(best)}"} · saved ${Ui.date(created)}")
+        }
+        savedLines.clear()
+        savedLines.addAll(saved.map { it.text })
+        status.text = if (saved.isEmpty()) "Nothing saved yet: Save search on the Search screen." else "Tap a saved search to run it or remove it."
+    }
+
+    private fun alerts(bytes: ByteArray) {
+        val r = answer(bytes).getOrElse { status.text = it.message; return }
+        val list = List(r.u32()) {
+            val (_, title, body) = Triple(r.text(), r.text(), r.text())
+            "$title\n$body\n${Ui.date(r.i64())}"
+        }
+        alertLines.clear()
+        alertLines.addAll(list.ifEmpty { listOf("No alerts.") })
+    }
+
+    private fun check() {
+        status.text = "Checking…"
+        Ui.work.execute {
+            val r = answer(Core.profile(WireOut().u8(12).bytes()))
+            runOnUiThread {
+                status.text = r.fold({ val n = it.u32(); if (n == 0) "Nothing new." else "$n new alert${if (n > 1) "s" else ""}" }, { it.message })
+                show(Core.profile(WireOut().u8(9).bytes()))
+                alerts(Core.profile(WireOut().u8(13).bytes()))
+            }
+        }
+    }
+
+    private fun open(s: SavedRow) {
+        AlertDialog.Builder(this).setTitle(s.text.substringBefore('\n')).setItems(arrayOf("Run it", "Remove it")) { _, i ->
+            if (i == 0) {
+                answer(Core.profile(WireOut().u8(11).u32(s.id).bytes())).onSuccess { r ->
+                    val req = ByteArray(r.u32()) { r.u8().toByte() }
+                    startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT).putExtra("request", req))
+                }.onFailure { status.text = it.message }
+            } else {
+                show(Core.profile(WireOut().u8(10).u32(s.id).bytes()))
+            }
+        }.show()
+    }
+}

@@ -5,6 +5,8 @@
     <!-- My location, only when asked. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Receipt photos into the photo library, on Android 9 and older (newer ones need no permission for that). -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <application
         android:allowBackup="false"
         android:label="potHole next"
@@ -18,5 +20,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".ProductActivity" android:label="Product" />
+        <activity android:name=".DealsActivity" android:label="Store deals" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".CartActivity" android:label="Trip cart" />
+        <activity android:name=".TripsActivity" android:label="Trips" />
+        <activity android:name=".SavedActivity" android:label="Saved and alerts" />
+        <activity android:name=".ReportsActivity" android:label="Reports" />
+        <activity android:name=".SettingsActivity" android:label="Settings" />
     </application>
 </manifest>

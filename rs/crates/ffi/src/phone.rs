@@ -372,6 +372,7 @@ mod tests {
         for _ in 0..10 {
             p.text().unwrap();
         }
+        let (_cheapest, _closest) = (p.u32().unwrap(), p.u32().unwrap());
         let same = p.u32().unwrap();
         eprintln!("{offers} offers; product {name}: {same} offers of it");
         assert!(same >= 1);

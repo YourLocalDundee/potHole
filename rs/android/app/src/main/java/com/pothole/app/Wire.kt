@@ -11,6 +11,7 @@ class WireOut {
 
     fun u8(v: Int) = apply { out.write(v) }
     fun u32(v: Int) = apply { buf.clear(); buf.putInt(v); out.write(buf.array(), 0, 4) }
+    fun i64(v: Long) = apply { buf.clear(); buf.putLong(v); out.write(buf.array(), 0, 8) }
     fun f64(v: Double) = apply { buf.clear(); buf.putDouble(v); out.write(buf.array(), 0, 8) }
     fun text(v: String) = apply { val b = v.toByteArray(Charsets.UTF_8); u32(b.size); out.write(b) }
     fun bytes(): ByteArray = out.toByteArray()
@@ -21,6 +22,7 @@ class WireIn(bytes: ByteArray) {
     private val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
     val error: String? = if (b.get().toInt() == 0) null else text()
 
+    fun u8(): Int = b.get().toInt() and 0xFF
     fun u32(): Int = b.int
     fun i64(): Long = b.long
     fun f64(): Double = b.double
@@ -31,6 +33,15 @@ class WireIn(bytes: ByteArray) {
         return s
     }
 }
+
+/** An answer from Rust, or its error as a failure. */
+fun answer(bytes: ByteArray): Result<WireIn> {
+    val r = WireIn(bytes)
+    return r.error?.let { Result.failure(Exception(it)) } ?: Result.success(r)
+}
+
+/** Adds an item at a store to the trip cart (Rust takes it from the last search, or the state file). */
+fun addToCart(itemId: Long, tier: Int): Result<WireIn> = answer(Core.profile(WireOut().u8(3).i64(itemId).u32(tier).bytes()))
 
 /** A state on the phone. */
 data class Kept(val state: String, val seq: Long, val builtAt: Long, val bytes: Long)
@@ -45,7 +56,7 @@ fun readStates(answer: ByteArray): Result<List<Kept>> {
 data class Row(
     val name: String, val brand: String, val store: String, val city: String, val weightG: Double, val label: String,
     val price: Double, val effPrice: Double, val pricePerG: Double, val miles: Double, val source: String,
-    val groupOffers: Int, val groupStores: Int, val itemId: Long, val storeId: Int, val original: Double, val afterTax: Double,
+    val groupOffers: Int, val groupStores: Int, val itemId: Long, val tier: Int, val storeId: Int, val original: Double, val afterTax: Double,
     val typicalPerG: Double, val trust: Double, val license: String, val thc: Double, val thcUnit: String, val stock: Long,
     val reasons: String, val notes: String,
 )
@@ -145,7 +156,7 @@ object Search {
         val rows = List(r.u32()) {
             Row(
                 r.text(), r.text(), r.text(), r.text(), r.f64(), r.text(), r.f64(), r.f64(), r.f64(), r.f64(), r.text(), r.u32(), r.u32(),
-                r.i64(), r.u32(), r.f64(), r.f64(), r.f64(), r.f64(), r.text(), r.f64(), r.text(), r.i64(), r.text(), r.text(),
+                r.i64(), r.u32(), r.u32(), r.f64(), r.f64(), r.f64(), r.f64(), r.text(), r.f64(), r.text(), r.i64(), r.text(), r.text(),
             )
         }
         val pins = List(r.u32()) { Pin(r.u32(), r.f64(), r.f64(), r.text(), r.u32(), r.u32(), r.text()) }

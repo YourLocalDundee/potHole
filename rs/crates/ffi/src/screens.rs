@@ -68,7 +68,8 @@ const SIMILAR: f64 = 0.72;
 
 impl Phone {
     /// `Core.product`: the request is an item id. The answer: the item (name, brand, type, subtype, form, strain, THC,
-    /// store, city, its link and photo); every store's price for the same product at any size (count, then each one's
+    /// store, city, its link and photo); which offer is the cheapest and which the closest at the item's own size
+    /// (u32::MAX for none); every store's price for the same product at any size (count, then each one's
     /// item id, tier, store id, store, city, miles, size, weight, price, price before a sale, price per gram, data
     /// problems, when it was first seen, the 30-day low and high, and when its sale started), smallest size and
     /// cheapest first; then products that might be the same (count, then each one's key, name, brand, score, reason
@@ -114,6 +115,16 @@ impl Phone {
             };
             w.then(p.price[a.1].to_native().total_cmp(&p.price[b.1].to_native()))
         });
+        // For Add the cheapest and Add the closest: the opened item's (first) size at every store.
+        let own_w = { let r = &it.prices[row]; (r.len.to_native() > 0).then(|| p.weight_g[r.start.to_native() as usize].to_native().to_bits()) };
+        let miles_of = |j: usize| {
+            let sr = it.store[j].to_native() as usize;
+            centre.map_or(f64::NAN, |(lat, lon)| normalize::pg::round_f(search::metres(s.lat[sr].to_native(), s.lon[sr].to_native(), lat, lon) / search::MILES, 1))
+        };
+        let same_size: Vec<usize> = (0..offers.len()).filter(|&k| Some(p.weight_g[offers[k].1].to_native().to_bits()) == own_w).collect();
+        let cheapest = same_size.iter().copied().min_by(|&a, &b| p.price[offers[a].1].to_native().total_cmp(&p.price[offers[b].1].to_native()));
+        let closest = same_size.iter().copied().filter(|&k| !miles_of(offers[k].0).is_nan()).min_by(|&a, &b| miles_of(offers[a].0).total_cmp(&miles_of(offers[b].0)));
+        o.u32(cheapest.map_or(u32::MAX, |k| k as u32)).u32(closest.map_or(u32::MAX, |k| k as u32));
         o.u32(offers.len() as u32);
         for (j, pr) in offers {
             let sr = it.store[j].to_native() as usize;

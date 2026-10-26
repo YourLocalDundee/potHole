@@ -12,6 +12,9 @@ object Core {
     /** Opens the state files kept in [filesDir]; gives the states on the phone. */
     @JvmStatic external fun open(filesDir: String): ByteArray
 
+    /** The states on the phone ([readStates]). */
+    @JvmStatic external fun states(): ByteArray
+
     /** Checks and keeps a downloaded state file; gives the states on the phone. */
     @JvmStatic external fun importState(path: String): ByteArray
 
@@ -20,6 +23,18 @@ object Core {
 
     /** Places matching typed text (Photon, or zippopotam.us for a ZIP), fetched by Rust ([readPlaces]). */
     @JvmStatic external fun places(request: ByteArray): ByteArray
+
+    /** A product page: the item, every store's price for it, look-alikes (`screens.rs`, `Phone::product`). */
+    @JvmStatic external fun product(request: ByteArray): ByteArray
+
+    /** The last search's stores' deals, filtered (`Phone::deals`). */
+    @JvmStatic external fun deals(request: ByteArray): ByteArray
+
+    /** The Reports screen's numbers (`Phone::reports`). */
+    @JvmStatic external fun reports(request: ByteArray): ByteArray
+
+    /** One operation on the phone's own data: settings, cart, saved searches, alerts, trips (`Phone::profile_op`). */
+    @JvmStatic external fun profile(request: ByteArray): ByteArray
 
     /** A drawn outline ([ringRequest]) as one whole shape, crossings resolved and gaps filled ([readRing]). */
     @JvmStatic external fun shape(line: ByteArray): ByteArray

@@ -70,7 +70,10 @@ class MainActivity : Activity() {
     private lateinit var type: Spinner
     private lateinit var sort: Spinner
     private lateinit var draw: View
-    private lateinit var rows: ArrayAdapter<String>
+    private lateinit var rows: Ui.Lines
+    /** The shown rows, for a tap's product page or cart, and the search that found them, for Save. */
+    private var shown: List<Row> = emptyList()
+    private var lastRequest: ByteArray? = null
     private val types = mutableListOf(ALL_TYPES)
     private var chosenType = ""
     /** The filters set in the Filters dialog, by the search's names. Type, size and on sale have their own controls. */
@@ -128,12 +131,13 @@ class MainActivity : Activity() {
             }
         }
         sort = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, SORTS.map { it.first }) }
-        rows = ArrayAdapter(this, android.R.layout.simple_list_item_1, mutableListOf())
+        rows = Ui.Lines(this) { i -> with(Ui) { licenseTint(shown.getOrNull(i)?.license ?: "") } }
 
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
             fitsSystemWindows = true
+            addView(with(Ui) { screens() })
             addView(status)
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -149,7 +153,11 @@ class MainActivity : Activity() {
             addView(row(type, sort))
             filtersButton = button("Filters") { chooseFilters() }
             addView(row(group, onSale, filtersButton, button("Search") { search() }))
-            addView(ListView(this@MainActivity).apply { adapter = rows }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(row(button("Save search") { saveSearch() }))
+            addView(ListView(this@MainActivity).apply {
+                adapter = rows
+                setOnItemClickListener { _, _, i, _ -> shown.getOrNull(i)?.let(::rowChoices) }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         })
 
         mapView.getMapAsync { m ->
@@ -390,7 +398,12 @@ class MainActivity : Activity() {
             milesValue(), nearest.text.toString().toIntOrNull() ?: 0, group.isChecked, words.text.toString(),
             SORTS[sort.selectedItemPosition].second, all,
         )
-        val req = Search.request("", area, wants, LIMIT)
+        run(Search.request("", area, wants, LIMIT))
+    }
+
+    /** Runs a search request (a new one, or a saved one) and shows it. */
+    private fun run(req: ByteArray) {
+        lastRequest = req
         status.text = "Searching…"
         work.execute {
             val t = SystemClock.elapsedRealtime()
@@ -402,11 +415,14 @@ class MainActivity : Activity() {
 
     private fun show(found: Result<Found>, ms: Long) {
         rows.clear()
+        shown = emptyList()
         found.onSuccess { f ->
+            shown = f.rows
             val sq = if (f.squareMiles.isNaN()) "" else String.format(Locale.US, ", %,.0f sq mi", f.squareMiles)
             status.text = String.format(Locale.US, "%,d offers at %d stores%s: search %.0f ms, %d ms in all", f.offers, f.stores, sq, f.ms, ms)
             rows.addAll(f.rows.map(::line))
             showPins(f.pins)
+            lastPins = f.pins
             facets = f.facets
             // The type choices with their counts, the one chosen kept.
             val keep = chosenType
@@ -437,6 +453,50 @@ class MainActivity : Activity() {
         val notes = if (r.notes.isEmpty()) "" else "\nNotes: ${r.notes}"
         return "$who${r.name}\n$brand$size$stock$thc\n${money(r.effPrice)}$was$perG$tax$typical\n" +
             "${r.store}, ${r.city} · ${r.miles} mi · ${r.source}$trust$others$reasons$notes"
+    }
+
+    /** A tapped row: its product page, or the cart. */
+    private fun rowChoices(r: Row) {
+        AlertDialog.Builder(this).setTitle(r.name)
+            .setItems(arrayOf("Product page", "Add to trip", "Navigate to ${r.store}")) { _, i ->
+                when (i) {
+                    0 -> startActivity(Intent(this, ProductActivity::class.java).putExtra("item", r.itemId))
+                    1 -> status.text = addToCart(r.itemId, r.tier).fold({ "Added to the trip: ${r.name} at ${r.store}" }, { it.message })
+                    else -> openStore(r.storeId)
+                }
+            }.show()
+    }
+
+    private fun openStore(storeId: Int) {
+        val p = lastPins.firstOrNull { it.id == storeId } ?: return
+        with(Ui) { navigate(p.lat, p.lon) }
+    }
+
+    private var lastPins: List<Pin> = emptyList()
+
+    /** Saves the last search with a name and an alert (`alerts.ts`'s kinds). */
+    private fun saveSearch() {
+        val req = lastRequest ?: run { status.text = "Search first, then save it"; return }
+        val name = EditText(this).apply { hint = "Name"; setText(words.text) }
+        val kinds = listOf("No alert" to "", "A new low" to "new_low", "A drop of 10%" to "drop", "New matches" to "new_match",
+            "The cheapest store changes" to "follow_cheapest")
+        val kind = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, kinds.map { it.first }) }
+        AlertDialog.Builder(this).setTitle("Save search").setView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(name)
+            addView(kind)
+        }).setPositiveButton("Save") { _, _ ->
+            val w = WireOut().u8(8).text(name.text.toString().ifBlank { "Search" }).u32(req.size)
+            for (b in req) w.u8(b.toInt() and 0xFF)
+            w.text(kinds[kind.selectedItemPosition].second).f64(10.0)
+            status.text = answer(Core.profile(w.bytes())).fold({ "Saved" }, { it.message })
+        }.setNegativeButton("Cancel", null).show()
+    }
+
+    /** A saved search opened from the Saved screen. */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.getByteArrayExtra("request")?.let(::run)
     }
 
     // ---- the Filters dialog ----
