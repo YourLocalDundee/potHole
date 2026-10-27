@@ -280,6 +280,11 @@ impl UpdateAsk {
             match index.states.get(st.usps()) {
                 None => g.how = format!("the server has no file for {st}"),
                 Some(e) if same(e) => g.how = "up to date".into(),
+                // The phone's own refresh (`backup`) keeps the number it started from and is newer than the server's
+                // file with that number: keep it until the server has a newer one.
+                Some(e) if e.seq == from && kept.is_some_and(|k| built_ms(e) < k.file().built_at.to_native()) => {
+                    g.how = "up to date (the phone's own refresh is newer)".into();
+                }
                 Some(e) if self.look => {
                     let d = e.deltas.iter().find(|d| d.from == from && kept.is_some() && e.seq > from);
                     g.how = d.map_or_else(|| format!("{} to download (whole file)", mb(e.full.bytes)), |d| format!("{} to download", mb(d.bytes)));
@@ -569,8 +574,19 @@ mod tests {
         assert_eq!((got[0].1, got[0].4.as_str()), (0, "whole file"));
         assert_eq!(new_phone.files().count(), 1);
 
+        // The phone's own refresh: the server's number, built after the server's file. It's kept.
+        let own = tempfile::tempdir().unwrap();
+        let mut mine = Phone::open(own.path()).unwrap();
+        let newer = own.path().join("own.pack");
+        std::fs::write(&newer, refreshed(&base, s2, 0.95)).unwrap();
+        mine.import(&newer).unwrap();
+        mine.profile_op(&Out::default().u8(22).text(&url).finish()).unwrap();
+        let (_, _, got, _) = results(&mine.update(&[1, 0, 0, 0, 0]).unwrap());
+        assert_eq!(got[0].4, "up to date (the phone's own refresh is newer)");
+
         // A server that started over: its newest file has the number the phone's file has, but it's another file.
-        publish(server.path(), &[(seq0, &base), (s1, &f1), (s2, &refreshed(&base, seq0 + 2, 0.8))], &[s1, seq0]);
+        // (Built after the phone's file, as a folder that started over is.)
+        publish(server.path(), &[(seq0, &base), (s1, &f1), (s2, &refreshed(&base, seq0 + 2, 1.2))], &[s1, seq0]);
         let (_, note, got, _) = results(&old.update(&[1, 0, 0, 0, 0]).unwrap());
         assert!(note.is_empty(), "{note}");
         assert_eq!(got[0].4, "whole file", "same number, another file");
