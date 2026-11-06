@@ -36,6 +36,7 @@ async fn main() {
         ["accuracy", dir] => accuracy(dir).await,
         ["request", id, dir] => request(id, dir),
         ["clear-flags", prefix, dir] => clear_flags(prefix, dir),
+        ["run", id, dir] => show_run(id, dir),
         ["merge", from, to, dir] => merge(Some((from, to)), None, dir),
         ["unmerge", from, dir] => merge(None, Some(from), dir),
         ["merges", dir] => merge(None, None, dir),
@@ -57,6 +58,20 @@ async fn main() {
             std::process::exit(2);
         }
     }
+}
+
+/// One refresh's report: its counts, failures and log, as fetcherd kept them.
+fn show_run(id: &str, dir: &str) {
+    let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
+    let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");
+    let r = store.read().expect("read");
+    let run = r.run(id.parse().expect("a run id")).expect("read").unwrap_or_else(|| panic!("no run {id}"));
+    let t = |s| r.text(s).ok().flatten().unwrap_or_default();
+    println!(
+        "run {} {} {} ({}): stores {} total, {} ok, {} kept, {} failed; {} items\nargs {}\nfailures {}\n{}",
+        run.id, run.source.text(), t(run.status), t(run.trigger), run.stores_total, run.stores_ok, run.stores_kept, run.stores_failed,
+        run.items, t(run.args), t(run.failures), t(run.log)
+    );
 }
 
 /// Takes every store flag starting with PREFIX off every store (such as "OMMA ", the license check's flags, which
