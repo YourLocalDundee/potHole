@@ -1061,6 +1061,12 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Takes a flag off a store; nothing happens when it isn't there.
+    pub fn remove_flag(&mut self, store_id: u32, flag: &str) -> Result<()> {
+        self.dbs.flags.delete(&mut self.txn, &[&store_id.to_be_bytes()[..], flag.as_bytes()].concat())?;
+        Ok(())
+    }
+
     pub fn add_event(&mut self, store_id: u32, at: Time, source: Option<Source>, kind: &str, detail: &str) -> Result<()> {
         let seq = self.next[3];
         self.next[3] += 1;

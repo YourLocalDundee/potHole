@@ -42,7 +42,11 @@ services:
     volumes:
       - cache:/data/cache
 
+  # The Bun refresh worker, retired at the cutover (2026-11-06): fetcherd and packd (deploy/minime/deploy-rs.sh) refresh
+  # every state into LMDB now, and Postgres no longer changes. Kept behind a profile for going back:
+  # docker compose --profile bun-worker up -d worker (after stopping pothole-fetcherd and pothole-packd).
   worker:
+    profiles: ["bun-worker"]
     image: pothole-server:latest
     restart: unless-stopped
     depends_on:

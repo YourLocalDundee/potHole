@@ -35,6 +35,7 @@ async fn main() {
         ["check-flags", st, at, dir] => check_flags(st, at, dir),
         ["accuracy", dir] => accuracy(dir).await,
         ["request", id, dir] => request(id, dir),
+        ["omma", dir] => omma(dir).await,
         ["merge", from, to, dir] => merge(Some((from, to)), None, dir),
         ["unmerge", from, dir] => merge(None, Some(from), dir),
         ["merges", dir] => merge(None, None, dir),
@@ -52,9 +53,86 @@ async fn main() {
             refresh(source, area, dir, rest).await
         }
         _ => {
-            eprintln!("usage: pothole-cli probe | capture SOURCE BBOX OUT.gz | migrate LMDB_DIR < pg_restore output | registry [ST ...] | refresh SOURCE AREA LMDB_DIR [IN_STATE]");
+            eprintln!("usage: pothole-cli probe | capture SOURCE BBOX OUT.gz | migrate LMDB_DIR < pg_restore output | registry [ST ...] | omma LMDB_DIR | refresh SOURCE AREA LMDB_DIR [IN_STATE]");
             std::process::exit(2);
         }
+    }
+}
+
+/// The OMMA license check (`ingestOmma` in `src/ingest/run.ts`; the old Data screen's "OMMA license check"): looks up
+/// every Oklahoma dispensary license number potHole has (on a store or one of its listings) in OMMA Verify, and flags
+/// the stores whose license isn't active, is past its expiration date, or isn't there at all. A license's earlier
+/// OMMA flags are replaced. One lookup every 3 s, so Oklahoma takes about an hour. Writes beside a running fetcherd.
+async fn omma(dir: &str) {
+    let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
+    let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");
+    // License number -> the stores that carry it.
+    let mut stores_of: std::collections::BTreeMap<String, std::collections::BTreeSet<u32>> = Default::default();
+    {
+        let r = store.read().expect("read");
+        for id in r.stores_in(model::State::parse("OK").unwrap()).expect("stores") {
+            let Some(s) = r.store(id).expect("store") else { continue };
+            let mut numbers = vec![r.opt_text(s.license_number).expect("text")];
+            for (_, src) in r.sources_of(id).expect("listings") {
+                numbers.push(r.opt_text(src.license_number).expect("text"));
+            }
+            for n in numbers.into_iter().flatten() {
+                let n = n.to_uppercase();
+                if n.starts_with("DAAA-") {
+                    stores_of.entry(n).or_default().insert(id);
+                }
+            }
+        }
+    }
+    let total = stores_of.len();
+    println!("omma: {total} dispensary license numbers to check");
+    let net = Net::new().expect("clients");
+    let today = jiff::Timestamp::now().to_string()[..10].to_owned();
+    let mut session = None;
+    let (mut ok, mut failed, mut not_found, mut inactive) = (0, 0, 0, 0);
+    for (i, (n, ids)) in stores_of.iter().enumerate() {
+        match sources::registry::omma_lookup(&net, &mut session, n).await {
+            Ok(rec) => {
+                let flag = sources::registry::omma_flag(n, rec.as_ref(), &today);
+                let mut w = store.write().expect("write");
+                for &id in ids {
+                    for old in w.flags_of(id).expect("flags") {
+                        if old.starts_with(sources::registry::OMMA_FLAG) && old.contains(n.as_str()) {
+                            w.remove_flag(id, &old).expect("write");
+                        }
+                    }
+                    if let Some(f) = &flag {
+                        w.add_flag(id, f).expect("write");
+                    }
+                }
+                w.commit().expect("commit");
+                ok += 1;
+                match &rec {
+                    None => not_found += 1,
+                    Some(_) if flag.is_some() => inactive += 1,
+                    _ => {}
+                }
+                if flag.is_some() || i % 20 == 0 {
+                    let what = rec.as_ref().map_or("not found".to_owned(), |r| {
+                        format!(
+                            "{}, {}, expires {}",
+                            r.trade_name.as_deref().or(r.legal_name.as_deref()).unwrap_or(""),
+                            r.status.as_deref().unwrap_or(""),
+                            r.expires_on.as_deref().unwrap_or("")
+                        )
+                    });
+                    println!("  [{}/{total}] {n}: {what}", i + 1);
+                }
+            }
+            Err(e) => {
+                failed += 1;
+                println!("  [{}/{total}] {n} FAILED: {e}", i + 1);
+            }
+        }
+    }
+    println!("omma: {ok} checked, {inactive} not active or past expiration, {not_found} not found, {failed} failed");
+    if failed > 0 && ok == 0 {
+        std::process::exit(1);
     }
 }
 
