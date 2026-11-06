@@ -553,7 +553,16 @@ mod tests {
             a.text().unwrap();
             eprintln!("  {id} {name}, {city}: {times}");
         }
-        assert!(a.text().unwrap().starts_with("https://www.google.com/maps/dir/?api=1&origin="));
+        let whole = a.text().unwrap().to_owned();
+        assert!(whole.starts_with("https://www.google.com/maps/dir/?api=1&origin="));
+        // The split links: one for a trip this short, the same as the whole link, for the app and the browser.
+        for _ in 0..2 {
+            let parts: Vec<String> = (0..a.u32().unwrap()).map(|_| a.text().unwrap().to_owned()).collect();
+            assert!(!parts.is_empty() && parts[0].starts_with("https://www.google.com/maps/dir/?api=1&origin="));
+            if picked.len() <= 4 {
+                assert_eq!(parts, [whole.clone()]);
+            }
+        }
         assert_eq!(phone.cart_stores().len(), picked.len(), "the planned order is kept");
     }
 

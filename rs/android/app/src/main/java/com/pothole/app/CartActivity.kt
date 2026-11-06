@@ -43,6 +43,9 @@ class CartActivity : Activity() {
     /** The planned trip's stops in order and its whole-trip link, once planned. */
     private var planned: List<Stop> = emptyList()
     private var tripLink: String? = null
+    /** The planned trip split for Google Maps' limits: in its app (9 stops between) and in a browser (3). */
+    private var appLinks: List<String> = emptyList()
+    private var webLinks: List<String> = emptyList()
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
@@ -65,6 +68,7 @@ class CartActivity : Activity() {
             row(perStop, leaveAt),
             row(button("Plan route") { plan(Double.NaN, Double.NaN, false) }, button("Re-plan from here") { fromHere() }),
             row(button("Next stop") { nextStop() }, button("Whole trip in Maps") { wholeTrip() }),
+            button("Share route") { shareRoute() },
             row(button("Finish trip") { finishTrip() }, button("Empty cart") { op(WireOut().u8(6)); clearPlan() }),
             planText, status).apply { fill(list) })
     }
@@ -194,6 +198,8 @@ class CartActivity : Activity() {
             text.append("\n${k + 1}. $name${if (city.isEmpty()) "" else ", $city"}: $times")
         }
         tripLink = r.text()
+        appLinks = List(r.u32()) { r.text() }
+        webLinks = List(r.u32()) { r.text() }
         problems.forEach { text.append("\n⚠ $it") }
         planned = found
         planText.text = text
@@ -202,6 +208,8 @@ class CartActivity : Activity() {
     private fun clearPlan() {
         planned = emptyList()
         tripLink = null
+        appLinks = emptyList()
+        webLinks = emptyList()
         planText.text = ""
     }
 
@@ -231,9 +239,23 @@ class CartActivity : Activity() {
         navigate(s.lat, s.lon)
     }
 
-    /** The whole trip in Maps: the planned route from its start, else the stops in the cart's order. */
+    private fun hasGoogleMaps() = runCatching { packageManager.getPackageInfo(MAPS, 0); true }.getOrDefault(false)
+
+    /** The planned trip's links for wherever they'll open: Google's app takes 9 stops between, a browser 3. */
+    private fun links(app: Boolean) = (if (app) appLinks else webLinks).ifEmpty { listOfNotNull(tripLink) }
+
+    /** The whole trip in Maps: the planned route from its start (in parts when it has more stops than one link takes),
+     *  else the stops in the cart's order. */
     private fun wholeTrip() {
-        tripLink?.let { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))); return }
+        val parts = links(hasGoogleMaps())
+        if (parts.size == 1) return startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(parts[0])))
+        if (parts.size > 1) {
+            val labels = parts.indices.map { "Part ${it + 1} of ${parts.size}" }
+            AlertDialog.Builder(this).setTitle("The trip is in ${parts.size} parts; each starts where the last ended")
+                .setItems(labels.toTypedArray()) { _, i -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(parts[i]))) }
+                .setNegativeButton("Cancel", null).show()
+            return
+        }
         val pts = stops.filter { !it.lat.isNaN() }
         if (pts.isEmpty()) return
         val last = pts.last()
@@ -241,6 +263,19 @@ class CartActivity : Activity() {
         val url = "https://www.google.com/maps/dir/?api=1&destination=${last.lat},${last.lon}&travelmode=driving" +
             if (waypoints.isEmpty()) "" else "&waypoints=${Uri.encode(waypoints)}"
         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    }
+
+    /** Sends the planned trip's link (every part, numbered in order) through Android's share menu, so someone else can
+     *  open the whole trip with every stop on their own phone. */
+    private fun shareRoute() {
+        val parts = links(true)
+        if (parts.isEmpty()) return run { planText.text = "Plan the route first, then share it." }
+        val stopsText = planned.mapIndexed { i, s -> "${i + 1}. ${s.name}" }.joinToString("\n")
+        val body = if (parts.size == 1) "potHole trip:\n$stopsText\n\n${parts[0]}"
+        else "potHole trip, in ${parts.size} parts (each starts where the last ended):\n$stopsText\n\n" +
+            parts.mapIndexed { i, l -> "Part ${i + 1}: $l" }.joinToString("\n\n")
+        val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_SUBJECT, "potHole trip"); putExtra(Intent.EXTRA_TEXT, body) }
+        startActivity(Intent.createChooser(send, "Share route"))
     }
 
     private fun finishTrip() {
@@ -256,5 +291,6 @@ class CartActivity : Activity() {
 
     companion object {
         const val LOCATE = 2
+        const val MAPS = "com.google.android.apps.maps"
     }
 }

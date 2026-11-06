@@ -197,6 +197,21 @@ pub fn maps_link(start: (f64, f64), stops: &[(f64, f64)]) -> String {
     format!("https://www.google.com/maps/dir/?api=1&origin={}&destination={}{waypoints}&travelmode=driving", p(start), p(*dest))
 }
 
+/// The trip as back-to-back Google Maps links when it has more stops than one link takes (PLAN-REWRITE.md "Routing and
+/// navigation", Handing off to Google Maps): each link has at most `waypoints` stops between its start and its end
+/// (9 in the Maps app, 3 in a phone's browser), and each next link starts where the last one ended, so no stop is
+/// dropped or repeated. One link when the trip fits; none with no stops.
+pub fn maps_links(start: (f64, f64), stops: &[(f64, f64)], waypoints: usize) -> Vec<String> {
+    let per = waypoints + 1;
+    let mut out = Vec::new();
+    let mut from = start;
+    for part in stops.chunks(per.max(1)) {
+        out.push(maps_link(from, part));
+        from = *part.last().unwrap();
+    }
+    out
+}
+
 /// JavaScript's `encodeURIComponent`.
 fn encode_component(s: &str) -> String {
     let mut out = String::new();
@@ -217,6 +232,26 @@ mod tests {
     #[test]
     fn permutation_order() {
         assert_eq!(permutations(&[1, 2, 3]), vec![vec![1, 2, 3], vec![1, 3, 2], vec![2, 1, 3], vec![2, 3, 1], vec![3, 1, 2], vec![3, 2, 1]]);
+    }
+
+    #[test]
+    fn links_split() {
+        let stops: Vec<(f64, f64)> = (1..=15).map(|i| (36.0 + i as f64 / 100.0, -95.0)).collect();
+        let start = (36.0, -95.0);
+        // 15 stops: 10 (9 between, then the end) and 5 in the app; 4, 4, 4, 3 in a browser.
+        let app = maps_links(start, &stops, 9);
+        assert_eq!(app.len(), 2);
+        assert_eq!(app[0], maps_link(start, &stops[..10]));
+        assert_eq!(app[1], maps_link(stops[9], &stops[10..]));
+        let web = maps_links(start, &stops, 3);
+        assert_eq!(web.len(), 4);
+        assert!(web[3].starts_with("https://www.google.com/maps/dir/?api=1&origin=36.120000,-95.000000&destination=36.150000"));
+        for (n, want) in [(1usize, 1usize), (2, 1), (4, 1), (9, 1), (10, 1), (11, 2)] {
+            assert_eq!(maps_links(start, &stops[..n], 9).len(), want, "{n} stops");
+        }
+        assert!(maps_links(start, &[], 9).is_empty());
+        // The longest link stays under Google's 2,048 characters.
+        assert!(app.iter().all(|l| l.len() < 2048));
     }
 
     #[test]

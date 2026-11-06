@@ -9,7 +9,7 @@ use crate::wire::{In, Out};
 use route::LatLon;
 use std::collections::HashMap;
 use trip::bill::{bill_for, store_tax, BillItem, RateRow, TaxRate, TripBill};
-use trip::plan::{maps_link, plan_route, Plan, TripStore};
+use trip::plan::{maps_link, maps_links, plan_route, Plan, TripStore};
 
 /// Every visiting order is tried: 8 stops is 40,320 orders.
 pub const MAX_STOPS: usize = 8;
@@ -183,6 +183,14 @@ impl Phone {
         }
         let stops: Vec<(f64, f64)> = plan.order.iter().map(|id| (ask.at(*id).lat, ask.at(*id).lon)).collect();
         o.text(&maps_link((start.lat, start.lon), &stops));
+        // The same trip split for Google Maps' limits: 9 stops between in the app, 3 in a browser.
+        for per in [9, 3] {
+            let links = maps_links((start.lat, start.lon), &stops, per);
+            o.u32(links.len() as u32);
+            for l in &links {
+                o.text(l);
+            }
+        }
         // Keep the order: stores not planned this time (done ones on a re-plan) go first, as they were visited.
         let mut order: Vec<u32> = self.cart_stores().into_iter().filter(|id| !plan.order.contains(id)).collect();
         order.extend(&plan.order);
