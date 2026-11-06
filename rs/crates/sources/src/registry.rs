@@ -551,39 +551,6 @@ pub async fn omma_list_all(net: &Net, session: &mut Option<(String, String)>, se
     Ok(out)
 }
 
-/// One license's record, or None when OMMA Verify has no such license (`OmmaVerify.lookup` in `src/ingest/omma.ts`).
-pub async fn omma_lookup(net: &Net, session: &mut Option<(String, String)>, license_number: &str) -> Result<Option<LicenseRecord>, Error> {
-    if session.is_none() {
-        *session = Some(omma_session(net).await?);
-    }
-    let mut res = omma_search(net, session.as_ref().unwrap(), license_number, 0, 20).await?;
-    if res.is_none() {
-        *session = Some(omma_session(net).await?);
-        res = omma_search(net, session.as_ref().unwrap(), license_number, 0, 20).await?;
-    }
-    let want = license_number.to_uppercase();
-    Ok(res.unwrap_or_default().iter().map(to_record).find(|r| r.license_number == want))
-}
-
-/// Every flag the license check writes starts with this, so a new check replaces the old ones.
-pub const OMMA_FLAG: &str = "OMMA ";
-
-/// The store flag the license check gives a record (`ingestOmma` in `src/ingest/run.ts`); None when the license is
-/// active and not past its expiration date. `today` is YYYY-MM-DD (UTC).
-pub fn omma_flag(license_number: &str, r: Option<&LicenseRecord>, today: &str) -> Option<String> {
-    let Some(r) = r else { return Some(format!("{OMMA_FLAG}Verify has no license {license_number}")) };
-    let status = r.status.as_deref();
-    if !status.unwrap_or("").to_lowercase().starts_with("active") {
-        return Some(format!("{OMMA_FLAG}license {license_number} is {}", status.unwrap_or("unknown")));
-    }
-    match r.expires_on.as_deref() {
-        Some(exp) if exp < today => {
-            Some(format!("{OMMA_FLAG}license {license_number} expired {exp} (OMMA still lists it as {})", status.unwrap_or("null")))
-        }
-        _ => None,
-    }
-}
-
 async fn oklahoma(net: &Net, log: &(dyn Fn(&str) + Sync)) -> Result<Vec<RegistryStore>, Error> {
     // OMMA's search pages no further than 2,000 results (Salesforce's limit), so it's split by the license number's next
     // characters ("DAAA-A", "DAAA-B", ...), and a piece that reaches the limit is split again. 100 a page (it refuses 200).
@@ -951,22 +918,5 @@ mod tests {
             FormSession::fields(page),
             [("__VIEWSTATE".to_string(), "a&b".to_string()), ("q".into(), "x".into()), ("s".into(), "2".into())]
         );
-    }
-
-    #[test]
-    fn omma_flags_read_as_the_typescript_ones() {
-        let rec = |status: Option<&str>, exp: Option<&str>| LicenseRecord {
-            license_number: "DAAA-X".into(), license_type: None, status: status.map(Into::into), legal_name: None,
-            trade_name: None, address: None, phone: None, hours: None, expires_on: exp.map(Into::into),
-        };
-        let today = "2026-11-06";
-        assert_eq!(omma_flag("DAAA-X", None, today).as_deref(), Some("OMMA Verify has no license DAAA-X"));
-        assert_eq!(omma_flag("DAAA-X", Some(&rec(Some("Revoked"), None)), today).as_deref(), Some("OMMA license DAAA-X is Revoked"));
-        assert_eq!(omma_flag("DAAA-X", Some(&rec(None, None)), today).as_deref(), Some("OMMA license DAAA-X is unknown"));
-        assert_eq!(
-            omma_flag("DAAA-X", Some(&rec(Some("Active"), Some("2026-11-05"))), today).as_deref(),
-            Some("OMMA license DAAA-X expired 2026-11-05 (OMMA still lists it as Active)")
-        );
-        assert_eq!(omma_flag("DAAA-X", Some(&rec(Some("Active - Pending"), Some("2026-11-06"))), today), None);
     }
 }

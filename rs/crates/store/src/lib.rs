@@ -662,6 +662,16 @@ pub trait View {
         Ok(out)
     }
 
+    /// Every store's flags, as (store id, flag).
+    fn all_flags(&self) -> Result<Vec<(u32, String)>> {
+        let mut out = Vec::new();
+        for kv in self.dbs().flags.iter(self.txn())? {
+            let k = kv?.0;
+            out.push((u32::from_be_bytes(k[..4].try_into().unwrap()), String::from_utf8_lossy(&k[4..]).into_owned()));
+        }
+        Ok(out)
+    }
+
     /// A store's events, oldest first, with their times.
     fn events_of(&self, store_id: u32) -> Result<Vec<(Time, Event)>> {
         let mut out = Vec::new();
