@@ -42,6 +42,7 @@ class SettingsActivity : Activity() {
     private lateinit var status: android.widget.TextView
     private lateinit var timerText: android.widget.TextView
     private lateinit var updateText: android.widget.TextView
+    private lateinit var roadsText: android.widget.TextView
     private lateinit var server: EditText
     private lateinit var backupMiles: EditText
     private var discounts = mutableListOf<Discount>()
@@ -63,6 +64,7 @@ class SettingsActivity : Activity() {
         status = text()
         timerText = text()
         updateText = text()
+        roadsText = text()
         server = EditText(this).apply { inputType = InputType.TYPE_TEXT_VARIATION_URI; textSize = 14f }
         backupMiles = EditText(this).apply { inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; textSize = 14f }
         val body = column(
@@ -79,6 +81,10 @@ class SettingsActivity : Activity() {
             timerText, updateText,
             text("Updates from"), server,
             row(button("Save server") { saveServer() }, button("Load a state file") { pick() }),
+            text("Roads for routing with no signal", 16f),
+            text("With a state's roads on the phone, trips and drive times are worked out here, with no network. They're large: download on Wi-Fi."),
+            roadsText,
+            row(button("Download roads") { offerRoads() }, button("Remove roads") { removeRoads() }),
         )
         // The page scrolls under the screens bar; only the outer column takes the system bars' room.
         body.fitsSystemWindows = false
@@ -86,6 +92,50 @@ class SettingsActivity : Activity() {
         read(Core.profile(WireOut().u8(1).bytes()))
         showStates()
         showInfo(updateInfo())
+        showRoads()
+    }
+
+    private fun base(): String = (info?.url?.takeIf { it.isNotBlank() } ?: info?.minime ?: "https://pothole.minijoe.dev/states/").trimEnd('/') + "/"
+
+    private fun showRoads(how: String = "") {
+        val have = Roads.onPhone(this)
+        roadsText.text = (if (have.isEmpty()) "None on this phone." else have.entries.joinToString("\n") { (st, b) -> "$st: ${b / 1_000_000} MB" }) + how
+    }
+
+    /** The server's road tiles for the phone's states first, then the rest, to download one. */
+    private fun offerRoads() {
+        roadsText.text = "Asking the server which roads it has…"
+        val base = base()
+        Ui.work.execute {
+            val r = runCatching { Roads.offered(base) }
+            val mine = readStates(Core.states()).getOrNull().orEmpty().map { it.state }.toSet()
+            runOnUiThread {
+                val list = r.getOrElse { showRoads("\n${it.message}"); return@runOnUiThread }
+                    .sortedBy { if (it.state in mine) 0 else 1 }
+                if (list.isEmpty()) return@runOnUiThread showRoads("\nThe server has no road tiles yet.")
+                val labels = list.map { String.format(Locale.US, "%s: %,d MB to download, %,d MB on the phone", it.state, it.bytes / 1_000_000, it.tarBytes / 1_000_000) }
+                AlertDialog.Builder(this).setTitle("Download roads").setItems(labels.toTypedArray()) { _, i -> downloadRoads(base, list[i]) }
+                    .setNegativeButton("Cancel") { _, _ -> showRoads() }.show()
+            }
+        }
+    }
+
+    private fun downloadRoads(base: String, road: RoadFile) {
+        roadsText.text = "${road.state}: downloading roads…"
+        Ui.work.execute {
+            val t = SystemClock.elapsedRealtime()
+            val r = runCatching { Roads.download(this, base, road) { mb -> runOnUiThread { roadsText.text = "${road.state}: $mb MB of ${road.tarBytes shr 20} MB" } } }
+            val s = (SystemClock.elapsedRealtime() - t) / 1000
+            runOnUiThread { r.onFailure { showRoads("\n${it.message}") }.onSuccess { showRoads("\n${road.state}'s roads are ready (${s} s). Trips there now route on the phone.") } }
+        }
+    }
+
+    private fun removeRoads() {
+        val have = Roads.onPhone(this).keys.toList()
+        if (have.isEmpty()) return showRoads()
+        AlertDialog.Builder(this).setTitle("Remove roads").setItems(have.toTypedArray()) { _, i ->
+            Ui.work.execute { Roads.remove(this, have[i]); runOnUiThread { showRoads("\n${have[i]}'s roads removed.") } }
+        }.setNegativeButton("Cancel", null).show()
     }
 
     override fun onResume() {

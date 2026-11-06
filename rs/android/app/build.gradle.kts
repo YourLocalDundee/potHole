@@ -90,4 +90,9 @@ dependencies {
     // The map (PLAN-REWRITE.md: MapLibre Native). It brings a few small AndroidX pieces of its own; the app's code
     // uses framework Views only.
     implementation("org.maplibre.gl:android-sdk:13.6.1")
+    // Routing on the phone with downloaded road tiles (PLAN-REWRITE.md "Routing and navigation"). 0.6.4 bundles
+    // Valhalla 3.9.1, the version minime's tiles are built with. The app calls only its raw JSON methods.
+    implementation("io.github.rallista:valhalla-mobile:0.6.4")
+    // Its config types (ValhallaConfig), which its POM lists only for runtime.
+    implementation("io.github.rallista:valhalla-models-config:0.6.0")
 }

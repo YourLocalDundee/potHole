@@ -7,10 +7,39 @@
 //! and the next goes first for a minute after the main one fails; a "not on this map" answer tries the next server;
 //! any other refusal ("no route found") is final. A 404, or an answer that isn't a JSON object (a web page), is taken
 //! as a server without Valhalla behind it and skipped.
+//!
+//! On the phone, its own router ([`set_local`], valhalla-mobile with the state's road tiles) is asked before any
+//! server, for routes and drive times; whatever it can't answer goes to the servers as before.
 
 use serde_json::{json, Value};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
+
+/// Routing on the phone itself (valhalla-mobile with a state's road tiles, PLAN-REWRITE.md "Routing and
+/// navigation"): given an action ("route" or "sources_to_targets") and Valhalla's JSON request, the JSON answer, or
+/// None when it has no roads for these places or failed. Asked before any server; None falls through to them.
+pub type Local = Arc<dyn Fn(&str, &str) -> Option<String> + Send + Sync>;
+
+static LOCAL: RwLock<Option<Local>> = RwLock::new(None);
+
+/// Sets (or with None, clears) the phone's own router for every `Router`.
+pub fn set_local(local: Option<Local>) {
+    *LOCAL.write().unwrap() = local;
+}
+
+/// The phone's own answer for this request, when it gives a JSON object without an error.
+fn ask_local(path: &str, body: &Value) -> Option<Value> {
+    let action = match path {
+        "/route" => "route",
+        "/sources_to_targets" => "sources_to_targets",
+        // valhalla-mobile has no isochrone.
+        _ => return None,
+    };
+    let local = LOCAL.read().unwrap().clone()?;
+    let text = local(action, &body.to_string())?;
+    let d: Value = serde_json::from_str(&text).ok()?;
+    (d.is_object() && d.get("error").is_none() && d.get("error_code").is_none()).then_some(d)
+}
 
 /// The public server, the last fallback.
 pub const PUBLIC: &str = "https://valhalla1.openstreetmap.de";
@@ -84,6 +113,9 @@ impl Router {
     }
 
     async fn post(&self, path: &str, body: &Value) -> Result<Value> {
+        if let Some(d) = ask_local(path, body) {
+            return Ok(d);
+        }
         let main = self.servers[0].clone();
         let main_down = self.main_down_until.lock().unwrap().is_some_and(|t| Instant::now() < t);
         let order: Vec<String> = if main_down && self.servers.len() > 1 {
@@ -272,6 +304,43 @@ mod tests {
         let m = matrix_of(&d);
         assert_eq!(m.sec, vec![vec![Some(0.0), Some(600.0)], vec![None, Some(0.0)]]);
         assert_eq!(m.miles[0][1], Some(7.5));
+    }
+
+    /// The phone's own router goes first, and anything it can't answer goes on to the servers.
+    #[test]
+    fn local_first() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        // Nothing listens on port 9: had a request reached the servers, it would fail or wait on the public one.
+        let r = Router::new(&["http://127.0.0.1:9"]).unwrap();
+        let (a, b) = (LatLon { lat: 36.8745, lon: -94.8775 }, LatLon { lat: 36.9334, lon: -94.873 });
+        let line = encode(&[[-94.8775, 36.8745], [-94.873, 36.9334]]);
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        set_local(Some(Arc::new(move |action: &str, body: &str| {
+            seen.lock().unwrap().push(action.to_owned());
+            let req: Value = serde_json::from_str(body).unwrap();
+            match action {
+                "route" => {
+                    assert_eq!(req["locations"].as_array().unwrap().len(), 2);
+                    Some(json!({ "trip": { "legs": [{ "shape": line, "summary": { "time": 420.0, "length": 4.1 } }] } }).to_string())
+                }
+                "sources_to_targets" => Some(json!({ "sources_to_targets": [[{ "time": 0, "distance": 0 }, { "time": 420, "distance": 4.1 }], [{ "time": 400, "distance": 4.0 }, { "time": 0, "distance": 0 }]] }).to_string()),
+                _ => None,
+            }
+        })));
+        let route = rt.block_on(r.route(&[a, b])).unwrap();
+        assert_eq!(route.legs, vec![(420.0, 4.1)]);
+        assert_eq!(route.line.len(), 2);
+        let m = rt.block_on(r.matrix(&[a, b])).unwrap();
+        assert_eq!(m.sec[0][1], Some(420.0));
+        assert_eq!(*asked.lock().unwrap(), ["route", "sources_to_targets"]);
+        // An error answer from the phone isn't used: the request goes on to the servers.
+        set_local(Some(Arc::new(|_: &str, _: &str| Some(json!({ "error": "No suitable edges near location" }).to_string()))));
+        assert!(ask_local("/route", &json!({})).is_none());
+        set_local(Some(Arc::new(|_: &str, _: &str| None)));
+        assert!(ask_local("/sources_to_targets", &json!({})).is_none());
+        assert!(ask_local("/isochrone", &json!({})).is_none(), "valhalla-mobile has no isochrone");
+        set_local(None);
     }
 
     #[test]

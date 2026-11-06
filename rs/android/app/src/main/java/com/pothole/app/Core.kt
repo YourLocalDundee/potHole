@@ -68,4 +68,7 @@ object Core {
 
     /** The circle a pin (latitude, longitude, miles) makes, for the map ([readRing]). */
     @JvmStatic external fun circle(pin: ByteArray): ByteArray
+
+    /** Routes and drive times go to `roads.call(action, json)` ([Roads]) before any server; null clears it. */
+    @JvmStatic external fun useLocalRoads(roads: Any?)
 }

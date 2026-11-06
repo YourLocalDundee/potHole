@@ -61,6 +61,38 @@ pub extern "system" fn Java_com_pothole_app_Core_open<'l>(mut env: JNIEnv<'l>, _
     give(&mut env, bytes)
 }
 
+/// `useLocalRoads(roads)`: routes and drive times are asked of `roads.call(action, requestJson): String?` (Kotlin's
+/// `Roads`, valhalla-mobile with the downloaded road tiles) before any server; null clears it. Rust calls it on
+/// whichever thread asks for a route, attaching that thread to the JVM when it isn't already.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_pothole_app_Core_useLocalRoads<'l>(env: JNIEnv<'l>, _: JClass<'l>, roads: jni::objects::JObject<'l>) {
+    if roads.is_null() {
+        route::set_local(None);
+        return;
+    }
+    let (Ok(vm), Ok(obj)) = (env.get_java_vm(), env.new_global_ref(&roads)) else { return };
+    let vm = std::sync::Arc::new(vm);
+    route::set_local(Some(std::sync::Arc::new(move |action: &str, body: &str| -> Option<String> {
+        let mut env = vm.attach_current_thread().ok()?;
+        let r = (|| -> jni::errors::Result<Option<String>> {
+            let a = env.new_string(action)?;
+            let b = env.new_string(body)?;
+            let out = env
+                .call_method(&obj, "call", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", &[(&a).into(), (&b).into()])?
+                .l()?;
+            if out.is_null() {
+                return Ok(None);
+            }
+            let s: String = env.get_string(&JString::from(out))?.into();
+            Ok(Some(s))
+        })();
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+        r.ok().flatten()
+    })));
+}
+
 /// `importState(path)`: takes in a downloaded state file, then gives the states on the phone.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_pothole_app_Core_importState<'l>(mut env: JNIEnv<'l>, _: JClass<'l>, path: JString<'l>) -> jbyteArray {

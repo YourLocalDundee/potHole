@@ -746,6 +746,8 @@ class MainActivity : Activity() {
         val t = SystemClock.elapsedRealtime()
         var states = readStates(Core.open(filesDir.path))
         val ms = SystemClock.elapsedRealtime() - t
+        // Downloaded road tiles route on the phone first (no-op when there are none).
+        runCatching { Roads.load(this) }
         // State updates on their own from now on (a job already scheduled keeps its timing).
         updateInfo().onSuccess { Updates.schedule(this, it.every) }
         runOnUiThread {
