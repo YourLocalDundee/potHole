@@ -113,8 +113,7 @@ state from a store imported from the final Postgres dump. The website and today'
   for gaps ("One source per store"). Joseph's open questions are listed in each.
 - **Read next: "Stages: speed, navigation and hosting on minime" (2026-11-07)**, the measured analysis and the
   stage order for the next sessions. Stage 0 (the cutover check, then commit and push) was still running.
-- **Next, for Joseph:** the Play upload (below), then cutover steps 4 to 6; and the camera question in "Navigation:
-  links, not an engine".
+- **Next, for Joseph:** the Play upload (below), then cutover steps 4 to 6.
 - **Built 2026-11-06:** routing on the phone with no network (valhalla-mobile, road tiles per state; PLAN-REWRITE.md
   "Routing and navigation"). The Play bundle in `release/` was built before it; build it again to include it.
 - **Still open from the rewrite:** the size work in the state file (smaller strings, prices in cents), and the rest of
@@ -306,24 +305,26 @@ Bun and Postgres go away once the website does (cutover steps 4 to 6).
 - MapQuest: its developer site has a "Link to MapQuest" tool with three link forms (`q` parameters, `saddr`/`daddr`,
   and the `to:` keyword); its Route Planner takes 26 stops. Nothing documents whether a link opens the Android app
   (package com.mapquest.android.ace) or only the browser. MapQuest's API stays ruled out (no free plan).
-- **Neither app can avoid cameras or any chosen point.** So "set the route inside MapQuest" can't do the DeFlock
-  part; MapQuest is just another map app to hand the stops to.
+- **MapQuest shows cameras while driving.** Its Surveillance Layer (added mid-October 2026; SlashGear, Tom's
+  Hardware, Cybernews) marks known plate readers from Flock, Axon, Axis and Motorola/Vigilant with a cone for each
+  camera's direction; it's turned on in the map options. Its data was traced to OpenStreetMap, the same source as
+  potHole's camera layer. It does not route around them (its Avoid options are still highways, tolls and ferries),
+  and neither does Google Maps, which has no camera layer at all.
 
 **What potHole's own routing still does, and links can't:** drive-minute searches ("stores within 20 minutes"),
 the order of stops in Plan route and each leg's time, drive times with no signal, and the cameras drawn along the
 planned route before leaving. Those need a routing engine somewhere: minime's Valhalla when online (free, already
 running), the phone's tiles when not (optional download; stage 1 keeps it optional and off by default).
 
-**Decided:** no potHole turn-by-turn. potHole plans (order, times, cameras on the map), then hands the drive to the
-person's map app by link. The one-time choice becomes: Google Maps, MapQuest, or "my map app" (`geo:`), changeable
-in Settings. The road-tile download stays as an option for drive times with no signal, not as navigation.
+**Decided (Joseph, 2026-11-07):** no potHole turn-by-turn. potHole plans (order, times, cameras on the map), then
+hands the drive to the person's map app by link. The one-time choice becomes: Google Maps, MapQuest, or "my map
+app" (`geo:`), changeable in Settings. **For cameras while driving, the choice screen says: pick MapQuest and keep
+its Surveillance Layer turned on**; Google Maps shows none. The road-tile download stays as an option for drive
+times with no signal, not as navigation.
 
-**Open (Joseph): what happens with cameras while driving.** Three options, cheapest first:
-- [ ] A. Cameras on potHole's map of the route before leaving, none while driving (what exists today).
-- [ ] B. potHole routes around cameras itself (Valhalla's `exclude_locations`, on minime or the phone) and sends
-      that route to Google Maps as up to 9 pass-through points per link. Google will treat them as stops to pass,
-      and may still reroute. Medium work; no camera warnings while driving.
-- [ ] C. potHole's own turn-by-turn with camera warnings (the old plan). Large work; the only way to warn while driving.
+**Later, if wanted:** potHole routing around cameras itself (Valhalla's `exclude_locations`) and sending that route
+to the map app as up to 9 pass-through points per link; the apps may still reroute, and in most cities main roads
+can't all be avoided.
 
 ### The stages
 
@@ -345,7 +346,7 @@ minime) and `pothole-cli run ID /data/lmdb` for the runs after 22:20 UTC 2026-11
    MapQuest link from the "Link to MapQuest" forms and test on a phone with the MapQuest app installed and without
    (does the link open the app; how many stops it takes; fall back to Google's split otherwise). `google.navigation:`
    for "Navigate" to one store; `geo:` for "my map app".
-3. Joseph's camera answer (A, B or C above) goes in; A needs nothing more.
+3. The choice screen's camera line: MapQuest with its Surveillance Layer on for cameras while driving.
 4. Check: a three-stop trip opens whole in Google Maps and MapQuest on a real phone; Share route still works.
 
 **Stage 2: the search on the phone.** Target: Tulsa 25 mi all offers under 100 ms and a whole state under 250 ms
