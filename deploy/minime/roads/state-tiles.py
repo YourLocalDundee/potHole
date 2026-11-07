@@ -4,14 +4,21 @@ for valhalla-mobile on the phone (0.6.4 bundles Valhalla 3.9.1, the same as mini
 
 Runs inside the valhalla container (it has python3 and valhalla_build_extract):
   docker exec valhalla-valhalla-1 python3 /custom_files/state-tiles.py OUT_DIR ST [ST ...]
-A state takes every tile (all levels) that touches its box grown by MARGIN degrees, so trips that cross a nearby
-state line still route. Each state becomes OUT_DIR/<ST>.tar.gz (valhalla_build_extract -e, with its index, gzipped so the phone unpacks it
-as it downloads), and OUT_DIR/index.json gets its entry: the file, its bytes and sha256, the tar's bytes and sha256,
-the tile count, the box and the source extract's date. The tar itself isn't kept. Then, on minime's host:
-  docker run --rm -v ~/docker/valhalla/custom_files/state-roads:/src:ro -v pothole-rs-live:/data debian:trixie-slim     sh -c 'mkdir -p /data/states/roads && cp /src/*.tar.gz /data/states/roads/ && cp /src/index.json /data/states/roads/'
+A state takes every tile that touches its box grown by MARGIN degrees, so trips that cross a nearby state line still
+route. The phone keeps every road only around its home area and main roads across the rest (Joseph, 2026-11-06), so
+each state is served in two parts:
+- OUT_DIR/<ST>-main.tar.gz: the highway and arterial levels (0 and 1), a plain tar gzipped, which the phone unpacks
+  into its tile folder as it downloads. About a fifth of the state's tiles by size.
+- OUT_DIR/tiles/2/AAA/BBB/CCC.gph.gz: each local-road tile (level 2, 0.25 degrees square) on its own, gzipped, shared
+  by every state it touches. The phone fetches the ones around its home area.
+OUT_DIR/index.json (format 2) lists both: each state's main file (bytes and sha256 of the .gz, bytes unpacked, tile
+count, box), and every local tile ("2/000/751/618": [gz bytes, gz sha256, bytes]). A state whose whole-state
+<ST>.tar.gz (the first format) is in OUT_DIR is cut from that instead of the extract, and then removed. Then, on
+minime's host:
+  docker run --rm -v ~/docker/valhalla/custom_files/state-roads:/src:ro -v pothole-rs-live:/data debian:trixie-slim     sh -c 'mkdir -p /data/states/roads && cp -r /src/*-main.tar.gz /src/tiles /data/states/roads/ && cp /src/index.json /data/states/roads/'
 Caddy serves it as states/roads/ (packd prunes only inside each state's own folder).
 """
-import gzip, hashlib, json, os, subprocess, sys, tarfile, time
+import gzip, hashlib, io, json, os, subprocess, sys, tarfile, time
 
 SRC = "/custom_files/valhalla_tiles.tar"
 CONF = "/custom_files/valhalla.json"
@@ -48,45 +55,74 @@ BOXES = {
 }
 
 
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def write_atomic(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".part", "wb") as f:
+        f.write(data)
+    os.replace(path + ".part", path)
+
+
 def main():
     out, states = sys.argv[1], [s.upper() for s in sys.argv[2:]]
     os.makedirs(out, exist_ok=True)
+    index_path = os.path.join(out, "index.json")
+    index = json.load(open(index_path)) if os.path.exists(index_path) else {}
+    if index.get("format") != 2:
+        index = {"format": 2, "states": {}, "local": {}}
     for st in states:
         t0 = time.time()
         a, b, c, d = BOXES[st]
         bbox = f"{b - MARGIN},{a - MARGIN},{d + MARGIN},{c + MARGIN}"  # minx,miny,maxx,maxy
-        part = os.path.join(out, f".{st}.tar")
-        # Reads the whole-US extract (mjolnir.tile_extract in the config) and keeps the tiles touching the box.
-        subprocess.check_call(
-            ["valhalla_build_extract", "-c", CONF, "-e", part, "-b", bbox, "--overwrite"], stdout=subprocess.DEVNULL)
-        tar = os.path.join(out, f"{st}.tar")
-        os.replace(part, tar)
-        with tarfile.open(tar) as t:
-            tiles = sum(1 for m in t if m.name.endswith(".gph"))
-        gz = tar + ".gz"
-        th, gh = hashlib.sha256(), hashlib.sha256()
-        with open(tar, "rb") as f, open(gz + ".part", "wb") as raw:
-            with gzip.GzipFile(fileobj=raw, mode="wb", compresslevel=6, mtime=0) as z:
-                for chunk in iter(lambda: f.read(1 << 20), b""):
-                    th.update(chunk)
-                    z.write(chunk)
-        os.replace(gz + ".part", gz)
-        with open(gz, "rb") as f:
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                gh.update(chunk)
-        info = {
-            "file": f"roads/{st}.tar.gz", "bytes": os.path.getsize(gz), "sha256": gh.hexdigest(),
-            "tarBytes": os.path.getsize(tar), "tarSha256": th.hexdigest(), "tiles": tiles, "bbox": bbox,
-            "valhalla": "3.9.1", "sourceDate": time.strftime("%Y-%m-%d", time.gmtime(os.path.getmtime(SRC))),
+        whole = os.path.join(out, f"{st}.tar.gz")
+        tar = None
+        if not os.path.exists(whole):
+            tar = os.path.join(out, f".{st}.tar")
+            # Reads the whole-US extract (mjolnir.tile_extract in the config) and keeps the tiles touching the box.
+            subprocess.check_call(
+                ["valhalla_build_extract", "-c", CONF, "-e", tar, "-b", bbox, "--overwrite"], stdout=subprocess.DEVNULL)
+        main_tar = io.BytesIO()
+        tiles = main_bytes = local_new = 0
+        with tarfile.open(whole if tar is None else tar, "r:*") as src, tarfile.open(fileobj=main_tar, mode="w") as dst:
+            for m in src:
+                if not m.isfile() or not m.name.endswith(".gph"):
+                    continue  # index.bin: it lists offsets in this tar only
+                data = src.extractfile(m).read()
+                tiles += 1
+                if m.name.startswith(("0/", "1/")):
+                    info = tarfile.TarInfo(m.name)
+                    info.size, info.mtime, info.mode = len(data), 0, 0o644
+                    dst.addfile(info, io.BytesIO(data))
+                    main_bytes += len(data)
+                elif m.name.startswith("2/"):
+                    key = m.name[:-4]
+                    if index["local"].get(key, [0, "", 0])[2] == len(data) and os.path.exists(os.path.join(out, "tiles", key + ".gph.gz")):
+                        continue  # the same tile, already written for a state next door
+                    gz = gzip.compress(data, compresslevel=9, mtime=0)
+                    write_atomic(os.path.join(out, "tiles", key + ".gph.gz"), gz)
+                    index["local"][key] = [len(gz), sha(gz), len(data)]
+                    local_new += 1
+        gz = gzip.compress(main_tar.getvalue(), compresslevel=6, mtime=0)
+        write_atomic(os.path.join(out, f"{st}-main.tar.gz"), gz)
+        index["states"][st] = {
+            "file": f"roads/{st}-main.tar.gz", "bytes": len(gz), "sha256": sha(gz), "tarBytes": len(main_tar.getvalue()),
+            "tarSha256": sha(main_tar.getvalue()), "mainBytes": main_bytes, "tiles": tiles, "bbox": bbox,
             "builtAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
-        os.remove(tar)
-        index_path = os.path.join(out, "index.json")
-        index = json.load(open(index_path)) if os.path.exists(index_path) else {}
-        index[st] = info
-        json.dump(index, open(index_path + ".part", "w"), indent=2, sort_keys=True)
+        index["valhalla"] = "3.9.1"
+        index["sourceDate"] = time.strftime("%Y-%m-%d", time.gmtime(os.path.getmtime(SRC)))
+        if tar is not None:
+            os.remove(tar)
+        else:
+            os.remove(whole)
+        with open(index_path + ".part", "w") as f:
+            json.dump(index, f, separators=(",", ":"), sort_keys=True)
         os.replace(index_path + ".part", index_path)
-        print(f"{st}: {tiles} tiles, {info['tarBytes'] / 1e6:.1f} MB, {info['bytes'] / 1e6:.1f} MB gzipped, in {time.time() - t0:.0f} s", flush=True)
+        print(f"{st}: {tiles} tiles; main roads {main_bytes / 1e6:.0f} MB, {len(gz) / 1e6:.0f} MB gzipped; "
+              f"{local_new} local tiles written; in {time.time() - t0:.0f} s", flush=True)
 
 
 if __name__ == "__main__":

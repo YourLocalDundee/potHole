@@ -40,6 +40,7 @@ class CartActivity : Activity() {
     private lateinit var lines: Ui.Lines
     private var shown: List<Line> = emptyList()
     private var stops: List<Stop> = emptyList()
+    private var roadsFor: Set<Pair<Double, Double>> = emptySet()
     /** The planned trip's stops in order and its whole-trip link, once planned. */
     private var planned: List<Stop> = emptyList()
     private var tripLink: String? = null
@@ -121,6 +122,13 @@ class CartActivity : Activity() {
         val warnings = List(r.u32()) { r.text() }
         shown = out
         stops = found
+        // The stores' local road tiles, so the trip routes on the phone with no signal (Roads.fetchFor).
+        val places = found.filter { !it.lat.isNaN() }.map { it.lat to it.lon }
+        if (places.isNotEmpty() && places.toSet() != roadsFor) {
+            roadsFor = places.toSet()
+            val base = Roads.base()
+            Ui.work.execute { runCatching { Roads.fetchFor(this, base, places) } }
+        }
         // A plan for other stores than the cart's (one taken out, or one added since) would send you the wrong way.
         if (planned.isNotEmpty()) {
             val inCart = found.map { it.id }.toSet()
