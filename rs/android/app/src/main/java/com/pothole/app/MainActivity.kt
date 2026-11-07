@@ -742,6 +742,33 @@ class MainActivity : Activity() {
 
     // ---- state files ----
 
+    /**
+     * The first launch's question: the home ZIP code (refresh by demand, PLAN-REWRITE.md; 35 miles around it, which
+     * Settings can change). Asked once; "Not now" leaves it for Settings. Then [then].
+     */
+    private fun askHome(then: () -> Unit) {
+        Roads.markAskedHome(this)
+        val zip = EditText(this).apply { hint = "ZIP code"; inputType = InputType.TYPE_CLASS_NUMBER }
+        AlertDialog.Builder(this).setTitle("Your home ZIP code")
+            .setMessage("potHole keeps the stores around home fresh, and every road there for routing with no signal. You can change it in Settings.")
+            .setView(zip)
+            .setPositiveButton("Save") { _, _ ->
+                val z = zip.text.toString().trim()
+                if (!Regex("\\d{5}").matches(z)) { status.text = "A ZIP code is 5 digits: set it in Settings."; then(); return@setPositiveButton }
+                work.execute {
+                    val found = readPlaces(Core.places(WireOut().text(z).u8(0).bytes())).getOrNull()?.firstOrNull()
+                    if (found != null) Roads.setHome(this, Home(z, found.label, found.lat, found.lon, 35.0))
+                    runOnUiThread {
+                        status.text = if (found != null) "Home: ${found.label}, 35 miles around." else "Couldn't look up $z: set it in Settings."
+                        then()
+                    }
+                }
+            }
+            .setNegativeButton("Not now") { _, _ -> then() }
+            .setOnCancelListener { then() }
+            .show()
+    }
+
     private fun openStates() = work.execute {
         val t = SystemClock.elapsedRealtime()
         var states = readStates(Core.open(filesDir.path))
@@ -754,10 +781,13 @@ class MainActivity : Activity() {
             showStates(states, "opened in $ms ms")
             showLayers()
             reportFullyDrawn()
-            // A new phone: offer the state it's in to download.
-            if (states.getOrNull()?.isEmpty() == true) {
-                Updates.offerStates(this, { if (it.isNotEmpty()) status.text = it }) { showStates(readStates(Core.states()), "downloaded"); showLayers() }
+            // A new phone: ask its home ZIP once, then offer the state it's in to download.
+            val offer = {
+                if (states.getOrNull()?.isEmpty() == true) {
+                    Updates.offerStates(this, { if (it.isNotEmpty()) status.text = it }) { showStates(readStates(Core.states()), "downloaded"); showLayers() }
+                }
             }
+            if (Roads.home(this) == null && !Roads.askedHome(this)) askHome(offer) else offer()
         }
         // State files copied over USB into Android/data/com.pothole.app.next/files are taken in, then removed.
         val dropped = getExternalFilesDir(null)?.listFiles { f -> f.name.endsWith(".pack") || f.name.endsWith(".pack.zst") }

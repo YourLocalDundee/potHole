@@ -65,6 +65,11 @@ object Roads {
         return Home(zip, p.getString("label", zip)!!, p.getFloat("lat", 0f).toDouble(), p.getFloat("lon", 0f).toDouble(), p.getFloat("miles", 35f).toDouble())
     }
 
+    /** Whether the first launch's home question was asked (MainActivity.askHome). */
+    fun askedHome(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("askedHome", false)
+
+    fun markAskedHome(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("askedHome", true).apply()
+
     fun setHome(context: Context, home: Home) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("zip", home.zip).putString("label", home.label)
             .putFloat("lat", home.lat.toFloat()).putFloat("lon", home.lon.toFloat()).putFloat("miles", home.miles.toFloat()).apply()
