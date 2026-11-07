@@ -111,8 +111,9 @@ state from a store imported from the final Postgres dump. The website and today'
 - **Planned, not built:** refresh by demand, with home areas from a ZIP code and fast fill for a pin no one has
   scanned (PLAN-REWRITE.md "Refresh by demand"); and one source per store, the one with the most, with the others
   for gaps ("One source per store"). Joseph's open questions are listed in each.
-- **Read next: "Stages: speed, navigation and hosting on minime" (2026-11-07)**, the measured analysis and the
-  stage order for the next sessions. Stage 0 (the cutover check, then commit and push) was still running.
+- **Read next: "Stages: speed, navigation and hosting on minime"** (the measurements and the stage order) and then
+  **"Implementation plan: the fastest and lightest potHole"** (what to build in each stage, with sources), both
+  2026-11-07. Pushed to GitHub that night; stage 0's cutover check results still to record.
 - **Next, for Joseph:** the Play upload (below), then cutover steps 4 to 6.
 - **Built 2026-11-06:** routing on the phone with no network (valhalla-mobile, road tiles per state; PLAN-REWRITE.md
   "Routing and navigation"). The Play bundle in `release/` was built before it; build it again to include it.
@@ -421,6 +422,320 @@ measured as still slow.
   Routing). First launch asks the home ZIP.
 - State file format 7 (built, checked, not deployed: stage 1).
 - `pothole-cli sizes FILE` for the size work.
+
+## Implementation plan: the fastest and lightest potHole (researched 2026-11-07)
+
+Joseph, 2026-11-07: "doc the plan in detail for best method of implementation and fastest app while most lightweight
+even if structure changes are needed to make it hit those goals ... go as deep as needed for research and outside
+sources for ideas." This section is that plan. It was written after five research passes (on-device search
+structures, the Android build, hosting and deltas, offline maps and navigation, the refresh daemon and LMDB); every
+number is from a cited source or measured here. It refines the "Stages" section above: the stage order stands, and
+this says exactly what to build in each and why. Read "Stages" first for the measurements of what exists today.
+
+### The shape to build toward
+
+Five structural changes, each justified below. Everything else is tuning.
+
+1. **The phone library splits in two.** `libpothole.so` today is 10 MB because the phone's "refresh from the
+   sources myself" unpacks the state file into an LMDB store on the phone, runs the scrapers, and repacks: that
+   drags LMDB, the scrapers, regex, tokio's multi-thread runtime, two zstd and two brotli versions and jiff's time
+   zone database into every install (244 crates). The core (open file, search, screens, trips, updates) becomes one
+   small library; the phone's own refresh becomes a separate on-demand feature module, or is dropped if Joseph no
+   longer wants it now that minime refreshes and the files are hosted elsewhere (stage 6). Expected: the core at
+   2 to 4 MB raw, about 1 to 2 MB downloaded.
+2. **State file format 8: built for the walk, not the row.** Filters become bitsets and sparse bitmaps built on
+   minime; words become an FST; per-store medians are precomputed; prices are integers; the file is laid out in
+   16 KB-aligned sections so the search touches only the pages it needs. The phone never sorts, never builds a row it
+   won't show, and never writes JSON.
+3. **Files are hosted on Cloudflare R2, not served from the home line.** minime still fetches and builds; one
+   `rclone sync` publishes. Phones poll a tiny `index.json` with `If-None-Match` and fetch only content-hashed blobs.
+4. **The refresh daemon fetches less, by evidence.** Conditional GETs where the source honours them (Dutchie and
+   Weedmaps answer 304, verified live), a content hash where it doesn't (Jane, Leafly), stores polled by how often
+   they change, the four sources side by side with their own rate limiters, and LMDB opened with `NO_READ_AHEAD`.
+5. **Navigation by hand-off, maps by file.** potHole plans; the person's map app drives (decided above). The map
+   works offline from a per-state PMTiles file that MapLibre already reads; routing stays valhalla-mobile; Ferrostar
+   is the later turn-by-turn layer if Joseph wants camera warnings in potHole itself.
+
+Languages stay: Rust core, Kotlin shell with framework Views, Python only for one-off tools on minime. No SQLite, no
+tantivy, no AndroidX beyond what Play's profile installer would need (optional, see F3).
+
+### Targets (measured on an arm64 phone, release build; the x86 emulator doesn't count)
+
+| What | Today | Target |
+| --- | --- | --- |
+| 25 mi search, every offer (Tulsa, 78k offers) | 260 to 305 ms (emulator) | first screen under 30 ms, all rows under 100 ms |
+| Whole state (Oklahoma, 334k items) | not measured | under 250 ms |
+| Oklahoma full download | 21.6 MB | under 12 MB |
+| 12-hour delta | 1.3 to 2.1 MB | under 0.7 MB; 0 bytes when nothing changed (304) |
+| Oklahoma on the phone | 181 MB (format 6), 145 MB (format 7) | under 110 MB |
+| Play download, arm64 | about 9 MB (MapLibre 4.5 + Rust ~2.5 + valhalla 2.4, deflated) | under 7 MB without roads; roads as an on-demand module |
+| App cold start to the map | not measured | under 600 ms on a mid-range phone |
+| minime: packing Oklahoma | 150 s CPU per build (zstd 19, long mode) | under 25 s |
+| minime: a state pass, one source | 40 to 80 min | the same wall time, near-zero CPU; changes published within 15 min of landing |
+
+### A. The search engine (format 8)
+
+**A1. Pre-sorted walk with streaming top-k (no new dependencies).** The file already keeps `order` (price rows
+cheapest per gram first). Make the walk the whole search: `filter = AND(area, type, strain, brand, flags, words)`
+as a bitmap (microseconds), then walk `order`, emit rows whose item bit is set, stop after the first page, and let
+the rest of the walk finish on a background thread that reports the count. Grouped results stream the same way: in
+ascending price order the first row seen for a product is its cheapest, so a "seen products" bitset is all grouping
+needs. This is Lucene's index-sorting early termination and Elasticsearch's `track_total_hits: false`, applied to one
+sort key. (Sources: Lucene sorter docs; Elasticsearch index sorting.)
+
+**A2. Filters as bitmaps built on minime.** Two kinds, by density:
+- Dense dimensions (product type, kind, form, license, on-sale, stock, each boolean flag): a plain `&[u64]` bitset
+  over item rows, read straight from the mmap, 8-byte aligned. At 334k items that's 42 KB each; the CRoaring paper's
+  own table shows plain bitsets beat Roaring on dense data (0.13 vs 0.22 cycles per value).
+- Sparse, high-cardinality dimensions (brand, strain name, subtype, grid cell, each word's postings): Roaring
+  bitmaps in Portable format, stored in the file at any offset and opened as `croaring::BitmapView` (a read-only
+  view over the bytes, no copy; CRoaring 5.5.5 measured 18 to 30 µs per AND on arm64). If a C object in the .so is
+  unwanted, `roaring` 0.12 (pure Rust, NEON on stable) copies each bitmap on open; cache per dimension.
+- Area: the store grid cells inside the bounding box give a store bitset; a store-to-items run table turns it into
+  an item bitmap (the file already has `stores.items` runs). Cells wholly inside a circle or polygon are taken whole;
+  only edge cells test stores one by one (the plan's rule; not built yet).
+
+**A3. Words as an FST.** `fst` 0.4.7: a word-to-posting-offset map opened on a byte slice with no allocation or
+copy (`Fst::new` reads 32 bytes of metadata), prefix queries free, Levenshtein fuzzy optional. The vocabulary of
+item names, brands and subtypes is tens of thousands of terms, so the FST is well under 1 MB; a hand-rolled
+trigram-to-posting table (sorted u32 keys) only if true substring matching is still needed after measuring. This
+replaces today's `text.text`/`text.word` pairs (6.3 MB raw, 1.5 MB compressed). Verify the FST once at install, not
+per search.
+
+**A4. Precomputed per-store medians.** "Typical prices nearby" (medians by type and weight, and recreational
+eighths) is computed in packd per store, so a search reads one small row per store in the area instead of every
+price. Reports already do this for cities; the per-store table is the same code at store grain.
+
+**A5. Integer columns, bit-packed where it pays.** Prices and weights as `i32` cents and milligrams, times as `i64`
+seconds; `tantivy-bitpacker`'s `BitUnpacker` reads a bit-packed column straight from `&[u8]` and has
+`get_ids_for_value_range` for "price per gram between a and b". Drop duplicated columns (`stores.lat/lon` f64 beside
+`lat_e6/lon_e6`; `brand_lower` derivable). Measured on Oklahoma: every price column is 2.9 MB raw, so cents halve
+the phone copy's price columns; downloads gain little (they compress to 0.2 to 0.4 MB each already).
+
+**A6. Strings.** Keep format 7's split addresses. Drop `product_key` strings if the phone can rebuild them from the
+name with `normalize` (7 MB raw); drop photo addresses the app never shows (keep one thumbnail form per source,
+7.2 MB raw today). Item names (7.6 MB) stay.
+
+**A7. File layout.** rkyv 0.8 stays (in-place reads, 16-byte alignment). Put each section (bitsets, bitmaps, FST,
+sorted order, columns, strings, history) at a 16 KB-aligned offset with a small section table, so `madvise(WillNeed)`
+can prefetch the hot sections at open and the history columns (only the product page reads them) stay cold.
+`access_unchecked` on a file whose hash was checked at download; validation never runs per search.
+
+**A8. Output.** The phone path writes rows straight to the wire format (`crates/ffi/src/wire.rs`), no
+`serde_json::Value`. JSON stays for `pothole-cli` and tests. `serde_json` then leaves the phone library (Microsoft's
+size table: 200 to 350 KB), as does `regex` where `regex-lite` serves.
+
+**A9. SIMD.** Not first. NEON is the aarch64 baseline, so a chunked scalar loop over `&[u32]` usually
+autovectorises; reach for `wide` 1.7 or `fearless_simd` 1.2 (both stable, dependency-free) only when a profile shows
+the scan, not page faults, is the cost. `std::simd` is still nightly-only in 2026.
+
+**A10. Checks.** The twelve parity searches from milestone 7 must give the same rows; times recorded on the phone
+before and after each of A1 to A5; `pothole-cli sizes` before and after A5 to A7.
+
+### B. Downloads and hosting
+
+**B1. Host: Cloudflare R2 behind a custom domain, with Cloudflare's cache in front.** Free tier 10 GB-month, 1 M
+Class A and 10 M Class B operations a month, egress free; Range and `If-None-Match` supported; files up to 512 MB
+cacheable; R2 is a Developer Platform product, so serving large files through it is within Cloudflare's terms (plain
+CDN use of large files isn't). Cost: $0 at 1,000 phones; $0 to about $13 at 30,000 phones (the worst case with no
+cache hits, 35 M reads at $0.36 per million). Backblaze B2 proxied through Cloudflare is the free second choice (10 GB
+free, free egress to Cloudflare); GitHub Releases only for the big road-tile files; Cloudflare Pages can't (25 MiB per
+file, no Range). minime keeps `states/` as the fallback URL; the app's "Updates from" setting already takes any base.
+
+**B2. Publish.** packd writes to a staging folder and runs, after each build:
+`rclone sync OUT r2:bucket --exclude index.json --checksum --fast-list --header-upload "Cache-Control: public,
+max-age=31536000, immutable"` then `rclone copyto OUT/index.json r2:bucket/index.json --header-upload
+"Cache-Control: public, max-age=60, must-revalidate"`. Blobs are named by content hash and never change;
+`index.json` is the only mutable URL. About 100 PUTs per cycle, 150k a month, inside the free 1 M. Uploading from
+home is ordinary client traffic.
+
+**B3. The phone's update.** Every 3 hours (today's timer, with a random offset) `GET index.json` with
+`If-None-Match`; on 304 nothing else happens (a few hundred bytes). On 200, fetch the one delta it needs with Range
+resume. Today's `updates.rs` sends no conditional headers (checked 2026-11-07); add them.
+
+**B4. Deltas.** Keep zstd `--patch-from` (the official wiki: patch sizes comparable to bsdiff at level 19, far faster;
+HDiffPatch would be 10 to 15% smaller and apply in 20 MB instead of needing the whole old file in memory; worth a
+trial once the phone's memory is measured). Make deltas against the last 12 builds (6 today) so a phone that slept
+a day still gets a patch. Dictionary training does nothing for files this size (zstd: "mostly effective in the first
+few KB"); skip it. Serve `.zst` as opaque bytes, no `Content-Encoding`, so cached Range requests work.
+
+**B5. Compression settings on minime.** packd's delta encoder turns on long-distance matching with a large window,
+which makes zstd single-threaded on a 180 MB input (jobs are 4 × window); with level 19 that is the 150 s. Change
+to level 9 to 12, `-T4`, no long mode for deltas (`--patch-from` engages long mode itself when the reference needs
+it); keep 19 (or `--ultra -22`) for full files, which build less often. Measure with `zstd -b9 -b12 -b19 -T4` on a real
+state file; expect well under 30 s per build at a few percent more bytes.
+
+### C. The refresh daemon on minime
+
+**C1. Don't fetch what hasn't changed.** Verified live 2026-11-06: Weedmaps' discovery API returns a stable weak
+ETag and answers `If-None-Match` with 304 and no body (`Cache-Control: max-age=60`, so polling faster than a minute
+is pointless); Dutchie's `/graphql` persisted-query GET is Express, whose ETag is a hash of the body, and answers
+304 (don't send `Cache-Control: no-cache` on the request, or Express ignores the validator). Jane's Algolia API and
+Leafly's pages send `no-store` and no validator: hash the canonical payload with XXH3 (`xxhash-rust`, tens of GB/s)
+and skip parse and write when equal. Keep per store `{etag, body_hash, last_change_at}`. Today `run.rs` hashes
+nothing (checked 2026-11-07). This is the first-order win: no parse, no LMDB write, no delta bytes for stable stores.
+
+**C2. Poll by volatility.** Stores that answered "unchanged" ten passes running get a longer interval; stores that
+changed recently go first in the 30-minute spread, so changes reach phones sooner at the same politeness. Pack on a
+change trigger (N changed stores or 15 minutes, whichever first) instead of a fixed 30 minutes once most passes are
+no-ops.
+
+**C3. Concurrency with manners.** One tokio task per source, each with its own keyed `governor` limiter (GCRA,
+jitter built in) and a `Semaphore` for in-flight requests per host; `backon` for retries with jitter; on 429 or 503
+read `Retry-After` and pause the whole host, then ramp back. Treat `cf-mitigated: challenge` as its own state.
+Wall time per pass becomes the slowest source, not the sum.
+
+**C4. Cloudflare on Dutchie.** `wreq` (already the HTTP client; Apache-2.0) with a current Chrome profile and a
+sticky User-Agent and IP; FlareSolverr (MIT, already on minime) only to mint a `cf_clearance` cookie when a
+challenge appears, then back to `wreq`. In the live probe `dutchie.com/graphql` wasn't challenged at all.
+
+**C5. LMDB stays**, opened with `EnvFlags::NO_READ_AHEAD` (LMDB's own advice for a database larger than RAM:
+default readahead wastes 15 of every 16 pages on random reads; today it isn't set), writes batched into one
+transaction per store or per N stores, read transactions short. Keep the packer from evicting the hot pages: write
+its outputs with `posix_fadvise(DONTNEED)` or in a cgroup with `memory.high`. Only if cold-read stalls are measured
+after that: `fjall` (pure Rust LSM, compressed, bounded cache) or RocksDB. redb's table (Ryzen 9950X3D, NVMe) has
+LMDB fastest on every read row (0.63 s random reads vs redb 0.93, fjall 2.2, RocksDB 2.9, SQLite 4.3); the one
+published case where LMDB lost was a 1-billion-key store under a 1 GB cgroup cap, far from this box.
+
+**C6. Parser.** `sonic-rs` (Apache-2.0, serde-compatible, 2 to 3× serde_json on string-heavy JSON, needs
+`target-cpu=native` on the N100, which has AVX2 and no AVX-512). A second-order win after C1; its lazy `get` can read
+a change marker before parsing the rest.
+
+**C7. Disk.** 86% used. Before anything else, measure the Postgres volume, `pothole-rs-backups`, the 20 GB Valhalla
+extract and the state-roads copies, and prune with Joseph's yes.
+
+### D. The app's shape and build
+
+**D1. Split the Rust library.** `ffi` becomes `ffi-core` (open, search, screens, profile, trips, updates, roads
+hook) and `ffi-backup` (the phone's own refresh: store, sources, packing). `ffi-core` must not depend on `store`,
+`sources`, `regex` or the multi-thread tokio runtime; `trend` and `flags` helpers it uses move to a small shared
+crate. `ffi-backup` ships as an on-demand dynamic feature module (Play Feature Delivery; load with ReLinker as
+Google's guide says) or is dropped.
+
+**D2. Release profile.** `opt-level="z"` (compare with "s"), `lto="fat"`, `codegen-units=1`, `panic="abort"`,
+`strip=true`; then `cargo bloat --release --crates` per target to find what's left (serde_json, regex, jiff's tzdb,
+duplicate zstd and brotli versions: unify through `[patch]` or feature flags). Literature: 495 KB to 95 KB on one
+JNI library; bitdrift's SDK: LTO and dead-code stripping the largest win, flags 26%, panic=abort 19%. Optional nightly
+`-Zbuild-std` with `panic_immediate_abort` for another ~15%. Expected: 10 MB raw to 2 to 4 MB.
+
+**D3. MapLibre.** Switch to `org.maplibre.gl:android-sdk-opengl` (10.8 MB raw / 3.8 MB deflated on arm64 vs the
+Vulkan default's 12.8 / 4.5, and it runs on every device); never the multi-backend artifact (ships both). No lighter
+MVT renderer exists in a maintained state (maplibre-rs is a proof of concept; mapsforge is 1 to 2 MB of Java but a
+different tile format and no style JSON; osmdroid archived; tangram dormant).
+
+**D4. valhalla-mobile.** 7.5 MB raw / 2.4 MB deflated on arm64; 0.6.4 is current and the smallest there is. Put it in
+an on-demand feature module with the roads download, so the base app carries neither; or keep it in the base if
+drive-minute searches offline are core.
+
+**D5. Bundle and shrink.** Ship the AAB (Play sends one ABI; armeabi-v7a and x86_64 in the bundle cost users
+nothing). `minifyEnabled true` already; add `src/main/baseline-prof.txt` (plain framework apps can; Play AOT-compiles
+on API 28+; `androidx.profileinstaller` only if API 26/27 and sideloads matter). Kotlin stdlib after R8 is tens of KB
+(Jake Wharton's measurement: 1.62 MiB to 41 KiB).
+
+**D6. Startup.** `System.loadLibrary` for Rust and valhalla on a background thread (a 10 MB library costs ~100 ms to
+load; measured on Joplin's React Native libs); only MapLibre is on the first frame's path. Keep native libraries
+uncompressed and 16 KB-aligned (already; Play blocks unaligned updates from 2027-02-01). `mmap` the state file and
+never pre-read it: file-backed pages are clean page cache, not anonymous memory, and are reclaimed before Android's
+PSI-based killer touches the app; prefetch only the hot sections (A7).
+
+### E. Maps and navigation
+
+**E1. Offline map per state (PMTiles).** MapLibre Android has read PMTiles since 11.7.0: set the source URL to
+`pmtiles://file:///data/.../OK.pmtiles` with a local copy of the style, glyphs and sprite; no SDK change (13.6.1).
+Build per state on minime with `pmtiles extract https://build.protomaps.com/<date>.pmtiles OK.pmtiles --region
+OK.geojson --maxzoom 13` (daily planet builds exist; `--dry-run` prints the size). Sizes from published extracts:
+contiguous US z0-13 about 4 GB, z0-15 19 GB; per state at z14 roughly 200 MB to 1 GB for large states (Mapsforge's
+full-detail files: California 855 MB, Ohio 256 MB, Delaware 17 MB). Default: z0-12 across the state and z14 only
+around the home area (the same shape as the road tiles), served from R2 like everything else; openfreemap stays the
+online source. Tiles ODbL, style CC0, code BSD-3.
+
+**E2. Routing.** Keep valhalla-mobile 0.6.4 (Valhalla 3.9.1, route and matrix, no isochrone; nothing newer is
+smaller). Road tiles as built 2026-11-07 (main roads per state, local tiles around home and at a trip's stores).
+
+**E3. Hand-off (decided above).** Google Maps by `dir/?api=1` links (9 stops in the app), `google.navigation:` for
+one stop; MapQuest by its "Link to MapQuest" forms, with its Surveillance Layer for cameras; DeFlock or FlockHopper
+by clipboard and package launch; any other app by `geo:`.
+
+**E4. Later, cameras in potHole itself.** Two cheap pieces, when wanted:
+- Avoidance: compute the fast route, take cameras within a 2 to 5 km corridor from the camera layer, re-route with
+  them as Valhalla `exclude_locations` (default `service_limits.max_exclude_locations` is 50; valhalla-mobile builds
+  its config in code, so raise it; `exclude_polygons` for directional cones, limits 10,000 m and 100 vertices),
+  accept the result only if it passes fewer cameras and the detour is under a cap (FlockFree's heuristic: up to four
+  passes, 15 to 30 min or 1.5 to 2×). Exclusion is a hard edge filter, so the cost is one snap per point.
+- Turn-by-turn with warnings: Ferrostar (BSD, Rust core with UniFFI, `core` AAR 4 MB, 0.59.0 on 2026-10-22) on top
+  of valhalla-mobile through its `CustomRouteProvider` with `format: osrm` (FlockHopper's "navigation core is
+  open-source, built on Ferrostar"). Warnings are a proximity check against the local camera list on Ferrostar's
+  location updates. Its UI is Compose; use `core` only with potHole's own MapLibre view to stay without AndroidX.
+
+### F. Order of work, revised
+
+The stage numbers above stand. What each now contains, with the parts of this plan:
+
+- **Stage 0:** the cutover check, commit, push (done 2026-11-07 for the push; the check's results still to record).
+- **Stage 1:** ship format 7 and the app together; the navigation choice (E3); B3's conditional headers (small).
+- **Stage 2:** the search: A1, A4, A8 first (no new dependencies, largest gains), then A2 and A3 as format 8, then
+  A5 to A7 with the size work. Each step measured on Joseph's phone.
+- **Stage 3:** smaller files: what's left of A5 to A7 after stage 2, plus B4 and B5 on minime.
+- **Stage 4:** fetch less: C1, C2, C3, C5 (the one-line `NO_READ_AHEAD` can go first), then refresh by demand and
+  one source per store as planned, C4 and C6 last.
+- **Stage 5:** minime housekeeping: C7 first (disk), the Play notice, Postgres and Bun retired.
+- **Stage 6:** hosting: B1, B2, B3; the app's default base becomes the R2 domain with minime as fallback.
+- **Stage 7:** the app's shape: D1 to D6, E1 (offline map), road tiles for every state; then E4 if Joseph wants
+  cameras in potHole.
+
+D2 and D3 are an afternoon each and can be pulled forward whenever a release is being built.
+
+### Sources
+
+On-device search: https://docs.rs/croaring/latest/croaring/bitmap/struct.BitmapView.html ·
+https://github.com/RoaringBitmap/CRoaring · https://arxiv.org/pdf/1709.07821 ·
+https://pkg.go.dev/github.com/RoaringBitmap/gocroaring@v1.2.0 · https://github.com/roaringbitmap/roaring-rs/releases/tag/v0.12.0 ·
+https://docs.rs/fst/latest/fst/ · https://burntsushi.net/transducers/ ·
+https://docs.rs/tantivy-bitpacker/latest/tantivy_bitpacker/struct.BitUnpacker.html ·
+https://shnatsel.github.io/state-of-simd-rust-2026/ · https://docs.rs/wide/latest/wide/ · https://docs.rs/fearless_simd/latest/fearless_simd/ ·
+https://lucene.apache.org/core/4_8_0/misc/org/apache/lucene/index/sorter/package-summary.html ·
+https://www.elastic.co/guide/en/elasticsearch/reference/current/index-modules-index-sorting.html ·
+https://tech-insider.org/?p=14884 · https://rkyv.org/print.html · https://docs.rs/memmap2/latest/memmap2/
+
+Android build: https://github.com/johnthagen/min-sized-rust ·
+https://microsoft.github.io/RustTraining/engineering-book/ch07-release-profiles-and-binary-size.html ·
+https://blog.bitdrift.io/post/optimizing-rust-mobile-sdk-binary-size ·
+https://besthub.dev/articles/how-i-reduced-a-rust-android-dynamic-library-from-495kb-to-95kb-8d65c8434969 ·
+https://maplibre.org/maplibre-native/docs/book/platforms/android/android-build-flavors.html ·
+https://repo1.maven.org/maven2/org/maplibre/gl/android-sdk-opengl/13.6.1/ (measured) ·
+https://repo1.maven.org/maven2/io/github/rallista/valhalla-mobile/0.6.4/ (measured) ·
+https://developer.android.com/guide/playcore/feature-delivery/on-demand · https://developer.android.com/guide/app-bundle ·
+https://developer.android.com/topic/performance/baselineprofiles/overview · https://jakewharton.com/shrinking-a-kotlin-binary/ ·
+https://developer.android.com/guide/practices/page-sizes · https://developer.android.com/topic/performance/memory/guide/concepts ·
+https://source.android.com/docs/core/perf/lmkd · https://joplinapp.org/help/dev/spec/mobile_startup_performance
+
+Hosting and deltas: https://developers.cloudflare.com/r2/pricing/ · https://developers.cloudflare.com/r2/buckets/public-buckets/ ·
+https://developers.cloudflare.com/r2/api/s3/api/ · https://developers.cloudflare.com/cache/reference/range-requests/ ·
+https://www.cloudflare.com/service-specific-terms-application-services/ · https://developers.cloudflare.com/r2/examples/rclone/ ·
+https://www.backblaze.com/cloud-storage/pricing · https://www.backblaze.com/docs/cloud-storage-deliver-public-backblaze-b2-content-through-cloudflare-cdn ·
+https://developers.cloudflare.com/pages/platform/limits/ · https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases ·
+https://github.com/facebook/zstd/wiki/Zstandard-as-a-patching-engine · https://github.com/facebook/zstd/blob/dev/programs/zstd.1.md ·
+https://github.com/sisong/HDiffPatch · https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Conditional_requests
+
+Maps and navigation: https://maplibre.org/maplibre-native/android/examples/data/PMTiles/ · https://docs.protomaps.com/pmtiles/cli ·
+https://docs.protomaps.com/basemaps/downloads · https://github.com/wjmallard/offline-maps · https://github.com/onthegomap/planetiler ·
+https://download.mapsforge.org/maps/v5/north-america/us/ · https://github.com/maplibre/maplibre-rs ·
+https://stadiamaps.github.io/ferrostar/ · https://stadiamaps.github.io/ferrostar/route-providers.html ·
+https://github.com/stadiamaps/ferrostar/releases · https://github.com/Rallista/valhalla-mobile/releases ·
+https://valhalla.github.io/valhalla/api/route/api-reference/ · https://raw.githubusercontent.com/valhalla/valhalla/master/scripts/valhalla_build_config ·
+https://github.com/yetisoldier/FlockFree-Navigation · https://github.com/KaraZajac/TRAMES · https://wiki.openstreetmap.org/wiki/FlockHopper ·
+https://developers.google.com/maps/documentation/urls/get-started · https://developer.android.com/guide/components/google-maps-intents ·
+https://developer.mapquest.com/documentation/tools/link-to-mapquest/ · https://www.slashgear.com/2294848/mapquest-surveillance-layer-flock-camera-warning/
+
+Refresh daemon: https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Conditional_requests · https://developers.cloudflare.com/cache/reference/etag-headers/ ·
+https://developers.cloudflare.com/cloudflare-challenges/challenge-types/challenge-pages/detect-response · https://xxhash.com/ ·
+https://github.com/cloudwego/sonic-rs · https://github.com/serde-rs/json-benchmark · https://www.mankier.com/1/zstd ·
+https://openbenchmarking.org/result/2501306-NE-ZSTDBENCH67 · https://engineering.fb.com/2016/08/31/core-infra/smaller-and-faster-data-compression-with-zstandard/ ·
+https://raw.githubusercontent.com/cberner/redb/master/README.md · https://fjall-rs.github.io/post/fjall-3 ·
+https://bangnbx.github.io/posts/the-quest-for-microsecond-lookups-on-1-billion-solana-keys.html ·
+https://www.symas.com/post/are-you-sure-you-want-to-use-mmap-in-your-dbms · https://www.openldap.org/lists/openldap-technical/201803/msg00008.html ·
+https://docs.rs/heed/latest/heed/struct.EnvFlags.html · https://docs.rs/governor/latest/governor/ · https://docs.rs/backon/latest/backon/ ·
+https://github.com/FlareSolverr/FlareSolverr · https://github.com/0x676e67/wreq · https://github.com/lexiforest/curl-impersonate
 
 ## File: `CLAUDE.md`
 
