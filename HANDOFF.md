@@ -579,7 +579,7 @@ addresses 4.2.
   that source, so the search's "menu checked today" and the confidence stay right. Each store's run log line says
   "N items, unchanged", and the run log ends with "N of M menus the same as last time". The parse and normalize still
   run (they're how the hash is made); ETag requests (Weedmaps and Dutchie answer 304) are the next step, then C2.
-  **Deployed:** packd at 08:31 UTC (`pothole-fetcherd:263df97`, `--packd-only`, so it already reads listing times);
+  **Deployed:** packd at 08:27 UTC (`pothole-fetcherd:263df97`, `--packd-only`, so it already reads listing times);
   fetcherd waits for a gap between refreshes (Dutchie's Michigan pass began 08:07). Check after: a run's log ends with
   the "same as last time" count, and a second Oklahoma pass shows many "unchanged".
 - `deploy/minime/deploy-rs.sh` takes `--packd-only`, `--no-build` and `--env NAME=VALUE`.
