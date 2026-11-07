@@ -44,6 +44,7 @@ async fn main() {
         ["weedbuddy", dir] => weedbuddy(dir).await,
         ["weekdays", dir] => weekdays(dir),
         ["reports", file] => reports(file),
+        ["sizes", file] => sizes(file),
         ["cameras", what, dir] => cameras(what, dir).await,
         ["pack", st, dir, out, rest @ ..] => pack_state(st, dir, out, rest.first().copied(), rest.get(1).copied()),
         ["pack-diff", old, new] => pack_diff(old, new),
@@ -136,6 +137,109 @@ fn weekdays(dir: &str) {
 }
 
 /// A state file's Reports section, in the shapes `/api/stats` and `/api/price-index` give.
+/// Where a state file's bytes go: each column's bytes as stored, and zstd-compressed on its own (level 19, as the
+/// downloads are), largest first, for the size work (PLAN-REWRITE.md "State file format").
+fn sizes(file: &str) {
+    let raw = std::fs::read(file).expect("can't read the state file");
+    let raw = if file.ends_with(".zst") { zstd::decode_all(&raw[..]).expect("zstd") } else { raw };
+    let bytes = pack::aligned(&raw);
+    let f = pack::open(&bytes).expect("a state file");
+    fn b<T>(v: &[T]) -> &[u8] {
+        // The archived columns are plain little-endian numbers laid out in the mapped file.
+        unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(v)) }
+    }
+    let mut cols: Vec<(String, &[u8])> = Vec::new();
+    macro_rules! col {
+        ($group:literal, $owner:expr, $($field:ident),+) => {
+            $( cols.push((format!("{}.{}", $group, stringify!($field)), b($owner.$field.as_slice()))); )+
+        };
+    }
+    col!("stores", f.stores, id, name, address, city, zip, phone, lat_e6, lon_e6, lat, lon, hours, closed_days, timezone,
+        license, license_number, services, website, flags, listings, events, deals, menu_items, items);
+    col!("items", f.items, id, store, source, source_item_id, name, brand, brand_lower, product_type, kind, subtype, strain,
+        strain_source, form, infused, license, thc, thc_unit, thca, thc_mg, cbd, cbd_unit, item_url_head, item_url,
+        image_url_head, image_url, fetched_at,
+        deal_title, deal_kind, product_key, flower_kind, shelf, terpenes, prices);
+    col!("prices", f.prices, item, tier, price, original, on_sale, label, weight_g, weight_source, price_per_g,
+        price_per_100mg, flags, auto_flags, stock, tracked_since, min30, max30, sale_since, history, group);
+    col!("file", f, spans, listings, deals, events, flags, terpenes, order, grid, history_at, history_price, history_sale,
+        tax, cameras, suspected);
+    cols.push(("strings.blob".into(), b(f.strings.blob.as_slice())));
+    cols.push(("strings.ends".into(), b(f.strings.ends.as_slice())));
+    cols.push(("text.words".into(), b(f.text.words.blob.as_slice())));
+    cols.push(("text.text".into(), b(f.text.text.as_slice())));
+    cols.push(("text.word".into(), b(f.text.word.as_slice())));
+    let mut rows: Vec<(String, usize, usize)> =
+        cols.iter().map(|(n, d)| (n.clone(), d.len(), zstd::encode_all(*d, 19).map_or(0, |z| z.len()))).collect();
+    rows.sort_by_key(|r| std::cmp::Reverse(r.2));
+    let whole = zstd::encode_all(&raw[..], 19).map_or(0, |z| z.len());
+    let (all, allz) = rows.iter().fold((0, 0), |(a, z), r| (a + r.1, z + r.2));
+    println!("{file}: {:.1} MB, {:.1} MB zstd 19 as one; the columns below {:.1} MB, {:.1} MB compressed each on its own",
+        raw.len() as f64 / 1e6, whole as f64 / 1e6, all as f64 / 1e6, allz as f64 / 1e6);
+    println!("{:<24} {:>10} {:>10} {:>6}", "column", "MB", "MB zstd", "share");
+    for (n, a, z) in rows.iter().filter(|r| r.1 > 0) {
+        println!("{n:<24} {:>10.2} {:>10.2} {:>5.1}%", *a as f64 / 1e6, *z as f64 / 1e6, 100.0 * *z as f64 / allz.max(1) as f64);
+    }
+    // What the string table holds, by the column that points at it (a string used by several counts for the first).
+    let mut seen = vec![false; f.strings.ends.len()];
+    let mut by: Vec<(&str, usize, usize)> = Vec::new();
+    let len = |id: u32| -> usize {
+        let i = id as usize;
+        let end = f.strings.ends[i].to_native() as usize;
+        let start = if i == 0 { 0 } else { f.strings.ends[i - 1].to_native() as usize };
+        end - start
+    };
+    macro_rules! strs {
+        ($label:literal, $col:expr) => {{
+            let (mut n, mut total) = (0, 0);
+            for id in $col.iter() {
+                let id = id.to_native();
+                if id != pack::NONE && (id as usize) < seen.len() && !seen[id as usize] {
+                    seen[id as usize] = true;
+                    n += 1;
+                    total += len(id);
+                }
+            }
+            by.push(($label, n, total));
+        }};
+    }
+    strs!("items.item_url_head", f.items.item_url_head);
+    strs!("items.item_url", f.items.item_url);
+    strs!("items.image_url_head", f.items.image_url_head);
+    strs!("items.image_url", f.items.image_url);
+    strs!("items.name", f.items.name);
+    strs!("items.product_key", f.items.product_key);
+    strs!("items.source_item_id", f.items.source_item_id);
+    strs!("items.deal_title", f.items.deal_title);
+    strs!("items.brand", f.items.brand);
+    strs!("items.brand_lower", f.items.brand_lower);
+    strs!("items.subtype", f.items.subtype);
+    strs!("prices.label", f.prices.label);
+    strs!("prices.weight_source", f.prices.weight_source);
+    strs!("stores.name", f.stores.name);
+    strs!("stores.address", f.stores.address);
+    strs!("stores.website", f.stores.website);
+    let rest: usize = (0..seen.len()).filter(|i| !seen[*i]).map(|i| len(i as u32)).sum();
+    by.sort_by_key(|r| std::cmp::Reverse(r.2));
+    println!("\nstrings.blob by what uses it:");
+    for (n, c, t) in by {
+        println!("{n:<24} {c:>9} strings {:>8.2} MB", t as f64 / 1e6);
+    }
+    println!("{:<24} {:>9} strings {:>8.2} MB", "other", seen.iter().filter(|x| !**x).count(), rest as f64 / 1e6);
+    // A few item links from each source, to see how they're made.
+    let mut shown = [0u8; 8];
+    for i in 0..f.items.id.len() {
+        let src = f.items.source[i] as usize;
+        let url = f.item_url(i).unwrap_or_default();
+        if src < shown.len() && shown[src] < 3 && !url.is_empty() {
+            shown[src] += 1;
+            let sid = f.strings.opt(f.items.source_item_id[i].to_native()).unwrap_or("");
+            let store_url = f.listings.iter().find(|l| l.source == f.items.source[i]).map_or("", |l| f.strings.opt(l.menu_url.to_native()).unwrap_or(""));
+            println!("source {src}: {url}  (source item id {sid}; a menu url {store_url})");
+        }
+    }
+}
+
 fn reports(file: &str) {
     let raw = std::fs::read(file).expect("can't read the state file");
     let raw = if file.ends_with(".zst") { zstd::decode_all(&raw[..]).expect("zstd") } else { raw };
@@ -365,8 +469,8 @@ fn pack_diff(old: &str, new: &str) {
         stores.items,
         items.id, items.store, items.source, items.source_item_id, items.name, items.brand, items.brand_lower,
         items.product_type, items.kind, items.subtype, items.strain, items.strain_source, items.form, items.infused,
-        items.license, items.thc, items.thc_unit, items.thca, items.thc_mg, items.cbd, items.cbd_unit, items.item_url,
-        items.image_url, items.fetched_at, items.deal_title, items.deal_kind, items.product_key, items.flower_kind,
+        items.license, items.thc, items.thc_unit, items.thca, items.thc_mg, items.cbd, items.cbd_unit, items.item_url_head,
+        items.item_url, items.image_url_head, items.image_url, items.fetched_at, items.deal_title, items.deal_kind, items.product_key, items.flower_kind,
         items.shelf, items.terpenes, items.prices,
         prices.item, prices.tier, prices.price, prices.original, prices.on_sale, prices.label, prices.weight_g,
         prices.weight_source, prices.price_per_g, prices.price_per_100mg, prices.flags, prices.auto_flags, prices.stock,

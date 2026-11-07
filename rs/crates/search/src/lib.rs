@@ -1052,8 +1052,8 @@ fn run(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dyn Roads>, hi
         put("thc", num(opt(it.thc[ii].to_native())));
         put("thcUnit", json!(PotencyUnit::from_code(it.thc_unit[ii]).map(PotencyUnit::text)));
         put("thca", num(opt(it.thca[ii].to_native())));
-        put("itemUrl", json!(strings.opt(it.item_url[ii].to_native())));
-        put("imageUrl", json!(strings.opt(it.image_url[ii].to_native())));
+        put("itemUrl", json!(f.item_url(ii)));
+        put("imageUrl", json!(f.image_url(ii)));
         put("fetchedAt", iso(it.fetched_at[ii].to_native()));
         put("dealTitle", json!(strings.opt(it.deal_title[ii].to_native())));
         put("productKey", json!(pkey(r)));

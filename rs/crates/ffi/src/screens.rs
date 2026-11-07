@@ -92,7 +92,7 @@ impl Phone {
         o.text(&text(it.subtype[row].to_native())).text(model::Form::from_code(it.form[row]).map_or("", model::Form::text));
         o.text(model::StrainType::from_code(it.strain[row]).map_or("", model::StrainType::text)).text(&thc);
         o.text(&text(s.name[store_row].to_native())).text(&text(s.city[store_row].to_native()));
-        o.text(&text(it.item_url[row].to_native())).text(&text(it.image_url[row].to_native()));
+        o.text(&f.item_url(row).unwrap_or_default()).text(&f.image_url(row).unwrap_or_default());
 
         // Every store's live price for the same product, any size.
         let key = it.product_key[row].to_native();
@@ -177,9 +177,10 @@ impl Phone {
                 }
             }
             similar.retain(|x| x.5 > 0);
-            let image = it.image_url[row].to_native();
-            if image != NONE {
-                let with_photo: Vec<usize> = (0..it.id.len()).filter(|&j| it.image_url[j].to_native() == image).collect();
+            let image = (it.image_url_head[row].to_native(), it.image_url[row].to_native());
+            if image.1 != NONE {
+                let with_photo: Vec<usize> =
+                    (0..it.id.len()).filter(|&j| (it.image_url_head[j].to_native(), it.image_url[j].to_native()) == image).collect();
                 let mut keys_by_store: HashMap<u32, HashSet<u32>> = HashMap::new();
                 for &j in &with_photo {
                     keys_by_store.entry(it.store[j].to_native()).or_default().insert(it.product_key[j].to_native());

@@ -142,6 +142,14 @@ impl<V: View> Texts<'_, V> {
         Ok(x)
     }
 
+    /// An address cut in two (`pack::split_url`): the shared start's string id and the end's; NONE and NONE for none.
+    fn url(&mut self, id: Option<StrId>) -> Result<(u32, u32)> {
+        let Some(id) = id else { return Ok((NONE, NONE)) };
+        let Some(whole) = self.v.text(id)? else { return Ok((NONE, NONE)) };
+        let (head, tail) = pack::split_url(&whole);
+        Ok((if head.is_empty() { NONE } else { self.table.id(head) }, self.table.id(tail)))
+    }
+
     fn opt(&mut self, id: Option<StrId>) -> Result<u32> {
         id.map_or(Ok(NONE), |i| self.id(i))
     }
@@ -458,7 +466,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             };
             let x = (
                 t.text(&sid), t.text(&name), t.of(brand.as_deref()), t.of(brand_lower.as_deref()), t.of(subtype.as_deref()),
-                t.opt(it_.item_url)?, t.opt(it_.image_url)?, t.of(deal_title.as_deref()), product_key,
+                t.url(it_.item_url)?, t.url(it_.image_url)?, t.of(deal_title.as_deref()), product_key,
                 t.of(flower_kind_of(it_.product_type, subtype.as_deref(), &name, it_.infused)), t.of(tier_of(&name)),
             );
             index_text(&mut index, &mut words, x.1, Some(&name));
@@ -486,8 +494,10 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             its.thc_mg.push(nan(it.thc_mg));
             its.cbd.push(nan(it.cbd.map(|p| p.value)));
             its.cbd_unit.push(model::code_of(it.cbd.and_then(|p| p.unit)));
-            its.item_url.push(x.5);
-            its.image_url.push(x.6);
+            its.item_url_head.push(x.5.0);
+            its.item_url.push(x.5.1);
+            its.image_url_head.push(x.6.0);
+            its.image_url.push(x.6.1);
             its.fetched_at.push(it.fetched_at.0);
             its.deal_title.push(x.7);
             its.deal_kind.push(model::code_of(deal_kind_of(deal_title.as_deref())));

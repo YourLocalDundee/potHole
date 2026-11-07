@@ -160,8 +160,9 @@ pub fn load(w: &mut Writer, f: &ArchivedStateFile) -> Result<Loaded> {
                 form: Form::from_code(its.form[i]), infused: tri_of(its.infused[i]),
                 thc: potency(its.thc[i].to_native(), its.thc_unit[i]), thc_mg: opt(its.thc_mg[i].to_native()), thca: opt(its.thca[i].to_native()),
                 cbd: potency(its.cbd[i].to_native(), its.cbd_unit[i]), license: License::from_code(its.license[i]),
-                product_key: s(w, its.product_key[i].to_native())?, catalog_id: None, item_url: s(w, its.item_url[i].to_native())?,
-                image_url: s(w, its.image_url[i].to_native())?, name_parts: None::<NameParts>,
+                product_key: s(w, its.product_key[i].to_native())?, catalog_id: None,
+                item_url: f.item_url(i).map(|u| w.string(&u)).transpose()?,
+                image_url: f.image_url(i).map(|u| w.string(&u)).transpose()?, name_parts: None::<NameParts>,
                 terpenes: (!terpenes.is_empty()).then_some(terpenes), deal_title: s(w, its.deal_title[i].to_native())?, pack_count: None,
                 source_updated_at: None, first_seen_at: None, fetched_at: Time(its.fetched_at[i].to_native()), removed_at: None,
             };

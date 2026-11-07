@@ -13,7 +13,7 @@
 use rkyv::{Archive, Deserialize, Serialize};
 
 /// Bumped whenever the layout changes; a phone with an older file downloads a new full one.
-pub const FORMAT_VERSION: u32 = 6;
+pub const FORMAT_VERSION: u32 = 7;
 /// No string, no row.
 pub const NONE: u32 = u32::MAX;
 /// No time.
@@ -167,7 +167,12 @@ pub struct Items {
     pub thc_mg: Vec<f64>,
     pub cbd: Vec<f64>,
     pub cbd_unit: Vec<u8>,
+    /// The item's page and photo, each cut in two ([`split_url`]): the start most items share (the store's menu
+    /// address, the photo host) and the item's own end; [`ArchivedStateFile::item_url`] joins them. A third of
+    /// Oklahoma's file was whole item addresses before (format 7).
+    pub item_url_head: Vec<u32>,
     pub item_url: Vec<u32>,
+    pub image_url_head: Vec<u32>,
     pub image_url: Vec<u32>,
     pub fetched_at: Vec<i64>,
     pub deal_title: Vec<u32>,
@@ -409,6 +414,31 @@ pub struct StateFile {
     pub suspected: Vec<SuspectedCamera>,
 }
 
+/// Cuts an address where the item's own part starts: after "/product/" (Dutchie), "/menu/" (Weedmaps) or "/p/"
+/// (Leafly), else after the last "/" (photo hosts, store websites). The start is "" when there's nowhere to cut.
+pub fn split_url(url: &str) -> (&str, &str) {
+    let at = ["/product/", "/menu/", "/p/"].iter().find_map(|m| url.find(m).map(|i| i + m.len()))
+        .or_else(|| url.rfind('/').map(|i| i + 1).filter(|&i| i > "https://".len()))
+        .unwrap_or(0);
+    url.split_at(at)
+}
+
+impl ArchivedStateFile {
+    fn joined(&self, head: u32, tail: u32) -> Option<String> {
+        (tail != NONE).then(|| format!("{}{}", self.strings.get(head), self.strings.get(tail)))
+    }
+
+    /// Item row `row`'s page address, whole.
+    pub fn item_url(&self, row: usize) -> Option<String> {
+        self.joined(self.items.item_url_head[row].to_native(), self.items.item_url[row].to_native())
+    }
+
+    /// Item row `row`'s photo address, whole.
+    pub fn image_url(&self, row: usize) -> Option<String> {
+        self.joined(self.items.image_url_head[row].to_native(), self.items.image_url[row].to_native())
+    }
+}
+
 impl ArchivedStrings {
     /// String `id`'s text; "" for `NONE`.
     pub fn get(&self, id: u32) -> &str {
@@ -600,5 +630,22 @@ mod tests {
         let d = delta(&old, &new, 19, 0).unwrap();
         assert!(d.len() < 200, "{} bytes", d.len());
         assert_eq!(apply_delta(&old, &d).unwrap(), new);
+    }
+
+    /// Each source's item page cut after its marker, photos after the host's last "/", and the two parts whole again.
+    #[test]
+    fn urls_split_where_the_item_starts() {
+        for (url, head) in [
+            ("https://dutchie.com/dispensary/medusa/product/drip-tool-25", "https://dutchie.com/dispensary/medusa/product/"),
+            ("https://weedmaps.com/dispensaries/okie-og-cannabis-1/menu/3-5g-blue", "https://weedmaps.com/dispensaries/okie-og-cannabis-1/menu/"),
+            ("https://www.leafly.com/dispensary-info/cannatopia/p/654133110/16-beaker", "https://www.leafly.com/dispensary-info/cannatopia/p/"),
+            ("https://images.dutchie.com/abc.jpg?w=1200", "https://images.dutchie.com/"),
+            ("https://example.com", ""),
+            ("", ""),
+        ] {
+            let (h, t) = split_url(url);
+            assert_eq!(h, head, "{url}");
+            assert_eq!(format!("{h}{t}"), url);
+        }
     }
 }
