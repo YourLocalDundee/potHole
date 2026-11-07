@@ -108,7 +108,7 @@ export default function ResultsTable({ result, grouped, sort, sortDesc, onSort, 
                 {lic && <span className={lic === "medical" ? styles.licM : styles.licR}
                   title={lic === "medical" ? "Medical price (card holders)" : "Recreational price"}>{lic === "medical" ? "M" : "R"}</span>}{" "}
                 <strong>{it.storeName}</strong>
-                <div className={styles.sub}>{it.city}{s?.paidPlacement ? <> · <span className={styles.paid} title={`${s.paidPlacement}. Paid placement doesn't change the ranking.`}>paid listing</span></> : null}</div>
+                <div className={styles.sub}>{it.city}</div>
                 {s && <div className={s.openNow ? styles.open : styles.sub} title={s.week.join("\n")}>
                   {s.status}{s.licenseType ? ` · ${s.licenseType}` : ""}</div>}
               </td>

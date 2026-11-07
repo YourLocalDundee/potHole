@@ -181,7 +181,6 @@ function popupHtml(s: MapStore): string {
     lines.push(`<div class="pp-sub">${esc(dist)}${d.matches ? ` · ${d.matches} matching prices` : ""}</div>`);
     if (s.label) lines.push(`<div>Best: <b>${esc(s.label)}</b></div>`);
     if (d.services?.length) lines.push(`<div class="pp-sub">${esc(d.services.join(", "))}</div>`);
-    if (d.paidPlacement) lines.push(`<div class="pp-paid">Paid listing (${esc(d.paidPlacement)}) — not ranked higher</div>`);
     for (const deal of d.deals.slice(0, 3)) {
       const soon = endingSoon(deal);
       lines.push(`<div class="pp-deal">${esc(deal.title)}${soon ? ` <b>(${esc(soon)})</b>` : ""}</div>`);

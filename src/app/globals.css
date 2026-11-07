@@ -45,7 +45,6 @@ code {
 }
 .pp-sub { color: #666; font-size: 12px; }
 .pp-open { color: #15803d; font-size: 12px; }
-.pp-paid { color: #7c3aed; font-size: 12px; }
 .pp-deal { color: #c2410c; font-size: 12px; }
 .pp-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 8px; }
 .pp-actions a,
