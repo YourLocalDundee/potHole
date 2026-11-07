@@ -17,6 +17,9 @@
 //! - `websites`: store id to the last look at the store's website (`model::Website`).
 //! - `areas`: refresh area id (u32) to `model::RefreshArea`. `runs`: run id (u32) to `model::Run`. `pauses`: source
 //!   code to `model::Pause`. `state_use`: state code to when someone last searched it (i64 ms).
+//! - `menu_hashes`: source code + the listing's source store id to its last menu's hash (`MenuHash`: XXH3 of the
+//!   normalized items, when it last changed, how many refreshes since found it the same), so an unchanged menu isn't
+//!   written again (HANDOFF.md, stage 4, C1).
 //! - `accuracy`: check time (i64, sign flipped) + a counter to `model::AccuracyCheck`.
 //! - `camera_cells`: the 0.25° square (lat and lon square, i16 each, sign bit flipped) to its OpenStreetMap cameras
 //!   (`model::CameraCell`). `suspected_cameras`: the square + the network id to `model::SuspectedCamera`.
@@ -119,9 +122,26 @@ pub struct Dbs {
     strings: Db,
     string_ids: Db,
     meta: Db,
+    menu_hashes: Db,
 }
 
-const DB_COUNT: u32 = 31;
+const DB_COUNT: u32 = 32;
+
+/// A listing's last menu as `save::save_menu` saw it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MenuHash {
+    pub hash: u64,
+    /// When the menu last came back different.
+    pub changed_at: Time,
+    /// Refreshes since then that found it the same.
+    pub unchanged: u32,
+}
+
+fn menu_hash_key(source: Source, sid: &str) -> Vec<u8> {
+    let mut k = vec![source.code()];
+    k.extend_from_slice(sid.as_bytes());
+    k
+}
 
 pub struct Store {
     env: Env,
@@ -332,6 +352,7 @@ impl Store {
             strings: db("strings")?,
             string_ids: db("string_ids")?,
             meta: db("meta")?,
+            menu_hashes: db("menu_hashes")?,
         };
         let version = match dbs.meta.get(&wtxn, b"format_version")? {
             None => FORMAT_VERSION,
@@ -768,6 +789,18 @@ pub trait View {
         self.dbs().pauses.get(self.txn(), &[source.code()])?.map(decode).transpose()
     }
 
+    /// A listing's last menu hash (`MenuHash`).
+    fn menu_hash(&self, source: Source, sid: &str) -> Result<Option<MenuHash>> {
+        Ok(self.dbs().menu_hashes.get(self.txn(), &menu_hash_key(source, sid))?.and_then(|b| {
+            let b: [u8; 20] = b.try_into().ok()?;
+            Some(MenuHash {
+                hash: u64::from_be_bytes(b[..8].try_into().ok()?),
+                changed_at: Time(i64::from_be_bytes(b[8..16].try_into().ok()?)),
+                unchanged: u32::from_be_bytes(b[16..].try_into().ok()?),
+            })
+        }))
+    }
+
     /// When someone last searched in a state.
     fn state_used_at(&self, st: State) -> Result<Option<Time>> {
         Ok(self.dbs().state_use.get(self.txn(), &[st.code()])?.map(|b| Time(i64::from_be_bytes(b.try_into().unwrap_or([0; 8])))))
@@ -1126,6 +1159,15 @@ impl Writer<'_> {
                 self.dbs.pauses.delete(&mut self.txn, &[source.code()])?;
             }
         }
+        Ok(())
+    }
+
+    pub fn put_menu_hash(&mut self, source: Source, sid: &str, m: &MenuHash) -> Result<()> {
+        let mut v = Vec::with_capacity(20);
+        v.extend_from_slice(&m.hash.to_be_bytes());
+        v.extend_from_slice(&m.changed_at.0.to_be_bytes());
+        v.extend_from_slice(&m.unchanged.to_be_bytes());
+        self.dbs.menu_hashes.put(&mut self.txn, &menu_hash_key(source, sid), &v)?;
         Ok(())
     }
 

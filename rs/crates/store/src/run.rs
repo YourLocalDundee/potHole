@@ -42,6 +42,8 @@ pub struct Summary {
     pub stores_ok: usize,
     pub stores_kept: usize,
     pub stores_failed: usize,
+    /// Stores whose menu came back the same as last time (not written again).
+    pub stores_same: usize,
     pub items: usize,
     pub closed: u32,
     pub failures: Vec<(String, String)>,
@@ -67,8 +69,13 @@ impl Summary {
             (_, Saved::Kept(..)) => self.stores_kept += 1,
             _ => self.stores_ok += 1,
         }
-        if let Saved::Fresh(n) = what {
-            self.items += n;
+        match what {
+            Saved::Fresh(n) => self.items += n,
+            Saved::Same(n) => {
+                self.items += n;
+                self.stores_same += 1;
+            }
+            _ => {}
         }
     }
 
@@ -191,6 +198,7 @@ pub async fn dutchie(net: &Net, store: &Store, args: &Args) -> Result<Summary, S
                 mark_got(store, Source::Dutchie, &sid, menu.as_ref(), now()).map_err(|e| e.to_string())?;
                 let text = match &what {
                     Saved::Fresh(n) => format!("{n} items"),
+                    Saved::Same(n) => format!("{n} items, unchanged"),
                     Saved::Kept(t, _) | Saved::None(t) => t.clone(),
                 };
                 sum.say(format!("  {tag} ({text})"));
@@ -252,7 +260,7 @@ async fn save_dutchie_store(
         Saved::None(note)
     } else if let Some(m) = &menu {
         let what = save::save_menu(&mut w, store_id, Source::Dutchie, &src.source_store_id, m, t).map_err(|e| e.to_string())?;
-        if matches!(what, Saved::Fresh(n) if n > 0) {
+        if matches!(what, Saved::Fresh(n) | Saved::Same(n) if n > 0) {
             save::drop_other_menus(&mut w, store_id, Source::Dutchie, t).map_err(|e| e.to_string())?;
         }
         what
@@ -367,7 +375,7 @@ pub async fn weedmaps(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
             } else if let Some(m) = &menu {
                 let what = save::save_menu(&mut w, id, Source::Weedmaps, &sid, m, t).map_err(|e| e.to_string())?;
                 // A store with a Weedmaps menu doesn't also list its menu from lower sources.
-                if matches!(what, Saved::Fresh(n) if n > 0) {
+                if matches!(what, Saved::Fresh(n) | Saved::Same(n) if n > 0) {
                     save::drop_other_menus(&mut w, id, Source::Weedmaps, t).map_err(|e| e.to_string())?;
                 }
                 what
@@ -383,6 +391,7 @@ pub async fn weedmaps(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
                 mark_got(store, Source::Weedmaps, &sid, menu.as_ref(), now()).map_err(|e| e.to_string())?;
                 let text = match &what {
                     Saved::Fresh(n) => format!("{n} items"),
+                    Saved::Same(n) => format!("{n} items, unchanged"),
                     Saved::Kept(t, _) | Saved::None(t) => t.clone(),
                 };
                 sum.say(format!("  {tag} ({text})"));
@@ -420,7 +429,7 @@ fn save_store_menu(
     }
     let Some(m) = menu.as_ref() else { return Ok(Saved::None("no menu".into())) };
     let what = save::save_menu(w, store_id, source, sid, m, t).map_err(e)?;
-    if matches!(what, Saved::Fresh(n) if n > 0) {
+    if matches!(what, Saved::Fresh(n) | Saved::Same(n) if n > 0) {
         save::drop_other_menus(w, store_id, source, t).map_err(e)?;
     }
     Ok(what)
@@ -429,6 +438,7 @@ fn save_store_menu(
 fn saved_text(what: &Saved) -> String {
     match what {
         Saved::Fresh(n) => format!("{n} items"),
+        Saved::Same(n) => format!("{n} items, unchanged"),
         Saved::Kept(t, _) | Saved::None(t) => t.clone(),
     }
 }
@@ -787,7 +797,7 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
             } else if let Some(m) = &menu {
                 let what = save::save_menu(&mut w, store_id, Source::Leafly, &src.source_store_id, m, t).map_err(e)?;
                 // Leafly is last in MENU_PRIORITY, so this only takes down higher menus that stopped being refreshed.
-                if matches!(what, Saved::Fresh(n) if n > 0) {
+                if matches!(what, Saved::Fresh(n) | Saved::Same(n) if n > 0) {
                     save::drop_other_menus(&mut w, store_id, Source::Leafly, t).map_err(e)?;
                 }
                 what
@@ -1121,7 +1131,7 @@ pub async fn websites(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
                     let mut w = store.write().map_err(e)?;
                     save::upsert_linked(&mut w, &src, Source::Website, args.known_area, Some(st.id), t).map_err(e)?;
                     what = save::save_menu(&mut w, st.id, Source::Website, &src.source_store_id, &m, t).map_err(e)?;
-                    if matches!(what, Saved::Fresh(n) if n > 0) {
+                    if matches!(what, Saved::Fresh(n) | Saved::Same(n) if n > 0) {
                         save::drop_other_menus(&mut w, st.id, Source::Website, t).map_err(e)?;
                     }
                     w.commit().map_err(e)?;

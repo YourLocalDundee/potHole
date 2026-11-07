@@ -1,6 +1,6 @@
 //! Writes what the sources hand on into the store and merges the same storefront across sources (`src/ingest/save.ts`).
 
-use crate::{Result, View, Writer};
+use crate::{MenuHash, Result, View, Writer};
 use model::{
     Bits, Deal, DealKind, Eligibility, Form, Item, License, NameParts, Potency, PotencyUnit, Price, PricePoint, ProductType,
     Service, Source, State, Store as StoreRow, StoreSource, StrainSource, StrainType, Terpene, Time, Weekdays,
@@ -389,6 +389,8 @@ pub enum MenuResult {
 #[derive(Debug, PartialEq)]
 pub enum Saved {
     Fresh(usize),
+    /// The refresh gave the same menu as last time (`MenuHash`): only its time was written.
+    Same(usize),
     Kept(String, usize),
     None(String),
 }
@@ -418,14 +420,57 @@ pub fn save_menu(w: &mut Writer, store_id: u32, source: Source, sid: &str, resul
         return Ok(if stored > 0 { Saved::Kept(format!("kept last menu ({reason})"), stored) } else { Saved::None(format!("no menu ({reason})")) });
     }
     let MenuResult::Ok(items) = result else { return Ok(Saved::None("no menu".into())) };
-    replace_menu(w, store_id, source, items, now)?;
+    // The same menu as last time: its items, prices and history are already as they'd be written, so only the
+    // listing's menu time moves (packing takes an item's time from it) and the day's snapshot is written.
+    let hash = menu_hash(items);
+    let last = w.menu_hash(source, sid)?;
+    let same = !items.is_empty() && stored > 0 && listing.is_some() && last.is_some_and(|m| m.hash == hash);
+    if same {
+        put_snapshot(w, store_id, source, &unique_items(items), now)?;
+    } else {
+        replace_menu(w, store_id, source, items, now)?;
+    }
+    let m = match last {
+        Some(m) if same => MenuHash { unchanged: m.unchanged.saturating_add(1), ..m },
+        _ => MenuHash { hash, changed_at: now, unchanged: 0 },
+    };
+    w.put_menu_hash(source, sid, &m)?;
     if let Some(l) = listing.as_mut() {
         l.menu_status = Some(w.string("fresh")?);
         l.menu_note = None;
         l.menu_fetched_at = Some(now);
         w.put_store_source(sid, l)?;
     }
-    Ok(Saved::Fresh(items.len()))
+    Ok(if same { Saved::Same(items.len()) } else { Saved::Fresh(items.len()) })
+}
+
+/// A menu's hash: XXH3 of its normalized items as JSON, in the order the source gave them.
+pub fn menu_hash(items: &[NormalizedItem]) -> u64 {
+    xxhash_rust::xxh3::xxh3_64(&serde_json::to_vec(items).unwrap_or_default())
+}
+
+/// One per source item id (a source occasionally repeats an item across pages): the last one, in the first's place.
+fn unique_items(items: &[NormalizedItem]) -> Vec<&NormalizedItem> {
+    let mut unique: Vec<&NormalizedItem> = Vec::new();
+    for it in items {
+        match unique.iter().position(|u| u.source_item_id == it.source_item_id) {
+            Some(i) => unique[i] = it,
+            None => unique.push(it),
+        }
+    }
+    unique
+}
+
+/// The day's snapshot of the whole menu (the last refresh of the day wins), as the TypeScript writes it.
+fn put_snapshot(w: &mut Writer, store_id: u32, source: Source, unique: &[&NormalizedItem], now: Time) -> Result<()> {
+    let snapshot: Vec<Value> = unique
+        .iter()
+        .map(|it| {
+            serde_json::json!([it.source_item_id, it.name, it.brand, it.product_type,
+                it.prices.iter().map(|p| serde_json::json!([p.weight_g, p.price, p.original_price])).collect::<Vec<_>>()])
+        })
+        .collect();
+    w.put_snapshot(store_id, source, now.0.div_euclid(86_400_000) as i32, &Value::Array(snapshot).to_string())
 }
 
 /// Takes down one source's menu for a store without a new one (its items are marked removed), and notes why on that
@@ -483,14 +528,7 @@ pub fn drop_other_menus(w: &mut Writer, store_id: u32, source: Source, now: Time
 /// Replaces one source's menu for a store with a fresh one. Items no longer on the menu are marked removed (not
 /// deleted), a price's history gets a row when it changes, and the day's menu snapshot is saved.
 pub fn replace_menu(w: &mut Writer, store_id: u32, source: Source, items: &[NormalizedItem], now: Time) -> Result<()> {
-    // One per source item id (a source occasionally repeats an item across pages): the last one, in the first's place.
-    let mut unique: Vec<&NormalizedItem> = Vec::new();
-    for it in items {
-        match unique.iter().position(|u| u.source_item_id == it.source_item_id) {
-            Some(i) => unique[i] = it,
-            None => unique.push(it),
-        }
-    }
+    let unique = unique_items(items);
     for (key, mut it) in w.items_of_source(store_id, source)? {
         let sid = crate::item_key_parts(&key).map(|p| p.2).unwrap_or_default();
         if it.removed_at.is_none() && !unique.iter().any(|u| u.source_item_id == sid) {
@@ -523,16 +561,7 @@ pub fn replace_menu(w: &mut Writer, store_id: u32, source: Source, items: &[Norm
             }
         }
     }
-    // The day's snapshot of the whole menu (the last refresh of the day wins), as the TypeScript writes it.
-    let snapshot: Vec<Value> = unique
-        .iter()
-        .map(|it| {
-            serde_json::json!([it.source_item_id, it.name, it.brand, it.product_type,
-                it.prices.iter().map(|p| serde_json::json!([p.weight_g, p.price, p.original_price])).collect::<Vec<_>>()])
-        })
-        .collect();
-    w.put_snapshot(store_id, source, now.0.div_euclid(86_400_000) as i32, &Value::Array(snapshot).to_string())?;
-    Ok(())
+    put_snapshot(w, store_id, source, &unique, now)
 }
 
 fn to_item(w: &mut Writer, store_id: u32, source: Source, it: &NormalizedItem, old: Option<&Item>, now: Time) -> Result<Item> {

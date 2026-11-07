@@ -444,7 +444,21 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             }
         }
         f.stores.deals.push(Run { start, len: f.deals.len() as u32 - start });
-        // The live menu.
+        // The live menu. An item's time is when its menu was last fetched: a refresh that found the menu the same
+        // (`save::Saved::Same`) moves only its listing's time, so that counts too, when the store has one listing from
+        // the item's source (with two, the item's own listing isn't known).
+        let mut menu_at: Vec<(Source, i64, u32)> = Vec::new();
+        for (_, l) in v.sources_of(id)? {
+            let at = l.menu_fetched_at.map_or(i64::MIN, |x| x.0);
+            match menu_at.iter_mut().find(|(src, ..)| *src == l.source) {
+                Some(e) => e.2 += 1,
+                None => menu_at.push((l.source, at, 1)),
+            }
+        }
+        let item_time = |it: &model::Item| {
+            let listing = menu_at.iter().find(|(src, _, n)| *src == it.source && *n == 1).map_or(i64::MIN, |e| e.1);
+            it.fetched_at.0.max(listing)
+        };
         let store_city = v.opt_text(s.city)?;
         let item_start = f.items.id.len() as u32;
         let mut items: Vec<(Vec<u8>, model::Item)> = v.items_of(id)?.into_iter().filter(|(_, i)| i.removed_at.is_none()).collect();
@@ -498,7 +512,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             its.item_url.push(x.5.1);
             its.image_url_head.push(x.6.0);
             its.image_url.push(x.6.1);
-            its.fetched_at.push(it.fetched_at.0);
+            its.fetched_at.push(item_time(&it));
             its.deal_title.push(x.7);
             its.deal_kind.push(model::code_of(deal_kind_of(deal_title.as_deref())));
             its.product_key.push(x.8);

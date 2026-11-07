@@ -281,7 +281,10 @@ async fn refresh_area(app: &App, d: schedule::Due) -> Result<(), String> {
     if let Err(err) = &result {
         failures.push(json!({ "store": "(whole run)", "error": err }));
     }
-    let log = sum.map_or_else(|| format!("FAILED: {}", result.as_ref().err().unwrap()), |s| s.log.join("\n"));
+    let log = sum.map_or_else(
+        || format!("FAILED: {}", result.as_ref().err().unwrap()),
+        |s| format!("{}\n{} of {} menus the same as last time (not written again)", s.log.join("\n"), s.stores_same, s.stores_total),
+    );
     let log: String = log.lines().rev().take(400).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
     if let Some(mut run) = w.run(run_id).map_err(e)? {
         run.finished_at = Some(finished);
