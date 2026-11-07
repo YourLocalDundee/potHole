@@ -12,7 +12,9 @@
 //!   camera loads kept to them too.
 //! - `POTHOLE_SPREAD_MINUTES`: a scheduled Dutchie or Weedmaps refresh spreads its stores over this many minutes
 //!   (default 30, the `spreadMinutes` setting's default).
-//! - `POTHOLE_BACKUP_DIR`: where the daily compacted copies go (none when unset); the newest 14 are kept.
+//! - `POTHOLE_BACKUP_DIR`: where the daily compacted copies go (none when unset); the newest 14 are kept. Each is
+//!   zstd-compressed (`pothole-<stamp>.mdb.zst`; restore with `zstd -d FILE -o <dir>/data.mdb`): about a seventh of
+//!   the store's size. Older uncompressed `.mdb` copies count among the 14 and go first.
 
 use model::{Source, Time};
 use net::Net;
@@ -428,7 +430,10 @@ fn backup(store: &Store, dir: &std::path::Path) -> Result<(), String> {
     let mut copies: Vec<(std::time::SystemTime, std::path::PathBuf)> = std::fs::read_dir(dir)
         .map_err(|e| e.to_string())?
         .filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().ends_with(".mdb"))
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.ends_with(".mdb") || n.ends_with(".mdb.zst")
+        })
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     copies.sort();
@@ -436,12 +441,28 @@ fn backup(store: &Store, dir: &std::path::Path) -> Result<(), String> {
         return Ok(());
     }
     let stamp: String = normalize::deals::iso(now().0)[..16].replace(['-', ':', 'T'], "");
-    let path = dir.join(format!("pothole-{stamp}.mdb"));
+    let path = dir.join(format!("pothole-{stamp}.mdb.zst"));
     let part = dir.join(format!("pothole-{stamp}.mdb.part"));
+    let zst_part = dir.join(format!("pothole-{stamp}.mdb.zst.part"));
     let t = std::time::Instant::now();
     store.copy_compacted(&part).map_err(|e| e.to_string())?;
-    std::fs::rename(&part, &path).map_err(|e| e.to_string())?;
-    eprintln!("fetcherd: backup {} in {:.0} s", path.display(), t.elapsed().as_secs_f64());
+    // zstd at level 3 on two threads: a 2 GB slice of a backup came to 296 MB (2026-11-07).
+    let compressed = (|| -> std::io::Result<()> {
+        let mut input = std::io::BufReader::new(std::fs::File::open(&part)?);
+        let mut enc = zstd::stream::Encoder::new(std::io::BufWriter::new(std::fs::File::create(&zst_part)?), 3)?;
+        enc.multithread(2)?;
+        std::io::copy(&mut input, &mut enc)?;
+        std::io::Write::flush(&mut enc.finish()?)?;
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&part);
+    if let Err(err) = compressed {
+        let _ = std::fs::remove_file(&zst_part);
+        return Err(format!("compressing the backup: {err}"));
+    }
+    std::fs::rename(&zst_part, &path).map_err(|e| e.to_string())?;
+    let mb = std::fs::metadata(&path).map_or(0, |m| m.len()) / 1_000_000;
+    eprintln!("fetcherd: backup {} ({mb} MB) in {:.0} s", path.display(), t.elapsed().as_secs_f64());
     copies.push((std::time::SystemTime::now(), path));
     while copies.len() > BACKUPS_KEPT {
         let (_, old) = copies.remove(0);

@@ -487,6 +487,7 @@ dependencies = [
  "sources",
  "store",
  "tokio",
+ "zstd 0.13.3",
 ]
 
 [[package]]

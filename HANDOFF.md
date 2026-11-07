@@ -584,6 +584,35 @@ addresses 4.2.
   the "same as last time" count, and a second Oklahoma pass shows many "unchanged".
 - `deploy/minime/deploy-rs.sh` takes `--packd-only`, `--no-build` and `--env NAME=VALUE`.
 
+### Stage 5 (minime housekeeping), 2026-11-07: the disk, measured
+
+The system disk: 466 GB, 378 used, **65 GB free (86%)**. The media drive: 916 GB, 655 used. By size (`docker system
+df -v`, `du`):
+
+| What | Size | Note |
+|---|---|---|
+| `pothole-rs-backups` (fetcherd's daily copies) | 148.1 GB | 14 uncompressed copies, 9.6 to 10.0 GB each, 10-24 to 11-06 |
+| `pothole-rs-live` | 27.1 GB | the live store 12.7 GB; `lmdb-ok-only-2026-11-06` 10.2 GB (the cutover's way back); `states` 1.7 GB; `packs` 0.65 GB |
+| Docker build cache | 54.4 GB | 44.3 GB reclaimable (`docker builder prune`); rebuilt as needed |
+| `pothole-rs-target` (Rust build cache) | 22.1 GB | rebuilt as needed, slower first build |
+| `~/docker/valhalla` | 21 GB | minime's whole-US routing tiles: in use |
+| `pothole_pgdata18` | 19.4 GB | today's Postgres: in use until cutover steps 4 to 6 |
+| Docker images | 23.8 GB | 15.4 GB reclaimable (old `pothole-fetcherd:*` tags, `custom-robo-arch:*` 3.4 GB each, `postgis:16-3.4`) |
+| `pothole-parity-pg` | 11.4 GB | the scratch Postgres for the search check (stopped) |
+| `pothole-rs-lmdb2` | 10.6 GB | the 10-23 scratch store (milestone checks) |
+| `pothole_pgdata` | 10.2 GB | the old Postgres 16 data, no container uses it |
+
+**The backups were heading for the limit:** a copy of the whole store is now about 13 GB, so 14 of them would take
+about 180 GB, more than is free. **Done (code, nothing deleted):** fetcherd compresses each new backup with zstd level
+3 (`pothole-<stamp>.mdb.zst`; a 2 GB slice came to 296 MB, about 7 to 1, so about 2 GB a copy). The 14 kept count the
+old `.mdb` copies, which go oldest first as new ones come, as before. Restore: `zstd -d FILE -o DIR/data.mdb`.
+Deploys with fetcherd's next deploy.
+
+**For Joseph to say yes to (nothing deleted yet):** the build cache (44 GB), old images (15 GB), `pothole_pgdata`
+(10 GB, Postgres 16, unused), `pothole-rs-lmdb2` and `pothole-parity-pg` (22 GB, scratch from the milestone checks),
+and, once the full store has run a while, `lmdb-ok-only-2026-11-06` (10 GB, the cutover's way back). The old
+uncompressed backups (148 GB) leave by themselves over 14 days; compressing them now would free about 125 GB at once.
+
 ## Implementation plan: the fastest and lightest potHole (researched 2026-11-07)
 
 Joseph, 2026-11-07: "doc the plan in detail for best method of implementation and fastest app while most lightweight
