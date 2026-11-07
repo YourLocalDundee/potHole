@@ -422,6 +422,24 @@ fallback.
 remaining item 4 pieces from the rewrite: the per-type and per-state sizes Joseph asked for, and whatever stage 2
 measured as still slow.
 
+**Stage 8 (after the rebuild is done): accounts, ads and a one-time "remove ads".** Joseph, 2026-11-07: "add
+accounts for tiers ... free plan for usage with ads and no account then ... login to your account to see saved things
+and favorite stores/locations then ads too but have a payment option to pay a 1 time fee to remove ads forever.
+monetize it after we are done with the full rebuild." Not started; the tiers as he gave them:
+- **Free, no account:** the whole app (search, map, deals, trips), with ads.
+- **Free account (sign in):** the same, with ads, plus saved searches, favorite stores and favorite locations kept with
+  the account (so they follow the person to a new phone).
+- **One-time payment:** removes ads for good, tied to the account (and restorable on a new phone).
+To work out before building (facts to check then, not decided):
+- **Store policies.** Google Play's rules on apps about cannabis (no facilitating sales; check the current wording) and
+  the ad networks' rules on cannabis content (AdMob and others restrict it) decide which ad network can serve ads in
+  potHole at all; a cannabis-friendly network may be the only option.
+- **The one-time fee on Android** goes through Google Play Billing as a one-time (non-consumable) product; Play keeps
+  the purchase, so "restore" works by the Google account, with or without a potHole account.
+- **Accounts need a server** for sign-in and the saved things (minime, or a hosted service with a free tier), which the
+  static-files hosting in stage 6 doesn't give; and a privacy policy that says what's kept.
+- Today saved searches, alerts, the cart and trips live only on the phone (the profile); an account would sync them.
+
 ### Done today toward this (2026-11-07)
 - Source names taken off the app's result and deal rows; paid-listing labels off the website (deployed).
 - Road tiles: main roads per state, every road around home (built, deployed, checked; see "Built 2026-11-07" under
@@ -784,6 +802,8 @@ The stage numbers above stand. What each now contains, with the parts of this pl
 - **Stage 6:** hosting: B1, B2, B3; the app's default base becomes the R2 domain with minime as fallback.
 - **Stage 7:** the app's shape: D1 to D6, E1 (offline map), road tiles for every state; then E4 if Joseph wants
   cameras in potHole.
+- **Stage 8, after the rebuild:** accounts, ads and the one-time fee to remove them (Joseph, 2026-11-07; see "Stage
+  8" under "The stages").
 
 D2 and D3 are an afternoon each and can be pulled forward whenever a release is being built.
 
