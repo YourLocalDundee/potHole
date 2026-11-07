@@ -51,6 +51,7 @@ async fn main() {
         ["check-states", dir] => check_states(dir),
         ["repack", file, dir, out] => repack(file, dir, out),
         ["search", file, query, at, out] => search_file(file, query, at, out),
+        ["bench", file, queries, at, out_dir] => bench(file, queries, at, out_dir),
         ["refresh", source @ ("dutchie" | "weedmaps" | "jane" | "websites" | "leafly" | "registry"), area, dir, rest @ ..] => {
             refresh(source, area, dir, rest).await
         }
@@ -551,6 +552,45 @@ fn search_file(file: &str, query: &str, at: &str, out: &str) {
         "{} offers at {} stores, {} rows; checked in {opened:.0} ms, searched in {took:.0} ms",
         r["total"]["offers"], r["total"]["stores"], r["items"].as_array().map_or(0, Vec::len)
     );
+}
+
+/// Times searches on a state file (`bench FILE QUERIES.json AT OUT_DIR`): QUERIES is an object of name to search body
+/// (or to `{"body": ...}`, as testdata/parity/search-ts.json is). Each runs once to warm the file's pages, then five
+/// times; prints the median and fastest, and writes each result to OUT_DIR/NAME.json for comparing two builds.
+fn bench(file: &str, queries: &str, at: &str, out_dir: &str) {
+    let raw = std::fs::read(file).expect("can't read the state file");
+    let raw = if file.ends_with(".zst") { zstd::decode_all(&raw[..]).expect("zstd") } else { raw };
+    let bytes = pack::aligned(&raw);
+    let f = pack::open(&bytes).expect("not a state file");
+    let text = std::fs::read(queries).expect("can't read the queries");
+    let text = if queries.ends_with(".gz") {
+        let mut s = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&text[..]), &mut s).expect("gzip");
+        s
+    } else {
+        text
+    };
+    let all: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&text).expect("an object of searches");
+    let at = store::save::parse_time(at).expect("an ISO time").0;
+    std::fs::create_dir_all(out_dir).expect("can't make the folder");
+    for (name, v) in &all {
+        let body = v.get("body").unwrap_or(v);
+        let q: search::Query = serde_json::from_value(body.clone()).expect("a search body");
+        let mut times = Vec::new();
+        let mut last = serde_json::Value::Null;
+        for _ in 0..6 {
+            let t = std::time::Instant::now();
+            last = search::search(f, &q, at).expect("search");
+            times.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        let mut warm = times[1..].to_vec();
+        warm.sort_by(f64::total_cmp);
+        std::fs::write(format!("{out_dir}/{name}.json"), last.to_string()).expect("can't write the result");
+        println!(
+            "{name:28} {:>8} offers {:>6} rows  median {:7.1} ms  fastest {:7.1} ms  first {:7.1} ms",
+            last["total"]["offers"], last["items"].as_array().map_or(0, Vec::len), warm[2], warm[0], times[0]
+        );
+    }
 }
 
 /// Each state's license list as the Rust reader gives it, for the live check against scripts/parity-registry.ts.

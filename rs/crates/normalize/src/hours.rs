@@ -198,8 +198,23 @@ pub struct LocalParts {
 
 /// Calendar date, weekday and minutes after midnight of an instant in a time zone. None for a zone the time zone
 /// database doesn't know (the TypeScript throws there).
+/// A time zone by name, looked up once per process: on Android each `TimeZone::get` goes to the system's time zone
+/// database, which made a search's per-store hours 40 ms for 115 stores on the emulator (1 ms on the PC).
+fn zone(tz: &str) -> Option<jiff::tz::TimeZone> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static ZONES: OnceLock<Mutex<HashMap<String, Option<jiff::tz::TimeZone>>>> = OnceLock::new();
+    let mut zones = ZONES.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(z) = zones.get(tz) {
+        return z.clone();
+    }
+    let z = jiff::tz::TimeZone::get(tz).ok();
+    zones.insert(tz.to_owned(), z.clone());
+    z
+}
+
 pub fn local_parts(ms: f64, tz: &str) -> Option<LocalParts> {
-    let zone = jiff::tz::TimeZone::get(tz).ok()?;
+    let zone = zone(tz)?;
     let t = jiff::Timestamp::from_millisecond(ms.floor() as i64).ok()?.to_zoned(zone);
     Some(LocalParts {
         y: t.year().into(),

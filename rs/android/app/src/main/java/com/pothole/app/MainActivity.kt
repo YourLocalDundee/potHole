@@ -839,7 +839,7 @@ class MainActivity : Activity() {
     // ---- the map's lifecycle ----
 
     override fun onStart() { super.onStart(); mapView.onStart() }
-    override fun onResume() { super.onResume(); mapView.onResume() }
+    override fun onResume() { super.onResume(); mapView.onResume(); Search.withTimes = Search.times(this) }
     override fun onPause() { mapView.onPause(); super.onPause() }
     override fun onStop() { mapView.onStop(); super.onStop() }
     override fun onDestroy() { mapView.onDestroy(); super.onDestroy() }

@@ -237,6 +237,8 @@ impl Phone {
             filters.insert(name, value);
         }
         let (minutes, drive) = if r.at_end() { (0.0, false) } else { (r.f64()?, r.u8()? == 1) };
+        // Settings' "Show search step times" (a saved search from before it has none).
+        let times = !r.at_end() && r.u8()? == 1;
         let settings = &self.profile.settings;
         let discounts: Vec<Value> = settings
             .discounts
@@ -257,6 +259,8 @@ impl Phone {
             "priceBasis": settings.price_basis,
             "eligibility": settings.eligibility,
             "discounts": discounts,
+            "lean": true,
+            "times": times,
         });
         if let Some((sort, limit, group)) = over {
             body["sort"] = sort.into();

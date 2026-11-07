@@ -125,6 +125,16 @@ fun ringRequest(points: List<DoubleArray>): ByteArray {
 }
 
 object Search {
+    /** Settings' "Show search step times": each search's step times come back as its last warning. */
+    fun times(context: android.content.Context) =
+        context.getSharedPreferences("search", android.content.Context.MODE_PRIVATE).getBoolean("times", false)
+
+    fun setTimes(context: android.content.Context, on: Boolean) =
+        context.getSharedPreferences("search", android.content.Context.MODE_PRIVATE).edit().putBoolean("times", on).apply()
+
+    /** Read from Settings when the search screen comes back. */
+    var withTimes = false
+
     fun request(state: String, area: Area, wants: Wants, limit: Int): ByteArray {
         val w = WireOut().text(state)
         when (area) {
@@ -150,7 +160,7 @@ object Search {
                 is Filter.Text -> w.u8(5).text(f.value)
             }
         }
-        w.f64(wants.minutes).u8(if (wants.driveTimes) 1 else 0)
+        w.f64(wants.minutes).u8(if (wants.driveTimes) 1 else 0).u8(if (withTimes) 1 else 0)
         return w.bytes()
     }
 

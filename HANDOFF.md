@@ -480,6 +480,50 @@ measured as still slow.
    stays one of the four sources there; stage 4's "One source per store" replaces the fixed order with the one that
    has the most.
 
+### Stage 2, first pass done 2026-11-07 (the search)
+
+Measured with `pothole-cli bench FILE QUERIES.json AT OUT_DIR` (new: each search once to warm, then five times;
+prints the median and writes each result so two builds can be compared byte for byte) on Oklahoma's live format 7
+file #1, at 2026-11-07T12:00:00Z, on the PC. Queries: the twelve parity searches (`testdata/parity/search-ts.json.gz`)
+and seven phone-shaped ones (500 rows, cheapest per gram; Tulsa and Oklahoma City 25 mi, whole Oklahoma as a box),
+plus 29 more for every sort, both directions, the price bases, discounts and filters. **Every result is byte for byte
+the same as before the changes** (the lean ones field for field, see 4).
+
+| Search (PC, median) | Before | After | Phone path (lean) |
+|---|---|---|---|
+| Tulsa 25 mi, every offer (78,957) | 42.1 ms | 34.1 ms | 22.3 ms |
+| Oklahoma City 25 mi (147,019) | 70.8 ms | 56.4 ms | 35.9 ms |
+| Whole Oklahoma (365,587) | 181.2 ms | 142.3 ms | 77.4 ms |
+| Whole Oklahoma, "blue dream" | 65.1 ms | 67.5 ms | 44.5 ms |
+
+On the emulator (x86_64, app 0.5.1 debug; the Rust library is the optimised `phone` profile either way) Tulsa 25 mi
+went from 220 ms to 79 to 139 ms (the emulator varies run to run). Joseph's phone is still to be measured: Settings >
+"Show search step times" now puts each step's time under the result (stage 2 step 1).
+
+What changed (`crates/search/src/lib.rs`, `crates/normalize/src/hours.rs`):
+1. **Time zones looked up once per process.** On Android each `jiff::tz::TimeZone::get` went to the system's time zone
+   database: 41 ms of the emulator's 113 ms for 115 stores' hours, against 1 ms on the PC. Now under 1 ms there too.
+2. **A small row.** A matching price kept 15 numbers (about 170 bytes; 58 MB for the whole state). It keeps 7 now; tax,
+   after-tax, typical prices, percent off, menu age and deal score are worked out only for the 500 rows shown, and for
+   every match only when the sort is by after-tax price or deal score.
+3. **Fewer allocations.** A product group keeps its first store inline (most groups are at one store), the search's
+   own maps use FxHash instead of SipHash, per-store totals are a list by position, a row's facet choices are one byte.
+4. **The lean store list.** The phone reads only each store's id, name, city, place, miles, matches, best price per
+   gram and deals (`ffi::phone`, the Deals screen, the cart), so its searches set `lean` and skip listings, events,
+   hours, flags and contact details. The CLI and parity checks keep the full list.
+5. Not done, on the measurements:
+   - **A4 (per-store medians in packd) would change the numbers:** "typical prices nearby" is the median of every
+     price in the searched area, which per-store medians can't give back. It costs 6 ms of the whole state on the PC.
+   - **A3 (an FST for words):** finding the texts with a word takes about 4 ms (0.7 ms scanning 35,236 words, the rest
+     the 1.28 M text-word pairs). Not worth a format change by itself; fold it into format 8 if that comes.
+   - **A2 (bitmaps for filters):** filtered searches are already the fast ones (Tulsa flower 31 ms); the cost is the
+     unfiltered walk.
+   - **A1 (stop the walk early):** the total, the facets and the groups count every match, so the walk can't stop at
+     the first page without changing what the screen shows.
+   - **A8 (rows straight to wire bytes):** what's left of JSON is the 500 rows (4 ms), the store list (11 ms) and
+     freeing it all (about 16 ms) of the whole state's 77 ms. Next if Joseph's phone is over target.
+   Whole Oklahoma's remaining steps (PC): the price walk 21 ms, groups 11, the stores 11, facets 8, typical prices 6.
+
 ## Implementation plan: the fastest and lightest potHole (researched 2026-11-07)
 
 Joseph, 2026-11-07: "doc the plan in detail for best method of implementation and fastest app while most lightweight

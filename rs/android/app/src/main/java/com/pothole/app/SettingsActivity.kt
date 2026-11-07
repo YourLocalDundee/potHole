@@ -95,6 +95,11 @@ class SettingsActivity : Activity() {
             timerText, updateText,
             text("Updates from"), server,
             row(button("Save server") { saveServer() }, button("Load a state file") { pick() }),
+            CheckBox(this).apply {
+                text = "Show search step times (for measuring speed)"
+                isChecked = Search.times(this@SettingsActivity)
+                setOnCheckedChangeListener { _, on -> Search.setTimes(this@SettingsActivity, on) }
+            },
             text("Directions", 16f),
             text("potHole plans the trip; your map app drives it. MapQuest shows plate-reader cameras with its Surveillance Layer on; DeFlock and FlockHopper route around them."),
             navText,
