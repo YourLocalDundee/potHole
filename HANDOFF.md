@@ -542,6 +542,48 @@ What changed (`crates/search/src/lib.rs`, `crates/normalize/src/hours.rs`):
      freeing it all (about 16 ms) of the whole state's 77 ms. Next if Joseph's phone is over target.
    Whole Oklahoma's remaining steps (PC): the price walk 21 ms, groups 11, the stores 11, facets 8, typical prices 6.
 
+### Stage 3 (smaller files), 2026-11-07: what was measured and done
+
+`pothole-cli sizes` on Oklahoma #1 (format 7): 145.4 MB on the phone, 18.6 MB to download. The string table is 7.6 MB
+of the download; inside it, item page addresses 10.6 MB raw, names 7.6, product keys 7.0, source item ids 3.6, photo
+addresses 4.2.
+1. **Product keys can't be rebuilt on the phone** (`pothole-cli keycheck FILE`): `normalize::products::product_key`
+   from the file's own name, brand, type and dose gives 187,960 of Oklahoma's keys back but not 145,694 (44%; the
+   brand used when the key was made differs, e.g. stored `rockstar|2 headband|Pre-rolls`, rebuilt `|2 headband
+   rockstar|Pre-rolls`). So the 6.4 MB of key text that differs would stay; the plan's step 1 is dropped. Price
+   trackers save keys as text, so the keys have to stay stable strings.
+2. **Source item ids stay:** only the phone's own refresh reads them (`store::unpack`), and that stays while it exists.
+3. **Full files with long-distance matching** (packd, deployed 08:07 UTC as `pothole-fetcherd:673535a`). On minime with
+   zstd 1.5.7 at level 19, Oklahoma's file: 18.56 MB as today, 18.58 at a 8 MB window (`--long=23`), 18.50 at 16 MB,
+   18.07 at 32 MB, **17.64 at 64 MB**, 17.64 at 128 MB, 17.54 with `--ultra -22 --long=27` (71 s against 47). packd now
+   uses the 64 MB window: 5% less to download at the same time, and inside the 128 MB window a zstd decoder accepts
+   by default, so the phone (`zstd::decode_all`) and `zstd -d` read it unchanged. The phone needs up to 64 MB more
+   while unpacking a full file.
+4. **Deltas: still to measure.** packd now reads `POTHOLE_DELTAS` (how many older files get a delta, default 6) and
+   `POTHOLE_DELTA_LEVEL` (default 19). Oklahoma has only #1 in format 7 until its next refresh; once #2 is built,
+   time the deltas at levels 19, 12 and 9 (B5) and set them with
+   `bash deploy/minime/deploy-rs.sh --packd-only --no-build TAG --env POTHOLE_DELTA_LEVEL=12 --env POTHOLE_DELTAS=12`,
+   which recreates packd alone and doesn't cut a refresh.
+5. Not done: prices in cents (B, A5): the download gains little (each price column compresses to 0.2 to 0.4 MB), and
+   196 stored prices are finer than a cent, so search results would change; photo addresses: the product page shows
+   them.
+
+### Stage 4 (fetch less), 2026-11-07: first part
+
+- **C5, LMDB without read-ahead:** `Store::open` sets `EnvFlags::NO_READ_AHEAD` (deployed 08:07 UTC).
+- **C1, unchanged menus aren't written again** (commit 263df97): each listing's last menu hash (XXH3 of the normalized
+  items as JSON) is kept in a new LMDB table, `menu_hashes`, with when it last changed and how many refreshes since
+  found it the same (for C2, polling by how often a store changes). On a match `save_menu` writes only the listing's
+  menu time and the day's snapshot and returns `Saved::Same`; the items, prices and price history are left as they
+  are. packd takes an item's time from its listing's menu time when that's later and the store has one listing from
+  that source, so the search's "menu checked today" and the confidence stay right. Each store's run log line says
+  "N items, unchanged", and the run log ends with "N of M menus the same as last time". The parse and normalize still
+  run (they're how the hash is made); ETag requests (Weedmaps and Dutchie answer 304) are the next step, then C2.
+  **Deployed:** packd at 08:31 UTC (`pothole-fetcherd:263df97`, `--packd-only`, so it already reads listing times);
+  fetcherd waits for a gap between refreshes (Dutchie's Michigan pass began 08:07). Check after: a run's log ends with
+  the "same as last time" count, and a second Oklahoma pass shows many "unchanged".
+- `deploy/minime/deploy-rs.sh` takes `--packd-only`, `--no-build` and `--env NAME=VALUE`.
+
 ## Implementation plan: the fastest and lightest potHole (researched 2026-11-07)
 
 Joseph, 2026-11-07: "doc the plan in detail for best method of implementation and fastest app while most lightweight
