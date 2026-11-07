@@ -6,10 +6,13 @@
 //! - `POTHOLE_STATES_DIR`: where the files go (default /data/states).
 //! - `POTHOLE_STATES`: only these states (comma-separated); every state with stores when unset.
 //! - `POTHOLE_PACK_WORKERS`: zstd threads per file (default 2).
+//! - `POTHOLE_DELTAS`: how many older files each new one gets a delta from (default 6).
+//! - `POTHOLE_DELTA_LEVEL`: the zstd level of the deltas (default 19, as the full files). Changing these needs only
+//!   packd recreated, which doesn't stop fetcherd's refreshes.
 //!
 //! The folder:
 //! - `<ST>/full-<seq>.pack.zst`: the whole state at sequence `seq`.
-//! - `<ST>/delta-<from>-<seq>.zst`: from the file at `from` to the one at `seq`, for each of the last `KEPT` files
+//! - `<ST>/delta-<from>-<seq>.zst`: from the file at `from` to the one at `seq`, for each of the last `POTHOLE_DELTAS` files
 //!   (`pack::apply_delta`, or `zstd -d --long=31 --patch-from=<the file at from>`). A phone further behind takes the
 //!   full file.
 //! - `index.json`: each state's newest sequence, its files, their sizes and SHA-256 hashes. It's written last, and
@@ -26,9 +29,28 @@ use store::{schedule, Store, View};
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 /// A state is packed at most this often, however many of its areas finish.
 const MIN_GAP_MS: i64 = 30 * 60_000;
-/// The older files each new one gets a delta from.
-const KEPT: usize = 6;
+/// The zstd level of the full files.
 const LEVEL: i32 = 19;
+/// The full files' long-distance window: 2^26 = 64 MB. On Oklahoma's 145 MB file (2026-11-07, zstd 1.5.7 at 19) it
+/// took the download from 18.56 MB to 17.64 MB (5% less) at the same time; 128 MB gave the same, 32 MB 18.07 MB. It
+/// stays under the 2^27 window a zstd decoder takes by default, so phones and `zstd -d` read it with no setting.
+const FULL_WINDOW_LOG: u32 = 26;
+
+fn env_number<T: std::str::FromStr>(name: &str, default: T) -> T {
+    std::env::var(name).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(default)
+}
+
+/// The older files each new one gets a delta from (`POTHOLE_DELTAS`).
+fn kept() -> usize {
+    static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *K.get_or_init(|| env_number("POTHOLE_DELTAS", 6usize).clamp(1, 48))
+}
+
+/// The deltas' zstd level (`POTHOLE_DELTA_LEVEL`).
+fn delta_level() -> i32 {
+    static L: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *L.get_or_init(|| env_number("POTHOLE_DELTA_LEVEL", LEVEL).clamp(1, 22))
+}
 
 #[derive(Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -178,6 +200,8 @@ fn compress(data: &[u8], workers: u32) -> Result<Vec<u8>, String> {
     let mut enc = zstd::stream::Encoder::new(Vec::new(), LEVEL).map_err(e)?;
     enc.include_contentsize(true).map_err(e)?;
     enc.set_pledged_src_size(Some(data.len() as u64)).map_err(e)?;
+    enc.long_distance_matching(true).map_err(e)?;
+    enc.window_log(FULL_WINDOW_LOG).map_err(e)?;
     if workers > 0 {
         enc.multithread(workers).map_err(e)?;
     }
@@ -195,7 +219,7 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 /// The state's new file built on the last one (so texts and product groups keep their numbers), its full download,
-/// and a delta from each of the last `KEPT` files.
+/// and a delta from each of the last `POTHOLE_DELTAS` files.
 fn pack_state(store: &Store, root: &Path, st: State, last: Option<&Entry>, refreshed: i64, workers: u32) -> Result<Entry, String> {
     let t = std::time::Instant::now();
     let dir = root.join(st.usps());
@@ -215,7 +239,7 @@ fn pack_state(store: &Store, root: &Path, st: State, last: Option<&Entry>, refre
     write_atomic(&dir.join(full_name(seq)), &zst)?;
     let full = FileRef { file: format!("{}/{}", st.usps(), full_name(seq)), bytes: zst.len() as u64, sha256: sha256(&zst) };
     // Deltas from the last file and the ones kept before it.
-    let from: Vec<u64> = last.map_or(vec![], |l| std::iter::once(l.seq).chain(l.kept.iter().copied()).take(KEPT).collect());
+    let from: Vec<u64> = last.map_or(vec![], |l| std::iter::once(l.seq).chain(l.kept.iter().copied()).take(kept()).collect());
     let mut deltas = Vec::new();
     let mut kept = Vec::new();
     for f in from {
@@ -229,7 +253,7 @@ fn pack_state(store: &Store, root: &Path, st: State, last: Option<&Entry>, refre
                 }
             },
         };
-        let d = pack::delta(&reference, &bytes, LEVEL, workers).map_err(|e| e.to_string())?;
+        let d = pack::delta(&reference, &bytes, delta_level(), workers).map_err(|e| e.to_string())?;
         let name = format!("delta-{f}-{seq}.zst");
         write_atomic(&dir.join(&name), &d)?;
         deltas.push(Delta { from: f, file: format!("{}/{name}", st.usps()), bytes: d.len() as u64, sha256: sha256(&d) });

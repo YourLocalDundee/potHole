@@ -295,7 +295,9 @@ impl Store {
     pub fn open(dir: &Path, map_bytes: usize) -> Result<Store> {
         std::fs::create_dir_all(dir).map_err(|e| Error::Value(e.to_string()))?;
         // Safety: LMDB mustn't be opened twice in one process; potHole opens each store once.
-        let env = unsafe { EnvOpenOptions::new().map_size(map_bytes).max_dbs(DB_COUNT).open(dir)? };
+        // No read-ahead: LMDB's advice once a store may outgrow RAM. Its reads are random pages, and the default
+        // read-ahead pulls in neighbours that are mostly thrown away, pushing hot pages out of the page cache.
+        let env = unsafe { EnvOpenOptions::new().map_size(map_bytes).max_dbs(DB_COUNT).flags(heed::EnvFlags::NO_READ_AHEAD).open(dir)? };
         let mut wtxn = env.write_txn()?;
         let mut db = |name: &str| env.create_database::<Bytes, Bytes>(&mut wtxn, Some(name));
         let dbs = Dbs {

@@ -52,6 +52,7 @@ async fn main() {
         ["repack", file, dir, out] => repack(file, dir, out),
         ["search", file, query, at, out] => search_file(file, query, at, out),
         ["bench", file, queries, at, out_dir] => bench(file, queries, at, out_dir),
+        ["keycheck", file] => keycheck(file),
         ["refresh", source @ ("dutchie" | "weedmaps" | "jane" | "websites" | "leafly" | "registry"), area, dir, rest @ ..] => {
             refresh(source, area, dir, rest).await
         }
@@ -552,6 +553,39 @@ fn search_file(file: &str, query: &str, at: &str, out: &str) {
         "{} offers at {} stores, {} rows; checked in {opened:.0} ms, searched in {took:.0} ms",
         r["total"]["offers"], r["total"]["stores"], r["items"].as_array().map_or(0, Vec::len)
     );
+}
+
+/// How many items' product keys `normalize::products::product_key` gives back from the file's own columns.
+fn keycheck(file: &str) {
+    let raw = std::fs::read(file).expect("can't read the state file");
+    let raw = if file.ends_with(".zst") { zstd::decode_all(&raw[..]).expect("zstd") } else { raw };
+    let bytes = pack::aligned(&raw);
+    let f = pack::open(&bytes).expect("not a state file");
+    let (it, st) = (&f.items, &f.strings);
+    let (mut same, mut differ, mut none, mut shown) = (0usize, 0usize, 0usize, 0);
+    let mut differ_bytes = 0usize;
+    for i in 0..it.id.len() {
+        let k = it.product_key[i].to_native();
+        if k == pack::NONE {
+            none += 1;
+            continue;
+        }
+        let stored = st.get(k);
+        let ty = model::ProductType::from_code(it.product_type[i]).map_or("", model::ProductType::text);
+        let mg = it.thc_mg[i].to_native();
+        let got = normalize::products::product_key(st.get(it.name[i].to_native()), st.opt(it.brand[i].to_native()), ty, (!mg.is_nan()).then_some(mg));
+        if got == stored {
+            same += 1;
+        } else {
+            differ += 1;
+            differ_bytes += stored.len();
+            if shown < 8 {
+                shown += 1;
+                println!("differs: stored {stored:?} rebuilt {got:?} (name {:?})", st.get(it.name[i].to_native()));
+            }
+        }
+    }
+    println!("{same} rebuilt the same, {differ} differ ({:.2} MB of key text), {none} without a key", differ_bytes as f64 / 1e6);
 }
 
 /// Times searches on a state file (`bench FILE QUERIES.json AT OUT_DIR`): QUERIES is an object of name to search body
