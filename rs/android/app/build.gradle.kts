@@ -89,7 +89,9 @@ kotlin {
 dependencies {
     // The map (PLAN-REWRITE.md: MapLibre Native). It brings a few small AndroidX pieces of its own; the app's code
     // uses framework Views only.
-    implementation("org.maplibre.gl:android-sdk:13.6.1")
+    // The OpenGL ES build (HANDOFF.md, plan D3): runs on every device, 10.8 MB raw / 3.8 MB deflated on arm64 against the
+    // default Vulkan build's 12.8 / 4.5. Never the multi-backend artifact, which ships both.
+    implementation("org.maplibre.gl:android-sdk-opengl:13.6.1")
     // Routing on the phone with downloaded road tiles (PLAN-REWRITE.md "Routing and navigation"). 0.6.4 bundles
     // Valhalla 3.9.1, the version minime's tiles are built with. The app calls only its raw JSON methods.
     implementation("io.github.rallista:valhalla-mobile:0.6.4")
