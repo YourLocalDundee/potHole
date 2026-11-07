@@ -329,6 +329,11 @@ impl Net {
         self.send_once(0, url, &Body::None, &[], true, Some(timeout)).await
     }
 
+    /// `download` with headers of its own (a conditional request: `if-none-match`, `if-modified-since`).
+    pub async fn download_with(&self, url: &str, timeout: Duration, headers: &[(&str, &str)]) -> Result<Response> {
+        self.send_once(0, url, &Body::None, headers, true, Some(timeout)).await
+    }
+
     pub async fn post_json(&self, url: &str, body: &serde_json::Value, headers: &[(&str, &str)], delay: Duration) -> Result<Response> {
         self.request(url, Body::Json(body), headers, delay).await
     }

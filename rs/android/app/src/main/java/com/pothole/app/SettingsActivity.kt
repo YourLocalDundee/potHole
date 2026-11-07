@@ -58,6 +58,12 @@ class SettingsActivity : Activity() {
         }
     }
 
+    private lateinit var navText: android.widget.TextView
+
+    private fun showNav() {
+        navText.text = Nav.chosen(this)?.let { "Directions open in ${it.label}" } ?: "Not chosen yet: you'll be asked the first time you ask for directions."
+    }
+
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         basis = Spinner(this).apply { adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, bases.map { it.second }) }
@@ -69,6 +75,8 @@ class SettingsActivity : Activity() {
         updateText = text()
         roadsText = text()
         homeText = text()
+        navText = text()
+        showNav()
         homeZip = EditText(this).apply { hint = "ZIP code"; inputType = InputType.TYPE_CLASS_NUMBER; textSize = 14f }
         homeMiles = EditText(this).apply { hint = "Miles"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; textSize = 14f }
         server = EditText(this).apply { inputType = InputType.TYPE_TEXT_VARIATION_URI; textSize = 14f }
@@ -87,6 +95,10 @@ class SettingsActivity : Activity() {
             timerText, updateText,
             text("Updates from"), server,
             row(button("Save server") { saveServer() }, button("Load a state file") { pick() }),
+            text("Directions", 16f),
+            text("potHole plans the trip; your map app drives it. MapQuest shows plate-reader cameras with its Surveillance Layer on; DeFlock and FlockHopper route around them."),
+            navText,
+            button("Change the map app") { Nav.choose(this) { showNav() } },
             text("Home area", 16f),
             text("Your ZIP code and how many miles around it. The phone keeps every road there for routing with no signal, and main roads elsewhere."),
             row(homeZip, homeMiles, button("Save home") { saveHome() }), homeText,

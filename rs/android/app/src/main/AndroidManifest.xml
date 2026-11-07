@@ -11,9 +11,13 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Price alerts an update raised in the background (asked for on the Saved screen). -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Whole trip in Maps checks whether Google Maps is installed (its links take more stops in the app). -->
+    <!-- Directions (Nav.kt): whether Google Maps is installed (its links take more stops in the app), and opening
+         DeFlock or FlockHopper with the stop's address copied. -->
     <queries>
         <package android:name="com.google.android.apps.maps" />
+        <package android:name="com.mapquest.android.ace" />
+        <package android:name="me.deflock.deflockapp" />
+        <package android:name="com.dontgetflocked.flockhopper" />
     </queries>
 
     <application

@@ -75,6 +75,52 @@ struct Delta {
     sha256: String,
 }
 
+/// A web page in the index's place (the address answers, but not with packd's folder).
+fn not_states(base: &str) -> String {
+    format!("{base} doesn't offer state files (index.json isn't a list of them)")
+}
+
+/// The last `index.json` the server gave, with the validators it came with, for the next conditional check. Kept as
+/// two files in the states folder: `index.json.kept` (the body) and `index.json.tags` (the server's address, the
+/// `ETag` and the `Last-Modified`, a line each). Kept for one address: another server starts afresh.
+struct KeptIndex {
+    etag: String,
+    modified: String,
+    body: Vec<u8>,
+}
+
+impl KeptIndex {
+    const BODY: &'static str = "index.json.kept";
+    const TAGS: &'static str = "index.json.tags";
+
+    fn read(dir: &std::path::Path, base: &str) -> Option<KeptIndex> {
+        let tags = std::fs::read_to_string(dir.join(Self::TAGS)).ok()?;
+        let mut lines = tags.lines();
+        if lines.next()? != base {
+            return None;
+        }
+        let etag = lines.next().unwrap_or("").to_owned();
+        let modified = lines.next().unwrap_or("").to_owned();
+        if etag.is_empty() && modified.is_empty() {
+            return None;
+        }
+        let body = std::fs::read(dir.join(Self::BODY)).ok()?;
+        Some(KeptIndex { etag, modified, body })
+    }
+
+    /// Best effort: if it can't be kept, the next check asks for the whole index again.
+    fn write(&self, dir: &std::path::Path, base: &str) {
+        let clean = |s: &str| s.replace(['\r', '\n'], "");
+        let _ = std::fs::remove_file(dir.join(Self::TAGS));
+        if self.etag.is_empty() && self.modified.is_empty() {
+            return;
+        }
+        if std::fs::write(dir.join(Self::BODY), &self.body).is_ok() {
+            let _ = std::fs::write(dir.join(Self::TAGS), format!("{}\n{}\n{}\n", clean(base), clean(&self.etag), clean(&self.modified)));
+        }
+    }
+}
+
 /// When the server built a state's newest file (ms; 0 when it doesn't say).
 fn built_ms(e: &Entry) -> i64 {
     e.built_at.parse::<jiff::Timestamp>().map_or(0, |t| t.as_millisecond())
@@ -317,11 +363,42 @@ impl UpdateAsk {
         Ok(res.body)
     }
 
-    /// The server's index, or why there's none, worded for the screen.
+    /// The server's index, or why there's none, worded for the screen. Asked conditionally: the last index the server
+    /// gave is kept beside the state files with its `ETag` and `Last-Modified`, sent back as `If-None-Match` and
+    /// `If-Modified-Since`, and on 304 the kept copy is used, so a check when nothing changed costs a few hundred bytes.
     fn index(&self) -> Result<Index, String> {
-        let body = self.get("index.json", INDEX_TIMEOUT).map_err(|e| format!("Couldn't reach the server for updates: {e}"))?;
-        // A web page in its place (the address answers, but not with packd's folder).
-        serde_json::from_slice(&body).map_err(|_| format!("{} doesn't offer state files (index.json isn't a list of them)", self.base))
+        let kept = KeptIndex::read(&self.dir, &self.base);
+        let mut headers = Vec::new();
+        if let Some(k) = &kept {
+            if !k.etag.is_empty() {
+                headers.push(("if-none-match", k.etag.as_str()));
+            }
+            if !k.modified.is_empty() {
+                headers.push(("if-modified-since", k.modified.as_str()));
+            }
+        }
+        let url = format!("{}index.json", self.base);
+        let res = crate::roads::block_on(crate::place::net().map_err(|e| format!("Couldn't reach the server for updates: {e}"))?.download_with(&url, INDEX_TIMEOUT, &headers))
+            .map_err(|e| format!("Couldn't reach the server for updates: {e}"))?
+            .map_err(|e| format!("Couldn't reach the server for updates: {e}"))?;
+        let body = match (res.status, kept) {
+            (304, Some(k)) => k.body,
+            _ if res.ok() => {
+                let k = KeptIndex {
+                    etag: res.header("etag").unwrap_or("").to_owned(),
+                    modified: res.header("last-modified").unwrap_or("").to_owned(),
+                    body: res.body,
+                };
+                let parsed = serde_json::from_slice::<Index>(&k.body);
+                // Only an index that reads is kept to be asked against.
+                if parsed.is_ok() {
+                    k.write(&self.dir, &self.base);
+                }
+                return parsed.map_err(|_| not_states(&self.base));
+            }
+            _ => return Err(format!("Couldn't reach the server for updates: index.json: HTTP {}", res.status)),
+        };
+        serde_json::from_slice(&body).map_err(|_| not_states(&self.base))
     }
 
     /// One state's new file: the delta from the file the phone has when the server still has one, else the whole
@@ -389,6 +466,36 @@ mod tests {
     use std::io::{Read, Write};
     use std::path::Path;
 
+    /// How many times `serve` answered 304 (every test's servers together).
+    static NOT_MODIFIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// The index is asked for with the last one's ETag; on 304 the kept copy is read, and a changed index comes whole.
+    #[test]
+    fn asks_for_the_index_conditionally() {
+        let root = std::env::temp_dir().join(format!("pothole-index-{}", std::process::id()));
+        let phone_dir = root.join("phone");
+        let served = root.join("served");
+        std::fs::create_dir_all(&phone_dir).unwrap();
+        std::fs::create_dir_all(&served).unwrap();
+        let index = |n: u64| serde_json::json!({ "format": pack::FORMAT_VERSION, "states": { "OK": {
+            "seq": n, "builtAt": "2026-11-07T00:00:00Z", "refreshedAt": 0,
+            "full": { "file": format!("OK/full-{n}.pack.zst"), "bytes": 1, "sha256": "x" },
+            "packBytes": 1, "packSha256": "x", "deltas": [], "kept": [] } } });
+        std::fs::write(served.join("index.json"), index(1).to_string()).unwrap();
+        let base = serve(served.clone());
+        let ask = || UpdateAsk { base: base.clone(), dir: phone_dir.clone(), look: true, have: vec![], add: vec![], _running: Running };
+        let before = NOT_MODIFIED.load(Ordering::Relaxed);
+        assert_eq!(ask().index().unwrap().states["OK"].seq, 1);
+        assert!(phone_dir.join(KeptIndex::TAGS).exists(), "the ETag is kept");
+        assert_eq!(ask().index().unwrap().states["OK"].seq, 1, "304: the kept copy");
+        assert!(NOT_MODIFIED.load(Ordering::Relaxed) > before, "the second ask was answered 304");
+        std::fs::write(served.join("index.json"), index(2).to_string()).unwrap();
+        assert_eq!(ask().index().unwrap().states["OK"].seq, 2, "a changed index comes whole");
+        // Another server's address doesn't use this one's ETag.
+        assert!(KeptIndex::read(&phone_dir, "http://elsewhere/").is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A folder served as plain files on a local port, as Caddy serves `packd`'s; gives its address.
     fn serve(root: PathBuf) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -402,12 +509,25 @@ mod tests {
                     let n = s.read(&mut buf).unwrap_or(0);
                     let head = String::from_utf8_lossy(&buf[..n]).into_owned();
                     let path = head.split_whitespace().nth(1).unwrap_or("/").trim_start_matches('/').to_owned();
-                    let (status, body) = match std::fs::read(root.join(&path)) {
-                        Ok(b) => ("200 OK", b),
-                        Err(_) => ("404 Not Found", b"not here".to_vec()),
-                    };
-                    let _ = write!(s, "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
-                    let _ = s.write_all(&body);
+                    // Like Caddy's file server: an ETag from the content, and 304 with no body when it matches.
+                    let asked = head
+                        .lines()
+                        .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("if-none-match")).map(|(_, v)| v.trim().to_owned()));
+                    match std::fs::read(root.join(&path)) {
+                        Ok(b) => {
+                            let tag = format!("\"{}\"", &sha256(&b)[..16]);
+                            if asked.as_deref() == Some(tag.as_str()) {
+                                NOT_MODIFIED.fetch_add(1, Ordering::Relaxed);
+                                let _ = write!(s, "HTTP/1.1 304 Not Modified\r\netag: {tag}\r\nconnection: close\r\n\r\n");
+                            } else {
+                                let _ = write!(s, "HTTP/1.1 200 OK\r\netag: {tag}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", b.len());
+                                let _ = s.write_all(&b);
+                            }
+                        }
+                        Err(_) => {
+                            let _ = write!(s, "HTTP/1.1 404 Not Found\r\ncontent-length: 8\r\nconnection: close\r\n\r\nnot here");
+                        }
+                    }
                 });
             }
         });

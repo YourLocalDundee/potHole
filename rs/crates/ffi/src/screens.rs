@@ -402,6 +402,8 @@ impl Phone {
     /// - 19 the digest: 0 for the day, 1 for the week (`digest`).
     /// - 21 the state updates' server and when they ran (`updates_answer`); 22 set the server (empty for minime's); 23 set
     ///   the miles the phone's own refresh covers (0 for the whole state).
+    /// - 24 a store's address for handing a stop to a map app (store id, or 0 and its latitude and longitude;
+    ///   `store_address`).
     /// - 15 finish the trip (the cart becomes a trip); 16 the trips (`trips_answer`); 17 set what was paid at a stop
     ///   (trip, stop, amount, or NaN to clear); 18 add a receipt photo to a trip (trip, its file's path).
     pub fn profile_op(&mut self, request: &[u8]) -> Result<Vec<u8>, String> {
@@ -558,6 +560,10 @@ impl Phone {
                 self.save_profile()?;
                 self.updates_answer()
             }
+            24 => {
+                let (id, lat, lon) = (r.u32()?, r.f64()?, r.f64()?);
+                self.store_address(id, lat, lon)
+            }
             19 => {
                 let weekly = r.u8()? == 1;
                 self.digest(weekly, &ran(self.saved_runs(true)))
@@ -591,6 +597,32 @@ impl Phone {
             for a in alerts {
                 o.text(&a.title);
             }
+        }
+        o.finish()
+    }
+
+    /// A store's address from the phone's state files, for handing it to a map app that takes addresses rather than
+    /// a place (MapQuest's links, the address copied for DeFlock or FlockHopper): its street, city, state code, state
+    /// name and ZIP, each "" when the file doesn't say (all "" when no file on the phone has the store).
+    fn store_address(&self, id: u32, lat: f64, lon: f64) -> Vec<u8> {
+        let mut o = Out::ok();
+        for f in self.files() {
+            let s = &f.stores;
+            // Store rows are sorted by id; a row with no id (a deal) is found by its place.
+            let found = if id != 0 {
+                s.id.binary_search_by(|x| x.to_native().cmp(&id)).ok()
+            } else {
+                (0..s.id.len()).find(|&i| (s.lat[i].to_native() - lat).abs() < 1e-6 && (s.lon[i].to_native() - lon).abs() < 1e-6)
+            };
+            let Some(i) = found else { continue };
+            let t = |k: u32| f.strings.opt(k).unwrap_or("").to_owned();
+            let st = State::from_code(f.state);
+            o.text(&t(s.address[i].to_native())).text(&t(s.city[i].to_native()));
+            o.text(st.map_or("", State::usps)).text(st.map_or("", State::name)).text(&t(s.zip[i].to_native()));
+            return o.finish();
+        }
+        for _ in 0..5 {
+            o.text("");
         }
         o.finish()
     }

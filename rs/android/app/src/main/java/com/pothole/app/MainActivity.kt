@@ -600,7 +600,7 @@ class MainActivity : Activity() {
 
     private fun openStore(storeId: Int) {
         val p = lastPins.firstOrNull { it.id == storeId } ?: return
-        with(Ui) { navigate(p.lat, p.lon) }
+        Nav.one(this, Nav.Place(p.id, p.name, p.lat, p.lon))
     }
 
     private var lastPins: List<Pin> = emptyList()

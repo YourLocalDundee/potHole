@@ -117,6 +117,9 @@ state from a store imported from the final Postgres dump. The website and today'
   state-and-source passes landed by 06:30 UTC 2026-11-07, Dutchie's three and Michigan's Weedmaps come due later
   that day; the Oklahoma, Missouri and Michigan files all rebuilt. Jane's Oklahoma run finds 5 stores and 0 items
   (as before the cutover): to look into in stage 2's refresh work.
+- **Stage 1 done 2026-11-07** (see "Stage 1, done 2026-11-07" under Stages): format 7 is live on minime; app 0.5.1
+  reads it and has the directions choice (Google Maps, MapQuest, DeFlock, FlockHopper, my map app); conditional
+  index checks; Jane's Oklahoma zero explained. **Upload `release/potHole-0.5.1-play.aab`** (not 0.5.0).
 - **Next, for Joseph:** the Play upload (below), then cutover steps 4 to 6.
 - **Built 2026-11-06:** routing on the phone with no network (valhalla-mobile, road tiles per state; PLAN-REWRITE.md
   "Routing and navigation"). The Play bundle in `release/` was built before it; build it again to include it.
@@ -425,6 +428,57 @@ measured as still slow.
   Routing). First launch asks the home ZIP.
 - State file format 7 (built, checked, not deployed: stage 1).
 - `pothole-cli sizes FILE` for the size work.
+
+### Stage 1, done 2026-11-07
+
+1. **Format 7 deployed** at 06:56 UTC, between refreshes (nothing running; the next due runs were hours off):
+   `pothole-fetcherd:dead748` for both `pothole-fetcherd` and `pothole-packd` (from `e370ff0`; going back: the
+   script's recreate step with `pothole-fetcherd:e370ff0`). The schedule came back on by itself. packd saw the format
+   change, started a new `index.json` (format 7) and built every state afresh as #1 by 07:05: Oklahoma 145.4 MB on the
+   phone and 18.6 MB to download (format 6 #90: 181.3 and 21.6), Missouri 86.2 and 11.6 (104.0 and 12.7), Michigan
+   362.7 and 45.2 (422.9 and 48.8). The numbers starting over at 1 is handled on the phone: it takes a file as the same
+   only when the number and the build time both match (`updates.rs`), so a phone with an old #90 takes the new #1 whole.
+   The website and today's app read Postgres, not these files, so nobody's phone was cut off.
+2. **The app, 0.5.1 (versionCode 101).** Checked on the emulator against minime: it read the format 7 index, offered
+   every state, downloaded Oklahoma #1 (18.6 MB, 145 MB on the phone) and searched Tulsa 25 mi in 220 ms (78,957
+   offers at 115 stores). **Play bundle rebuilt:** `release/potHole-0.5.1-play.aab` (35.7 MB with valhalla-mobile's
+   on-phone routing, signed with the upload key, `jarsigner -verify` passes); next APKs
+   `release/potHole-next-0.5.1-{arm64-v8a,armeabi-v7a}.apk`. Upload the 0.5.1 bundle, not 0.5.0.
+3. **Directions choice** (`Nav.kt`). The first time any directions are asked for (a result's "Navigate to", a deal, the
+   cart's Next stop or Whole trip), a screen asks which app drives; Settings > Directions > "Change the map app"
+   changes it.
+   - **Google Maps:** Whole trip opens the planned links as before (parts when long); one stop starts turn-by-turn by
+     `google.navigation:` when the app is installed, else the directions link.
+   - **MapQuest:** the trip in one link, with a reminder to set the start and turn on the Surveillance Layer. **What
+     works, tested 2026-11-07:** the documented "Link to MapQuest" forms (`q=` with `|`, `saddr`/`daddr` with `to:`) and
+     the developer page's own wizard all land on a blank map or the home page now. MapQuest's site writes its own
+     links as address paths, and those work: `https://www.mapquest.com/directions/to/us/oklahoma/owasso/74055/11330-n-garnett-rd-ste-k/to/us/oklahoma/tulsa/74112/1502-s-harvard-ave/to/us/oklahoma/tulsa/74133/8035-s-mingo-road`
+     (the emulator's three-store Tulsa trip) filled all three stops with full addresses and left "Where are you
+     starting?" for the person. Coordinates aren't taken (`near-lat,lon` gives "Please enter a valid address"); a stop
+     without a ZIP finds only its city. `/directions/from/<addr>/to/...` sets a start (37 min, 31 mi for three Tulsa
+     stops). So the app asks Rust for each stop's address (profile op 24, `store_address`: by store id, or by exact
+     place for a deal row) and falls back to Google Maps when a stop lacks a street, city or ZIP. Whether the link
+     opens the MapQuest app (package `com.mapquest.android.ace`) is still to try on a phone that has it.
+   - **DeFlock or FlockHopper:** the stop's address ("street, city, ST ZIP"; its coordinates if the file has none) is
+     copied and the app opened by package; when it isn't installed, its Play page. FlockHopper's package is
+     `com.dontgetflocked.flockhopper` (OpenRoad Labs LLC; read from a third-party listing, chrome-stats.com, since
+     Play's own page wasn't reachable here). One stop at a time: Whole trip hands over the next stop.
+   - **My map app:** `geo:lat,lon?q=lat,lon(name)`; one stop at a time.
+   - Checked on the emulator (Google Maps installed; MapQuest, DeFlock and FlockHopper not): Google's Whole trip and
+     Next stop open the Maps app (`google.navigation:` for one stop); DeFlock opens its Play page; My map app sends
+     `geo:` to Maps; MapQuest opens the link above. Each link the app opens is logged (`adb logcat -s potHole`).
+     Still to do on a real phone (stage 1 step 4): MapQuest's and DeFlock's apps installed, and Share route.
+4. **Conditional index requests** (`updates.rs`, B3). The phone keeps the last `index.json` with its `ETag` and
+   `Last-Modified` in the states folder (`index.json.kept`, `index.json.tags`, for one server address) and sends them
+   as `If-None-Match` and `If-Modified-Since`; on 304 it uses the kept copy. minime's Caddy answers 304 with no body
+   (checked with curl). Test: `asks_for_the_index_conditionally` (the test server now answers like Caddy).
+5. **Jane in Oklahoma (5 stores, 0 items) is not a fault** (run 4872's report, `pothole-cli run 4872 /data/lmdb`
+   inside `pothole-fetcherd`, whose own pothole-cli now has `run`): Jane lists 5 Oklahoma stores. Four are Apothecary
+   Farms (May Ave, Moore, Tulsa, Durant), which Weedmaps also lists with a current menu, so the one-menu-per-store
+   rule (`MENU_PRIORITY`: Dutchie, Weedmaps, Jane, website, Leafly) takes theirs from Weedmaps and doesn't fetch Jane's.
+   The fifth, The Institute, has `product_count` 0 on Jane. Jane is still asked every pass and its stores kept, so it
+   stays one of the four sources there; stage 4's "One source per store" replaces the fixed order with the one that
+   has the most.
 
 ## Implementation plan: the fastest and lightest potHole (researched 2026-11-07)
 

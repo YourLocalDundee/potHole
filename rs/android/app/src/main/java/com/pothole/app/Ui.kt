@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
-import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -93,8 +92,4 @@ object Ui {
             else -> 0
         }
     }
-
-    /** Directions in the maps app (`navigateUrl`). */
-    fun Context.navigate(lat: Double, lon: Double) =
-        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$lat,$lon&travelmode=driving")))
 }

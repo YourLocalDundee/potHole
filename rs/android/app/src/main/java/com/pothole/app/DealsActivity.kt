@@ -11,7 +11,6 @@ import android.widget.LinearLayout
 import com.pothole.app.Ui.column
 import com.pothole.app.Ui.fill
 import com.pothole.app.Ui.list
-import com.pothole.app.Ui.navigate
 import com.pothole.app.Ui.screens
 import com.pothole.app.Ui.text
 
@@ -40,7 +39,7 @@ class DealsActivity : Activity() {
         }
         status = text()
         lines = Ui.Lines(this)
-        val list = list(lines).apply { setOnItemClickListener { _, _, i, _ -> deals.getOrNull(i)?.let { if (!it.lat.isNaN()) navigate(it.lat, it.lon) } } }
+        val list = list(lines).apply { setOnItemClickListener { _, _, i, _ -> deals.getOrNull(i)?.let { if (!it.lat.isNaN()) Nav.one(this@DealsActivity, Nav.Place(0, it.store, it.lat, it.lon)) } } }
         setContentView(column(screens(), words, chips, status).apply { fill(list) })
         words.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) = show()

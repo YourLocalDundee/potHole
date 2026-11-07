@@ -14,7 +14,6 @@ import com.pothole.app.Ui.button
 import com.pothole.app.Ui.column
 import com.pothole.app.Ui.fill
 import com.pothole.app.Ui.list
-import com.pothole.app.Ui.navigate
 import com.pothole.app.Ui.row
 import com.pothole.app.Ui.screens
 import com.pothole.app.Ui.text
@@ -68,7 +67,7 @@ class CartActivity : Activity() {
         setContentView(column(screens(),
             row(perStop, leaveAt),
             row(button("Plan route") { plan(Double.NaN, Double.NaN, false) }, button("Re-plan from here") { fromHere() }),
-            row(button("Next stop") { nextStop() }, button("Whole trip in Maps") { wholeTrip() }),
+            row(button("Next stop") { nextStop() }, button("Whole trip") { wholeTrip() }),
             button("Share route") { shareRoute() },
             row(button("Finish trip") { finishTrip() }, button("Empty cart") { op(WireOut().u8(6)); clearPlan() }),
             planText, status).apply { fill(list) })
@@ -239,12 +238,18 @@ class CartActivity : Activity() {
         if (request == LOCATE && results.any { it == PackageManager.PERMISSION_GRANTED }) fromHere()
     }
 
-    /** Directions to the first stop with something left to buy, in the planned order when there is one. */
-    private fun nextStop() {
+    /** The first stop with something left to buy, in the planned order when there is one. */
+    private fun next(): Stop? {
         val done = stops.filter { it.allDone }.map { it.id }.toSet()
-        val s = (planned.ifEmpty { stops }).firstOrNull { it.id !in done && !it.lat.isNaN() }
-            ?: run { status.text = "Every stop is done"; return }
-        navigate(s.lat, s.lon)
+        return (planned.ifEmpty { stops }).firstOrNull { it.id !in done && !it.lat.isNaN() }
+    }
+
+    private fun place(s: Stop) = Nav.Place(s.id, s.name, s.lat, s.lon)
+
+    /** Directions to the next stop in the chosen map app (`Nav`). */
+    private fun nextStop() {
+        val s = next() ?: run { status.text = "Every stop is done"; return }
+        Nav.one(this, place(s))
     }
 
     private fun hasGoogleMaps() = runCatching { packageManager.getPackageInfo(MAPS, 0); true }.getOrDefault(false)
@@ -252,9 +257,18 @@ class CartActivity : Activity() {
     /** The planned trip's links for wherever they'll open: Google's app takes 9 stops between, a browser 3. */
     private fun links(app: Boolean) = (if (app) appLinks else webLinks).ifEmpty { listOfNotNull(tripLink) }
 
-    /** The whole trip in Maps: the planned route from its start (in parts when it has more stops than one link takes),
-     *  else the stops in the cart's order. */
+    /** The whole trip in the chosen map app (`Nav.trip`): the planned order, else the cart's; Google Maps by the
+     *  planned links. */
     private fun wholeTrip() {
+        val done = stops.filter { it.allDone }.map { it.id }.toSet()
+        val left = (planned.ifEmpty { stops }).filter { it.id !in done && !it.lat.isNaN() }
+        if (left.isEmpty()) return run { status.text = "Every stop is done" }
+        Nav.trip(this, left.map(::place), next()?.let(::place)) { googleTrip() }
+    }
+
+    /** The whole trip in Google Maps: the planned route from its start (in parts when it has more stops than one link
+     *  takes), else the stops in the cart's order. */
+    private fun googleTrip() {
         val parts = links(hasGoogleMaps())
         if (parts.size == 1) return startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(parts[0])))
         if (parts.size > 1) {
