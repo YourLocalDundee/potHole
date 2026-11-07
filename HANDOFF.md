@@ -113,7 +113,10 @@ state from a store imported from the final Postgres dump. The website and today'
   for gaps ("One source per store"). Joseph's open questions are listed in each.
 - **Read next: "Stages: speed, navigation and hosting on minime"** (the measurements and the stage order) and then
   **"Implementation plan: the fastest and lightest potHole"** (what to build in each stage, with sources), both
-  2026-11-07. Pushed to GitHub that night; stage 0's cutover check results still to record.
+  2026-11-07. Pushed to GitHub that night. Stage 0's check is recorded ("Done 2026-11-06", item 5): 8 of the 12
+  state-and-source passes landed by 06:30 UTC 2026-11-07, Dutchie's three and Michigan's Weedmaps come due later
+  that day; the Oklahoma, Missouri and Michigan files all rebuilt. Jane's Oklahoma run finds 5 stores and 0 items
+  (as before the cutover): to look into in stage 2's refresh work.
 - **Next, for Joseph:** the Play upload (below), then cutover steps 4 to 6.
 - **Built 2026-11-06:** routing on the phone with no network (valhalla-mobile, road tiles per state; PLAN-REWRITE.md
   "Routing and navigation"). The Play bundle in `release/` was built before it; build it again to include it.
@@ -346,11 +349,11 @@ all be avoided.
 Each stage ends with a check and a commit. Joseph's standing rules apply (four sources everywhere, no attribution
 lines, test on minime before switching live, nothing printed from `.env`).
 
-**Stage 0: finish the cutover check (running).** A watcher on minime (scratchpad `watch-pass.py`) waits for Oklahoma,
-Missouri and Michigan to refresh once from all four sources under `fetcherd` (5 of 12 landed by 03:06 UTC
-2026-11-07). Then: the results into "Done 2026-11-06" under Cutover, commit, `git push origin main` (the first push
-since the rewrite; HANDOFF.md is now tracked). If the watcher is gone, read the status page (127.0.0.1:8390 on
-minime) and `pothole-cli run ID /data/lmdb` for the runs after 22:20 UTC 2026-11-06.
+**Stage 0: the cutover check (recorded 2026-11-07, "Done 2026-11-06" item 5 under Cutover).** 8 of 12 passes
+landed by 06:30 UTC; the four left (Dutchie in all three states, Weedmaps in Michigan) come due the same day on the
+schedule's 24-hour rule, so the fresh chat only confirms them: the status page (127.0.0.1:8390 on minime) lists the
+last 20 runs, and for older ones `pothole-cli run ID /data/lmdb` (the newer binary in `~/docker/pothole-rs-test/`,
+run with `--pid container:pothole-fetcherd`; the container's own pothole-cli is an older build without `run`).
 
 **Stage 1: ship what's built, and the navigation choice.**
 1. Deploy format 7 and the new app together: `bash deploy/minime/deploy-rs.sh` (restarts fetcherd: do it between
@@ -671,7 +674,8 @@ by clipboard and package launch; any other app by `geo:`.
 
 The stage numbers above stand. What each now contains, with the parts of this plan:
 
-- **Stage 0:** the cutover check, commit, push (done 2026-11-07 for the push; the check's results still to record).
+- **Stage 0:** the cutover check, commit, push (done 2026-11-07; 4 of 12 passes still to land that day, see
+  "Done 2026-11-06" item 5).
 - **Stage 1:** ship format 7 and the app together; the navigation choice (E3); B3's conditional headers (small).
 - **Stage 2:** the search: A1, A4, A8 first (no new dependencies, largest gains), then A2 and A3 as format 8, then
   A5 to A7 with the size work. Each step measured on Joseph's phone.
@@ -3628,6 +3632,33 @@ The switch happens once the Play app passes internal testing, in this order, so 
    carry on from #84.
 4. To go back: stop both containers, move `lmdb-ok-only-2026-11-06` back to `lmdb`, start them with
    `POTHOLE_STATES=OK`, and `docker compose --profile bun-worker up -d worker`.
+5. **Step 3's check, as of 06:30 UTC 2026-11-07** (runs after the 22:20 restart, from the status page and
+   `pothole-cli run`). 8 of the 12 state-and-source passes landed, all `ok`:
+
+   | State | Weedmaps | Dutchie | Jane | Leafly |
+   |---|---|---|---|---|
+   | OK | 02:32, 513 stores, 190,561 items | due ~14:00 (last: 4858 partial 14:03 11-06, 49 of 53 stores) | 01:41, 5 stores, **0 items** | 03:54, 1,097 stores, 17,747 items |
+   | MO | 23:07, 149 stores, 8,341 items | due (last: 4848 partial, 157 of 163 stores) | 23:14, 16 stores, 11,069 items | 04:14, 236 stores, 5,895 items |
+   | MI | due (last: 4864 ok 21:07 11-06, 531 stores, 98,987 items) | due (last: 4841 partial, 584 of 597 stores) | 23:23, 16 stores, 1,522 items | 04:34, 861 stores, 3,838 items |
+
+   The northeast Oklahoma box also ran (Weedmaps 126 stores, 64,858 items; Jane 1 store) and Leafly's five-town
+   Oklahoma run (127 stores, 1,212 items, where the run before had 0). The four not yet landed had each finished a
+   pass under `fetcherd` hours before the restart, and they are not refused or paused: the schedule's rule for
+   Joseph's states stretches a 12-hour source to 24 hours when its pass over the three states takes longer than 12
+   hours, which Dutchie's does (Michigan alone is 597 stores and 486,145 items), so they come due during 2026-11-07.
+   - **Dutchie's "partial":** every failure is "got N menu items, Dutchie says M" (the menu count Dutchie reports
+     against what the pages gave; 8 to 12 stores a state), and the store keeps its last menu. Earlier that day run
+     4855 hit Cloudflare's bot check (403 "Just a moment..."), fetcherd paused the source for 10 minutes after 3
+     refusals (run 4856), and run 4858 then went through. The plan's C-section (FlareSolverr fallback, per-source
+     limiters) is for exactly this.
+   - **Jane in Oklahoma:** 5 stores, 0 items, the same as runs 4842 and 4859 before the cutover, so not a cutover
+     problem, but the Oklahoma Jane menus are not being read. To look into with stage 2's refresh work (C1), four
+     sources everywhere being the rule.
+   - **packd:** Oklahoma #86 to #90 (#90 at 04:25 UTC: 181.3 MB, 21.6 MB full, 0.04 MB delta from #89, 4 s to
+     build and 143 s with every delta), Missouri #3 (04:15: 104.0 MB, 12.7 MB full, 48 s all in), Michigan #3 (04:34:
+     422.9 MB, 48.8 MB full, 27 s build, 156 s all in). All 40 other states got their first file (#1) between 22:20
+     and 22:41 UTC on 2026-11-06. Nothing was running at 06:22 UTC; the store is 13,435 stores, 9,254,073 items,
+     10,425,068 prices, 13.68 GB; the disk is at 86%.
 - The website and today's app still read Postgres, which no longer changes. Their data stays as of 2026-11-06 21:15
   UTC until the Play app replaces them (steps 4 to 6).
 
