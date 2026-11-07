@@ -459,9 +459,10 @@ To work out before building (facts to check then, not decided):
    The website and today's app read Postgres, not these files, so nobody's phone was cut off.
 2. **The app, 0.5.1 (versionCode 101).** Checked on the emulator against minime: it read the format 7 index, offered
    every state, downloaded Oklahoma #1 (18.6 MB, 145 MB on the phone) and searched Tulsa 25 mi in 220 ms (78,957
-   offers at 115 stores). **Play bundle rebuilt:** `release/potHole-0.5.1-play.aab` (35.7 MB with valhalla-mobile's
-   on-phone routing, signed with the upload key, `jarsigner -verify` passes); next APKs
-   `release/potHole-next-0.5.1-{arm64-v8a,armeabi-v7a}.apk`. Upload the 0.5.1 bundle, not 0.5.0.
+   offers at 115 stores). **Play bundle rebuilt:** `release/potHole-0.5.1-play.aab`, signed with the upload key,
+   `jarsigner -verify` passes; next APKs `release/potHole-next-0.5.1-{arm64-v8a,armeabi-v7a}.apk`. Upload the 0.5.1
+   bundle, not 0.5.0. Rebuilt again at 08:37 UTC with stage 2's search, the step-times setting and MapLibre's OpenGL
+   build: 33.6 MB (35.7 before the map change), arm64 APK 29.7 MB (31.7).
 3. **Directions choice** (`Nav.kt`). The first time any directions are asked for (a result's "Navigate to", a deal, the
    cart's Next stop or Whole trip), a screen asks which app drives; Settings > Directions > "Change the map app"
    changes it.
@@ -578,11 +579,28 @@ addresses 4.2.
   are. packd takes an item's time from its listing's menu time when that's later and the store has one listing from
   that source, so the search's "menu checked today" and the confidence stay right. Each store's run log line says
   "N items, unchanged", and the run log ends with "N of M menus the same as last time". The parse and normalize still
-  run (they're how the hash is made); ETag requests (Weedmaps and Dutchie answer 304) are the next step, then C2.
+  run (they're how the hash is made).
+- **ETag requests, deferred on purpose:** Weedmaps' menus come in pages (`menu_items?page=N`), so a 304 on one page
+  says nothing of the others and every page is still asked, at the same politeness delay. With the hash already
+  skipping the parse's writes, ETags would only save download bytes on minime's line. Worth it once polling by
+  volatility (C2) is in, if bandwidth shows up as a cost.
+- **Still to build in stage 4:** C2 (poll stable stores less; `menu_hashes.unchanged` is its input), refresh by
+  demand and one source per store (both planned above with Joseph's answers; the phone's check-in is part of refresh
+  by demand), then C4 and C6.
   **Deployed:** packd at 08:27 UTC (`pothole-fetcherd:263df97`, `--packd-only`, so it already reads listing times);
   fetcherd waits for a gap between refreshes (Dutchie's Michigan pass began 08:07). Check after: a run's log ends with
   the "same as last time" count, and a second Oklahoma pass shows many "unchanged".
 - `deploy/minime/deploy-rs.sh` takes `--packd-only`, `--no-build` and `--env NAME=VALUE`.
+
+### Stages 6 and 7, 2026-11-07
+
+- **Stage 6 (hosting on Cloudflare R2) waits on Joseph:** it needs his Cloudflare account, a bucket and an API token
+  for rclone, and a domain for the bucket. Nothing was built; the app's "Updates from" setting already takes any base
+  URL.
+- **Stage 7, D3 done:** MapLibre's OpenGL build (`org.maplibre.gl:android-sdk-opengl:13.6.1`), libmaplibre.so 12.83
+  to 10.85 MB on arm64; the map draws on the emulator. **D2 checked:** the `phone` profile already has fat LTO,
+  `opt-level = "s"` and strip; `"z"` was 4% smaller (10.06 to 9.63 MB) and isn't worth the speed risk; `panic =
+  "abort"` can't be used, since `ffi` catches panics at the JNI edge and shows them as errors.
 
 ### Stage 5 (minime housekeeping), 2026-11-07: the disk, measured
 
