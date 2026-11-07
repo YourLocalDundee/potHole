@@ -316,15 +316,29 @@ the order of stops in Plan route and each leg's time, drive times with no signal
 planned route before leaving. Those need a routing engine somewhere: minime's Valhalla when online (free, already
 running), the phone's tiles when not (optional download; stage 1 keeps it optional and off by default).
 
-**Decided (Joseph, 2026-11-07):** no potHole turn-by-turn. potHole plans (order, times, cameras on the map), then
-hands the drive to the person's map app by link. The one-time choice becomes: Google Maps, MapQuest, or "my map
-app" (`geo:`), changeable in Settings. **For cameras while driving, the choice screen says: pick MapQuest and keep
-its Surveillance Layer turned on**; Google Maps shows none. The road-tile download stays as an option for drive
-times with no signal, not as navigation.
+- **DeFlock and FlockHopper route around cameras** (Joseph, 2026-11-07). DeFlock's app (me.deflock.deflockapp,
+  AGPL, github.com/FoggedLens/deflock-app) has avoidance routing through alprwatch.org's directions API (source at
+  gitlab.com/alprwatch-org/alprwatch, `src/endpoints/deflock/directions`; the same OSM camera data potHole has);
+  reviews call it clunky, and its maintainers say they'll drop routing and point people to FlockHopper
+  (dontgetflocked.com; Android open beta; every trip gets a fastest route and a camera-avoiding one, with Android
+  Auto) or DriversAgainstFlock. **Neither can be opened at a destination by link:** DeFlock's manifest registers no
+  `geo:` or `google.navigation:` handler, only `deflockapp://profiles` and an undocumented `deflockapp://node`;
+  FlockHopper documents no link format.
 
-**Later, if wanted:** potHole routing around cameras itself (Valhalla's `exclude_locations`) and sending that route
-to the map app as up to 9 pass-through points per link; the apps may still reroute, and in most cities main roads
-can't all be avoided.
+**Decided (Joseph, 2026-11-07):** no potHole turn-by-turn. potHole plans (order, times, cameras on the map), then
+hands the drive to the person's map app. The one-time choice, changeable in Settings:
+- **Google Maps:** the whole trip by link (built).
+- **MapQuest:** the trip by link; the screen says to keep its Surveillance Layer on to see cameras while driving.
+- **DeFlock or FlockHopper (routes around cameras):** no link takes a destination, so potHole copies the next
+  stop's address to the clipboard and opens the app by package (`me.deflock.deflockapp`; FlockHopper's package to
+  be read off its Play listing); the person pastes it. One stop at a time, since those apps plan one route.
+- **My map app:** `geo:lat,lon?q=lat,lon(name)`, whichever app the phone opens for it.
+The road-tile download stays as an option for drive times with no signal, not as navigation.
+
+**Later, if wanted:** potHole's own camera-avoiding route (Valhalla's `exclude_locations` with the camera layer's
+points, on minime or the phone; DeFlock's API source is the reference), shown on potHole's map and sent to Google
+Maps as up to 9 pass-through points per link. The map app may still reroute, and in most cities main roads can't
+all be avoided.
 
 ### The stages
 
@@ -346,7 +360,7 @@ minime) and `pothole-cli run ID /data/lmdb` for the runs after 22:20 UTC 2026-11
    MapQuest link from the "Link to MapQuest" forms and test on a phone with the MapQuest app installed and without
    (does the link open the app; how many stops it takes; fall back to Google's split otherwise). `google.navigation:`
    for "Navigate" to one store; `geo:` for "my map app".
-3. The choice screen's camera line: MapQuest with its Surveillance Layer on for cameras while driving.
+3. The DeFlock/FlockHopper hand-off (clipboard and open by package) and MapQuest's Surveillance Layer line.
 4. Check: a three-stop trip opens whole in Google Maps and MapQuest on a real phone; Share route still works.
 
 **Stage 2: the search on the phone.** Target: Tulsa 25 mi all offers under 100 ms and a whole state under 250 ms
