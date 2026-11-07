@@ -74,7 +74,7 @@ class DealsActivity : Activity() {
                 more,
                 if (who.isEmpty()) "" else "For $who",
                 listOf(whenText, soon).filter { it.isNotEmpty() }.joinToString(" · "),
-                "$store${if (city.isEmpty()) "" else ", $city"} · ${miles} mi · $source",
+                "$store${if (city.isEmpty()) "" else ", $city"} · ${miles} mi",
             ).filter { it.isNotEmpty() }.joinToString("\n")
             Deal(store, lat, lon, line)
         }

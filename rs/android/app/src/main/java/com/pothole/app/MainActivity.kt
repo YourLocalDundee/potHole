@@ -583,7 +583,7 @@ class MainActivity : Activity() {
         val notes = if (r.notes.isEmpty()) "" else "\nNotes: ${r.notes}"
         val drive = if (r.driveMin.isNaN()) "" else String.format(Locale.US, " · %.0f min drive", r.driveMin)
         return "$who${r.name}\n$brand$size$stock$thc\n${money(r.effPrice)}$was$perG$tax$typical\n" +
-            "${r.store}, ${r.city} · ${r.miles} mi$drive · ${r.source}$trust$others$reasons$notes"
+            "${r.store}, ${r.city} · ${r.miles} mi$drive$trust$others$reasons$notes"
     }
 
     /** A tapped row: its product page, or the cart. */
