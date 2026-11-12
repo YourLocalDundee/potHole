@@ -21,6 +21,8 @@
 //!   normalized items, when it last changed, how many refreshes since found it the same, and the menu's item count and
 //!   when it was counted), so an unchanged menu isn't written again (HANDOFF.md, stage 4, C1), stable stores are asked
 //!   less often (C2) and each store's sources are ranked by what they carry ("One source per store").
+//! - `demand`: refresh by demand (HANDOFF.md, stage 4): a 0.07° cell (`demand_cell`, as `cell_key`) + kind (0 home
+//!   area, 1 a searched pin) + the phone's profile id to when that phone last checked in for the cell (i64 ms).
 //! - `accuracy`: check time (i64, sign flipped) + a counter to `model::AccuracyCheck`.
 //! - `camera_cells`: the 0.25° square (lat and lon square, i16 each, sign bit flipped) to its OpenStreetMap cameras
 //!   (`model::CameraCell`). `suspected_cameras`: the square + the network id to `model::SuspectedCamera`.
@@ -124,9 +126,11 @@ pub struct Dbs {
     string_ids: Db,
     meta: Db,
     menu_hashes: Db,
+    demand: Db,
 }
 
-const DB_COUNT: u32 = 32;
+/// Room for a few more tables; LMDB only reserves slots for them.
+const DB_COUNT: u32 = 40;
 
 /// A listing's last menu as `save::save_menu` saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,6 +239,48 @@ fn cell_key(cell: (i16, i16)) -> [u8; 4] {
     let b = ((cell.1 as u16) ^ 0x8000).to_be_bytes();
     [a[0], a[1], b[0], b[1]]
 }
+
+/// Refresh by demand's cells: 0.07° a side (about 5 miles north to south).
+pub const DEMAND_CELL: f64 = 0.07;
+
+/// The demand cell a point is in.
+pub fn demand_cell(lat: f64, lon: f64) -> (i16, i16) {
+    ((lat / DEMAND_CELL).floor() as i16, (lon / DEMAND_CELL).floor() as i16)
+}
+
+/// The demand cells a circle of `miles` around a point touches (its bounding box, which is close enough for a refresh).
+pub fn demand_cells_around(lat: f64, lon: f64, miles: f64) -> Vec<(i16, i16)> {
+    let dlat = miles / 69.0;
+    let dlon = miles / (69.0 * lat.to_radians().cos().max(0.2));
+    let (s, w) = demand_cell(lat - dlat, lon - dlon);
+    let (n, e) = demand_cell(lat + dlat, lon + dlon);
+    let mut out = Vec::new();
+    for a in s..=n {
+        for b in w..=e {
+            out.push((a, b));
+        }
+    }
+    out
+}
+
+/// A home area (0) or a searched pin (1) in the demand table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DemandKind {
+    Home = 0,
+    Pin = 1,
+}
+
+/// The miles around a searched pin kept in demand.
+pub const PIN_MILES: f64 = 25.0;
+
+/// Refresh by demand is on (fetcherd's POTHOLE_DEMAND=on). Off until phones check in, or every store outside the first
+/// few home areas would go two weeks between menus.
+pub fn demand_on() -> bool {
+    std::env::var("POTHOLE_DEMAND").is_ok_and(|v| v == "on")
+}
+
+/// How long a cell stays in demand after its phone last checked in (the plan's 14 days).
+pub const DEMAND_DAYS: i64 = 14;
 
 /// Camera squares are 0.25° a side (`CELL` in `src/server/cameras.ts`).
 pub const CAMERA_CELL: f64 = 0.25;
@@ -358,6 +404,7 @@ impl Store {
             string_ids: db("string_ids")?,
             meta: db("meta")?,
             menu_hashes: db("menu_hashes")?,
+            demand: db("demand")?,
         };
         let version = match dbs.meta.get(&wtxn, b"format_version")? {
             None => FORMAT_VERSION,
@@ -815,6 +862,39 @@ pub trait View {
         }))
     }
 
+    /// Every cell some phone checked in for since `since` (home areas and pins alike).
+    fn demand_cells(&self, since: Time) -> Result<std::collections::HashSet<(i16, i16)>> {
+        let mut out = std::collections::HashSet::new();
+        for kv in self.dbs().demand.iter(self.txn())? {
+            let (k, v) = kv?;
+            let at = v.try_into().map(i64::from_be_bytes).unwrap_or(0);
+            if at >= since.0 && k.len() >= 5 {
+                let a = (u16::from_be_bytes([k[0], k[1]]) ^ 0x8000) as i16;
+                let b = (u16::from_be_bytes([k[2], k[3]]) ^ 0x8000) as i16;
+                out.insert((a, b));
+                // A pin is kept as its own cell; the 25 miles around it are wanted too.
+                if k[4] == DemandKind::Pin as u8 {
+                    let (lat, lon) = ((a as f64 + 0.5) * DEMAND_CELL, (b as f64 + 0.5) * DEMAND_CELL);
+                    out.extend(demand_cells_around(lat, lon, PIN_MILES));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The distinct pins (by cell) a phone checked in for since `since`.
+    fn demand_pins_of(&self, profile: &str, since: Time) -> Result<usize> {
+        let mut n = 0;
+        for kv in self.dbs().demand.iter(self.txn())? {
+            let (k, v) = kv?;
+            let at = v.try_into().map(i64::from_be_bytes).unwrap_or(0);
+            if at >= since.0 && k.len() > 5 && k[4] == DemandKind::Pin as u8 && &k[5..] == profile.as_bytes() {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
     /// When someone last searched in a state.
     fn state_used_at(&self, st: State) -> Result<Option<Time>> {
         Ok(self.dbs().state_use.get(self.txn(), &[st.code()])?.map(|b| Time(i64::from_be_bytes(b.try_into().unwrap_or([0; 8])))))
@@ -1184,6 +1264,34 @@ impl Writer<'_> {
         v.extend_from_slice(&m.items.to_be_bytes());
         v.extend_from_slice(&m.counted_at.0.to_be_bytes());
         self.dbs.menu_hashes.put(&mut self.txn, &menu_hash_key(source, sid), &v)?;
+        Ok(())
+    }
+
+    /// A phone's check-in for a cell.
+    pub fn put_demand(&mut self, cell: (i16, i16), kind: DemandKind, profile: &str, at: Time) -> Result<()> {
+        let mut k = cell_key(cell).to_vec();
+        k.push(kind as u8);
+        k.extend_from_slice(profile.as_bytes());
+        self.dbs.demand.put(&mut self.txn, &k, &at.0.to_be_bytes())?;
+        Ok(())
+    }
+
+    /// Drops a phone's cells of one kind (its old home area when it moves), and every cell older than `before`.
+    pub fn clear_demand(&mut self, kind: DemandKind, profile: &str, before: Time) -> Result<()> {
+        let gone: Vec<Vec<u8>> = self
+            .dbs
+            .demand
+            .iter(&self.txn)?
+            .filter_map(|kv| kv.ok())
+            .filter(|(k, v)| {
+                let at = (*v).try_into().map(i64::from_be_bytes).unwrap_or(0);
+                at < before.0 || (k.len() > 5 && k[4] == kind as u8 && &k[5..] == profile.as_bytes())
+            })
+            .map(|(k, _)| k.to_vec())
+            .collect();
+        for k in gone {
+            self.dbs.demand.delete(&mut self.txn, &k)?;
+        }
         Ok(())
     }
 

@@ -155,7 +155,8 @@ fn states(store: &Store, only: Option<&[State]>) -> Result<Vec<State>, String> {
 }
 
 /// Whether a state wants a new file: one of its areas finished since the last file, none of them is still running,
-/// and the last file is at least `MIN_GAP_MS` old. A state never packed is packed now. Gives the latest finish.
+/// and the last file is at least `MIN_GAP_MS` old (a finished fast fill skips both). A state never packed is packed
+/// now. Gives the latest finish.
 fn due(store: &Store, st: State, last: Option<&Entry>) -> Result<Option<i64>, String> {
     let e = |e: store::Error| e.to_string();
     let r = store.read().map_err(e)?;
@@ -166,6 +167,11 @@ fn due(store: &Store, st: State, last: Option<&Entry>) -> Result<Option<i64>, St
     let Some(last) = last else { return Ok(Some(latest)) };
     if latest <= last.refreshed_at {
         return Ok(None);
+    }
+    // A pin's fast fill (a disabled area fetcherd's check-in asked for) finished: someone is waiting on that area, so
+    // no gap and no waiting for the state's longer refreshes.
+    if areas.iter().any(|a| !a.enabled && a.last_run_at.is_some_and(|t| t.0 > last.refreshed_at)) {
+        return Ok(Some(latest));
     }
     let built = store::save::parse_time(&last.built_at).map_or(0, |t| t.0);
     if now_ms() - built < MIN_GAP_MS {

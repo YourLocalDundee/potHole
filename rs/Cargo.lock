@@ -486,6 +486,7 @@ dependencies = [
  "serde_json",
  "sources",
  "store",
+ "tempfile",
  "tokio",
  "zstd 0.13.3",
 ]

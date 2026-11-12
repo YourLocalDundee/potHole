@@ -140,6 +140,7 @@ class SettingsActivity : Activity() {
             val found = readPlaces(Core.places(WireOut().text(zip).u8(0).bytes())).getOrNull()?.firstOrNull()
             if (found == null) return@execute runOnUiThread { showHome("\nNo place found for $zip") }
             Roads.setHome(this, Home(zip, found.label, found.lat, found.lon, miles))
+            CheckIn.send(this)
             runOnUiThread { homeZip.clearFocus(); homeMiles.clearFocus(); showHome() }
             if (Roads.onPhone(this).isEmpty()) return@execute
             val r = runCatching { Roads.fillHome(this, base, Roads.offered(base)) { line -> runOnUiThread { roadsText.text = line } } }

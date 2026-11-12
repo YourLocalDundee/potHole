@@ -576,6 +576,9 @@ class MainActivity : Activity() {
             minutes.text.toString().toDoubleOrNull() ?: 0.0, driveTimes.isChecked,
         )
         run(Search.request("", area, wants, LIMIT))
+        // Refresh by demand: the searched spot keeps its menus fresh on minime (a new one is filled right away).
+        val at = pin ?: shapes.firstOrNull()?.let { s -> LatLng(s.sumOf { it[1] } / s.size, s.sumOf { it[0] } / s.size) }
+        if (at != null) Thread { CheckIn.send(this, at.latitude to at.longitude) }.start()
     }
 
     /** Runs a search request (a new one, or a saved one) and shows it. */
@@ -805,7 +808,10 @@ class MainActivity : Activity() {
                 if (!Regex("\\d{5}").matches(z)) { status.text = "A ZIP code is 5 digits: set it in Settings."; then(); return@setPositiveButton }
                 work.execute {
                     val found = readPlaces(Core.places(WireOut().text(z).u8(0).bytes())).getOrNull()?.firstOrNull()
-                    if (found != null) Roads.setHome(this, Home(z, found.label, found.lat, found.lon, 35.0))
+                    if (found != null) {
+                        Roads.setHome(this, Home(z, found.label, found.lat, found.lon, 35.0))
+                        CheckIn.send(this)
+                    }
                     runOnUiThread {
                         status.text = if (found != null) "Home: ${found.label}, 35 miles around." else "Couldn't look up $z: set it in Settings."
                         if (found != null) map?.cameraPosition = CameraPosition.Builder().target(LatLng(found.lat, found.lon)).zoom(8.5).build()

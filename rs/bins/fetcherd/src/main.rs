@@ -12,9 +12,15 @@
 //!   camera loads kept to them too.
 //! - `POTHOLE_SPREAD_MINUTES`: a scheduled Dutchie or Weedmaps refresh spreads its stores over this many minutes
 //!   (default 30, the `spreadMinutes` setting's default).
+//! - `POTHOLE_CHECKIN`: where phones' check-ins are taken (refresh by demand, `checkin.rs`); none when unset. Caddy
+//!   sends `pothole.minijoe.dev/checkin` there.
+//! - `POTHOLE_DEMAND`: "on" leaves menus outside every home area and searched pin for two weeks, and keeps states
+//!   someone checked in from on the 12-hour cycle (HANDOFF.md, stage 4, refresh by demand).
 //! - `POTHOLE_BACKUP_DIR`: where the daily compacted copies go (none when unset); the newest 14 are kept. Each is
 //!   zstd-compressed (`pothole-<stamp>.mdb.zst`; restore with `zstd -d FILE -o <dir>/data.mdb`): about a seventh of
 //!   the store's size. Older uncompressed `.mdb` copies count among the 14 and go first.
+
+mod checkin;
 
 use model::{Source, Time};
 use net::Net;
@@ -101,6 +107,9 @@ async fn main() {
         });
     }
     tokio::spawn(housekeeping(app.clone()));
+    if let Ok(addr) = std::env::var("POTHOLE_CHECKIN") {
+        tokio::spawn(checkin::serve(app.clone(), addr));
+    }
     // Trying it on a few areas (POTHOLE_AREAS) or with the schedule off: no checks against live menus elsewhere.
     if app.schedule_on && app.only.is_none() {
         tokio::spawn(accuracy(app.clone()));

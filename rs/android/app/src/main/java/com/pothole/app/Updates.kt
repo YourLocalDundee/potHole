@@ -223,6 +223,7 @@ class UpdateJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Thread {
             Updates.open(this)
+            CheckIn.send(this)
             readUpdate(Core.update(updateRequest(true))).onSuccess {
                 Updates.notifyAlerts(this, it.alerts)
                 Updates.backupIfStale(this, it)

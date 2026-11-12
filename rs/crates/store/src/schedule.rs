@@ -94,6 +94,10 @@ pub fn due(v: &impl View, now: Time, enabled: bool) -> Result<Vec<Due>> {
         let hours = if is_core {
             let longest = last_pass.unwrap_or(0.0).max(source_pass.get(&a.source).copied().unwrap_or(0.0));
             if a.every_hours < 24.0 && longest > a.every_hours { 24.0 } else { a.every_hours }
+        } else if used && crate::demand_on() {
+            // Refresh by demand: a state someone checked in from (or searched) keeps the 12-hour cycle; only its
+            // stores near them get menus that often (`run::got_recently`).
+            12.0
         } else {
             a.every_hours.max(168.0) * if used { 1.0 } else { 2.0 }
         };
