@@ -228,7 +228,8 @@ class MainActivity : Activity() {
             map = m
             val h = Roads.home(this)
             m.cameraPosition = CameraPosition.Builder().target(if (h != null) LatLng(h.lat, h.lon) else LatLng(36.154, -95.9928)).zoom(8.5).build()
-            m.setStyle(Style.Builder().fromUri(STYLE)) { style -> addLayers(style); showLayers() }
+            // The offline map when a state's map is on the phone (Settings), else OpenFreeMap online.
+            m.setStyle(OfflineMap.style(this)?.let { Style.Builder().fromJson(it) } ?: Style.Builder().fromUri(STYLE)) { style -> addLayers(style); showLayers() }
             m.addOnMapClickListener { at -> tapped(m, at) }
         }
         openStates()

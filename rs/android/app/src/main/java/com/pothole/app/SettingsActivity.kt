@@ -44,6 +44,7 @@ class SettingsActivity : Activity() {
     private lateinit var timerText: android.widget.TextView
     private lateinit var updateText: android.widget.TextView
     private lateinit var roadsText: android.widget.TextView
+    private lateinit var mapsText: android.widget.TextView
     private lateinit var homeZip: EditText
     private lateinit var homeMiles: EditText
     private lateinit var homeText: android.widget.TextView
@@ -75,6 +76,7 @@ class SettingsActivity : Activity() {
         timerText = text()
         updateText = text()
         roadsText = text()
+        mapsText = text()
         homeText = text()
         navText = text()
         showNav()
@@ -112,6 +114,10 @@ class SettingsActivity : Activity() {
             text("With a state's roads on the phone, trips and drive times are worked out here, with no network: main roads across the state, every road in your home area. Download on Wi-Fi."),
             roadsText,
             row(button("Download roads") { offerRoads() }, button("Remove roads") { removeRoads() }),
+            text("Map with no signal", 16f),
+            text("The map of each state on the phone, to street level, so it draws with no network (Oklahoma about 70 MB, larger states more). Download on Wi-Fi."),
+            mapsText,
+            row(button("Download maps") { downloadMaps() }, button("Remove maps") { OfflineMap.remove(this); showMaps() }),
         )
         // The page scrolls under the screens bar; only the outer column takes the system bars' room.
         body.fitsSystemWindows = false
@@ -120,6 +126,7 @@ class SettingsActivity : Activity() {
         showStates()
         showInfo(updateInfo())
         showRoads()
+        showMaps()
         showHome()
     }
 
@@ -150,6 +157,23 @@ class SettingsActivity : Activity() {
     }
 
     private fun base(): String = Roads.base()
+
+    private fun showMaps(how: String = "") {
+        val have = OfflineMap.onPhone(this)
+        mapsText.text = (if (have.isEmpty()) "None on this phone: the map needs a signal." else have.entries.joinToString("\n") { (st, b) -> "$st map: ${b / 1_000_000} MB" }) + how
+    }
+
+    /** The map of every state on the phone that doesn't have one yet. */
+    private fun downloadMaps() {
+        val want = readStates(Core.states()).getOrDefault(emptyList()).map { it.state }.filter { it !in OfflineMap.onPhone(this) }
+        if (want.isEmpty()) return showMaps("\nEvery state on the phone has its map (add a state first for more).")
+        Ui.work.execute {
+            val notes = want.map { st ->
+                OfflineMap.download(this, st) { line -> runOnUiThread { mapsText.text = line } }.fold({ "" }, { "\n${it.message}" })
+            }
+            runOnUiThread { showMaps(notes.joinToString("") + "\nThe Search screen uses them the next time it opens.") }
+        }
+    }
 
     private fun showRoads(how: String = "") {
         val have = Roads.onPhone(this)
