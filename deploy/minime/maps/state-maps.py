@@ -60,7 +60,10 @@ def main():
         subprocess.check_call([TOOL, "extract", planet, dest, f"--bbox={b},{a},{d},{c}", f"--maxzoom={MAXZOOM}"])
         print(f"{st}: {os.path.getsize(dest) / 1e6:.1f} MB", flush=True)
     subprocess.check_call(["docker", "run", "--rm", "-v", f"{out}:/src:ro", "-v", "pothole-rs-live:/data", "debian:trixie-slim",
-                           "sh", "-c", "mkdir -p /data/states/maps && cp /src/*.pmtiles /data/states/maps/"])
+                           "sh", "-c", "mkdir -p /data/states/maps && cp /src/*.pmtiles /data/states/maps/ && cd /data/states/maps && "
+                           # index.json: every state's map and its bytes, for the app's map picker.
+                           "(echo '{'; first=1; for f in *.pmtiles; do [ $first = 1 ] || echo ','; first=0; "
+                           "printf '\"%s\": %s' ${f%.pmtiles} $(stat -c %s $f); done; echo '}') > index.json.tmp && mv index.json.tmp index.json"])
     shutil.rmtree(out)
     print("served at https://pothole.minijoe.dev/states/maps/")
 

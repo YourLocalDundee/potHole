@@ -77,6 +77,16 @@ object OfflineMap {
         got
     }
 
+    /** The server's maps (`maps/index.json`): state to bytes. Off the screen's thread. */
+    fun offered(): Result<Map<String, Long>> = runCatching {
+        val c = URL("${Roads.base()}maps/index.json").openConnection() as HttpURLConnection
+        c.connectTimeout = 15_000
+        c.readTimeout = 30_000
+        if (c.responseCode != 200) error("The server has no maps yet (HTTP ${c.responseCode})")
+        val o = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+        o.keys().asSequence().associateWith { o.getLong(it) }
+    }.recoverCatching { throw IllegalStateException("Couldn't get the list of maps: ${it.message}") }
+
     fun remove(context: Context) {
         dir(context).listFiles().orEmpty().forEach { it.delete() }
     }

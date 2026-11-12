@@ -163,10 +163,29 @@ class SettingsActivity : Activity() {
         mapsText.text = (if (have.isEmpty()) "None on this phone: the map needs a signal." else have.entries.joinToString("\n") { (st, b) -> "$st map: ${b / 1_000_000} MB" }) + how
     }
 
-    /** The map of every state on the phone that doesn't have one yet. */
+    /** Every state's map the server has, the phone's own states ticked; any state can be added (trips pass through
+     *  states with no stores too). */
     private fun downloadMaps() {
-        val want = readStates(Core.states()).getOrDefault(emptyList()).map { it.state }.filter { it !in OfflineMap.onPhone(this) }
-        if (want.isEmpty()) return showMaps("\nEvery state on the phone has its map (add a state first for more).")
+        mapsText.text = "Asking the server which maps it has…"
+        Ui.work.execute {
+            val offered = OfflineMap.offered().getOrElse { return@execute runOnUiThread { showMaps("\n${it.message}") } }
+            val have = OfflineMap.onPhone(this)
+            val mine = readStates(Core.states()).getOrDefault(emptyList()).map { it.state }.toSet()
+            val choices = offered.keys.filter { it !in have }.sorted()
+            runOnUiThread {
+                if (choices.isEmpty()) return@runOnUiThread showMaps("\nEvery map the server has is on the phone.")
+                val picked = BooleanArray(choices.size) { choices[it] in mine }
+                val labels = choices.map { String.format(java.util.Locale.US, "%s (%.0f MB)%s", it, offered.getValue(it) / 1e6, if (it in mine) ", your state" else "") }
+                android.app.AlertDialog.Builder(this).setTitle("Maps to download")
+                    .setMultiChoiceItems(labels.toTypedArray(), picked) { _, i, on -> picked[i] = on }
+                    .setPositiveButton("Download") { _, _ -> fetchMaps(choices.filterIndexed { i, _ -> picked[i] }) }
+                    .setNegativeButton("Cancel") { _, _ -> showMaps() }.show()
+            }
+        }
+    }
+
+    private fun fetchMaps(want: List<String>) {
+        if (want.isEmpty()) return showMaps()
         Ui.work.execute {
             val notes = want.map { st ->
                 OfflineMap.download(this, st) { line -> runOnUiThread { mapsText.text = line } }.fold({ "" }, { "\n${it.message}" })
