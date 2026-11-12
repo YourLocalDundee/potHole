@@ -2,6 +2,7 @@
 //! `hours.ts`. Each function gives what its TypeScript one gives on the same input (the parity test in
 //! `tests/parity.rs`, against fixtures `scripts/parity-normalize.ts` writes).
 
+pub mod dose;
 pub mod js;
 pub mod pg;
 

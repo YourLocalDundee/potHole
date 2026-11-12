@@ -5,6 +5,7 @@ import com.pothole.app.Ui.dp
 import com.pothole.app.Ui.field
 import com.pothole.app.Ui.row
 import com.pothole.app.Ui.rounded
+import com.pothole.app.Ui.text
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -75,10 +76,22 @@ class MainActivity : Activity() {
     private lateinit var group: CheckBox
     private lateinit var onSale: CheckBox
     private lateinit var several: CheckBox
-    private lateinit var type: Spinner
-    private lateinit var sort: Spinner
+    /** The product type chips (filled from each search's counts) and the sort buttons. */
+    private lateinit var typeRow: LinearLayout
+    private lateinit var sortRow: LinearLayout
+    /** The sort column ("" is price per gram) and whether it runs high to low. */
+    private var sortKey = ""
+    private var sortDesc = false
+    /** Picking the search (where, how far, what) or reading its results; the map shows while picking, or on "Map". */
+    private lateinit var setupTop: View
+    private lateinit var setupBottom: View
+    private lateinit var resultsBar: View
+    private lateinit var mapBox: FrameLayout
+    private lateinit var resultsList: ListView
+    private lateinit var mapButton: Button
+    private lateinit var sortBar: View
     private lateinit var draw: View
-    private lateinit var rows: Ui.Lines
+    private lateinit var rows: ArrayAdapter<CharSequence>
     /** The shown rows, for a tap's product page or cart, and the search that found them, for Save. */
     private var shown: List<Row> = emptyList()
     private var lastRequest: ByteArray? = null
@@ -115,10 +128,6 @@ class MainActivity : Activity() {
         mapView = MapView(this).apply { onCreate(saved) }
         // Freehand and Edit: while drawing or editing, this layer over the map takes the touches, so the map doesn't move.
         draw = View(this).apply { visibility = View.GONE; setOnTouchListener { _, e -> if (mode == Mode.EDIT) edit(e) else freehand(e) } }
-        val mapBox = FrameLayout(this).apply {
-            addView(mapView, MATCH_PARENT, MATCH_PARENT)
-            addView(draw, MATCH_PARENT, MATCH_PARENT)
-        }
         where = field("City, address or ZIP", "", InputType.TYPE_CLASS_TEXT)
         miles = field("Miles", "25", number)
         nearest = field("Or nearest N", "", InputType.TYPE_CLASS_NUMBER)
@@ -130,17 +139,17 @@ class MainActivity : Activity() {
         onSale = CheckBox(this).apply { text = "On sale" }
         several = CheckBox(this).apply { text = "Several areas" }
         cameras = CheckBox(this).apply { text = "Cameras"; setOnCheckedChangeListener { _, _ -> showCameras() } }
-        type = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, types)
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, id: Long) {
-                    chosenType = if (i == 0) "" else types[i].substringBefore(" (")
-                }
-                override fun onNothingSelected(p: AdapterView<*>?) {}
+        rows = object : ArrayAdapter<CharSequence>(this, android.R.layout.simple_list_item_1, mutableListOf()) {
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                val v = super.getView(position, convertView, parent) as TextView
+                v.textSize = 14f
+                v.setLineSpacing(0f, 1.15f)
+                v.setPadding(dp(14), dp(12), dp(14), dp(12))
+                val tint = with(Ui) { licenseTint(shown.getOrNull(position)?.license ?: "") }
+                v.background = rounded(if (tint != 0) tint else android.graphics.Color.WHITE, Ui.LINE, 12)
+                return v
             }
         }
-        sort = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, SORTS.map { it.first }) }
-        rows = Ui.Lines(this) { i -> with(Ui) { licenseTint(shown.getOrNull(i)?.license ?: "") } }
 
         // Drawing tools float over the map's top edge, so the map keeps its room.
         val tools = LinearLayout(this).apply {
@@ -149,16 +158,38 @@ class MainActivity : Activity() {
             for ((label, go) in listOf<Pair<String, () -> Unit>>(
                 "Pin" to { setMode(Mode.PIN) }, "Shape" to { setMode(Mode.SHAPE) }, "Freehand" to { setMode(Mode.FREEHAND) },
                 "Edit" to { setMode(if (mode == Mode.EDIT) Mode.MOVE else Mode.EDIT) }, "Undo" to { undo() }, "Redo" to { redo() },
-                "Clear" to { clearArea() }, "My location" to { here() },
+                "Clear" to { clearArea() },
             )) addView(button(label, onClick = go).apply {
                 background = rounded(0xF2FFFFFF.toInt(), Ui.LINE, 18)
                 minHeight = dp(34); minimumHeight = dp(34); textSize = 13f
             }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(dp(3), 0, dp(3), 0) })
         }
+        mapBox = FrameLayout(this).apply {
+            addView(mapView, MATCH_PARENT, MATCH_PARENT)
+            addView(draw, MATCH_PARENT, MATCH_PARENT)
+        }
         mapBox.addView(android.widget.HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(tools)
         }, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, android.view.Gravity.TOP))
+        // Big zoom, north and here buttons: the map has none of its own, and pinching isn't obvious to everyone.
+        val zoom = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            for ((label, go) in listOf<Pair<String, () -> Unit>>(
+                "+" to { map?.animateCamera(org.maplibre.android.camera.CameraUpdateFactory.zoomIn()) },
+                "−" to { map?.animateCamera(org.maplibre.android.camera.CameraUpdateFactory.zoomOut()) },
+                "N" to { map?.animateCamera(org.maplibre.android.camera.CameraUpdateFactory.bearingTo(0.0)) },
+                "◎" to { here() },
+            )) addView(button(label, onClick = go).apply {
+                textSize = 22f
+                setPadding(0, 0, 0, 0)
+                background = rounded(android.graphics.Color.WHITE, Ui.NAV, 26)
+                elevation = dp(3).toFloat()
+            }, LinearLayout.LayoutParams(dp(52), dp(52)).apply { setMargins(0, dp(6), 0, 0) })
+        }
+        mapBox.addView(zoom, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, android.view.Gravity.END or android.view.Gravity.BOTTOM).apply {
+            setMargins(0, 0, dp(10), dp(28))
+        })
         mapBox.clipToOutline = true
         mapBox.background = rounded(Ui.SOFT, radius = 12)
 
@@ -166,6 +197,12 @@ class MainActivity : Activity() {
         // The settings used less often, folded away until "More options".
         val more = with(Ui) {
             stack(
+                LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    addView(text("Exact miles", 14f), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 0, dp(8), 0) })
+                    addView(miles, LinearLayout.LayoutParams(dp(80), WRAP_CONTENT))
+                },
                 row(minutes, nearest, size),
                 row(several, cameras, driveTimes),
                 row(group, button("State file") { pick() }),
@@ -184,45 +221,78 @@ class MainActivity : Activity() {
             @Suppress("UNCHECKED_CAST") val paint = c.tag as (Boolean) -> Unit
             c.setOnCheckedChangeListener { _, on -> paint(on); if (c === cameras) showCameras() }
         }
-        miles.hint = "Miles"
+
+        // How far: one tap. "Exact miles" under More options takes any other number.
+        val radius = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        fun paintRadius() {
+            for (i in 0 until radius.childCount) {
+                val b = radius.getChildAt(i) as Button
+                if (b.tag == null) continue
+                val on = b.tag == miles.text.toString()
+                b.background = rounded(if (on) Ui.GREEN else Ui.SOFT, radius = 18)
+                b.setTextColor(if (on) android.graphics.Color.WHITE else Ui.NAV)
+            }
+        }
+        for (mi in listOf("5", "10", "25", "50")) {
+            radius.addView(button("$mi mi") { miles.setText(mi) }.apply { tag = mi },
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(0, 0, dp(6), 0) })
+        }
+        radius.addView(button("◎ Here") { here() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.3f))
+        miles.addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(e: android.text.Editable?) = paintRadius()
+            override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+        paintRadius()
+
+        typeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        showTypes(DEFAULT_TYPES.map { Choice(it, -1, it) })
+        sortRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        showSorts()
+
+        fun hscroll(v: View) = android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(v) }
+        fun line(vararg pairs: Pair<View, Float>) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            pairs.forEachIndexed { i, (v, w) -> addView(v, LinearLayout.LayoutParams(0, WRAP_CONTENT, w).apply { if (i > 0) setMargins(dp(6), 0, 0, 0) }) }
+        }
+
+        setupTop = with(Ui) {
+            stack(
+                line(where to 3f, button("Find") { findPlace() } to 1f),
+                radius,
+            )
+        }
+        setupBottom = with(Ui) {
+            stack(
+                line(words to 3f, button("Search", primary = true) { search() } to 1.3f),
+                row(onSale, filtersButton, moreButton),
+                more,
+            )
+        }
+        mapButton = button("Show map") { showMap(mapBox.visibility != View.VISIBLE) }
+        resultsBar = line(button("◀ Change search") { pickMode() } to 1.5f, mapButton to 1f, button("Filters") { chooseFilters() } to 1f)
+        resultsList = ListView(this).apply {
+            adapter = rows
+            divider = android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT); dividerHeight = dp(6)
+            setOnItemClickListener { _, _, i, _ -> shown.getOrNull(i)?.let(::rowChoices) }
+        }
+        sortBar = hscroll(sortRow)
 
         setContentView(with(Ui) {
-            column(
-                screens(),
-                status,
-                LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = android.view.Gravity.CENTER_VERTICAL
-                    addView(where, LinearLayout.LayoutParams(0, WRAP_CONTENT, 3f))
-                    addView(button("Find") { findPlace() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(6), 0, 0, 0) })
-                },
-            ).apply {
-                addView(mapBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1.25f).apply { setMargins(0, dp(6), 0, dp(4)) })
-                for (v in listOf(
-                    LinearLayout(this@MainActivity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = android.view.Gravity.CENTER_VERTICAL
-                        addView(words, LinearLayout.LayoutParams(0, WRAP_CONTENT, 3f))
-                        addView(button("Search", primary = true) { search() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.2f).apply { setMargins(dp(6), 0, 0, 0) })
-                    },
-                    LinearLayout(this@MainActivity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = android.view.Gravity.CENTER_VERTICAL
-                        addView(miles, LinearLayout.LayoutParams(dp(56), WRAP_CONTENT))
-                        addView(text("mi", 13f).apply { setTextColor(Ui.MUTED); setPadding(dp(4), 0, dp(6), 0) })
-                        addView(type, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                        addView(sort, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                    },
-                    row(onSale, filtersButton, moreButton),
-                    more,
-                )) addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(2), 0, 0) })
-                fill(ListView(this@MainActivity).apply {
-                    adapter = rows
-                    divider = android.graphics.drawable.ColorDrawable(Ui.LINE); dividerHeight = 1
-                    setOnItemClickListener { _, _, i, _ -> shown.getOrNull(i)?.let(::rowChoices) }
-                })
+            column(screens(), status).apply {
+                for (v in listOf(setupTop, hscroll(typeRow), resultsBar, sortBar)) {
+                    addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(4), 0, 0) })
+                }
+                addView(mapBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { setMargins(0, dp(6), 0, dp(4)) })
+                addView(setupBottom, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                addView(resultsList, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1.6f).apply { setMargins(0, dp(4), 0, 0) })
             }
         })
+        pickMode()
 
         mapView.getMapAsync { m ->
             map = m
@@ -302,6 +372,7 @@ class MainActivity : Activity() {
                 found.onSuccess { list ->
                     if (list.isEmpty()) { status.text = "No place found"; return@onSuccess }
                     status.text = ""
+                    if (list.size == 1) { goTo(list[0]); return@onSuccess }
                     AlertDialog.Builder(this).setTitle("Places").setItems(list.map { it.label }.toTypedArray()) { _, i -> goTo(list[i]) }
                         .setNegativeButton("Cancel", null).show()
                 }.onFailure { status.text = "Couldn't look it up: ${it.message}" }
@@ -570,7 +641,9 @@ class MainActivity : Activity() {
         val area = when {
             shapes.isNotEmpty() -> Area.Shapes(shapes.toList())
             pin != null -> Area.Point(pin!!.latitude, pin!!.longitude)
-            else -> { status.text = "Drop a pin or draw an area on the map first."; return }
+            // Nothing dropped: the middle of the map (home, or where Find went).
+            else -> map?.cameraPosition?.target?.let { c -> pin = c; showArea(); Area.Point(c.latitude, c.longitude) }
+                ?: run { status.text = "Type a ZIP code or city and tap Find first."; return }
         }
         val all = LinkedHashMap<String, Filter>(filters)
         if (chosenType.isNotEmpty()) all["productTypes"] = Filter.Texts(listOf(chosenType))
@@ -578,7 +651,7 @@ class MainActivity : Activity() {
         if (onSale.isChecked) all["onSaleOnly"] = Filter.Yes
         val wants = Wants(
             milesValue(), nearest.text.toString().toIntOrNull() ?: 0, group.isChecked, words.text.toString(),
-            SORTS[sort.selectedItemPosition].second, all,
+            if (sortKey.isEmpty() && !sortDesc) "" else "${sortKey.ifEmpty { "price_per_g" }}:${if (sortDesc) "desc" else "asc"}", all,
             minutes.text.toString().toDoubleOrNull() ?: 0.0, driveTimes.isChecked,
         )
         run(Search.request("", area, wants, LIMIT))
@@ -607,40 +680,140 @@ class MainActivity : Activity() {
             val sq = if (f.squareMiles.isNaN()) "" else String.format(Locale.US, ", %,.0f sq mi", f.squareMiles)
             status.text = String.format(Locale.US, "%,d offers at %d stores%s: search %.0f ms, %d ms in all", f.offers, f.stores, sq, f.ms, ms) +
                 f.warnings.joinToString("") { "\n⚠ $it" }
-            rows.addAll(f.rows.map(::line))
+            rows.addAll(f.rows.map(::card))
             showPins(f.pins)
             lastPins = f.pins
             facets = f.facets
-            // The type choices with their counts, the one chosen kept.
-            val keep = chosenType
-            types.clear()
-            types.add(ALL_TYPES)
-            types.addAll(f.facets["productTypes"].orEmpty().map { String.format(Locale.US, "%s (%,d)", it.value, it.count) })
-            (type.adapter as ArrayAdapter<*>).notifyDataSetChanged()
-            type.setSelection(types.indexOfFirst { it.substringBefore(" (") == keep }.coerceAtLeast(0))
+            showTypes(f.facets["productTypes"].orEmpty())
+            resultsMode()
         }.onFailure { status.text = it.message }
     }
 
-    /** A row as today's results show it: M or R, the product, size and stock, the price (was, per gram, after tax),
-     *  the typical price nearby, the store and source with its trust, the deal's reasons and any notes. */
-    private fun line(r: Row): String {
+    // ---- picking and results ----
+
+    /** Picking the search: where, how far, what; the map to draw on. */
+    private fun pickMode() {
+        setupTop.visibility = View.VISIBLE
+        setupBottom.visibility = View.VISIBLE
+        resultsBar.visibility = View.GONE
+        sortBar.visibility = View.GONE
+        resultsList.visibility = View.GONE
+        mapBox.visibility = View.VISIBLE
+    }
+
+    /** The results take the screen; the map only on "Show map". */
+    private fun resultsMode() {
+        setupTop.visibility = View.GONE
+        setupBottom.visibility = View.GONE
+        resultsBar.visibility = View.VISIBLE
+        sortBar.visibility = View.VISIBLE
+        resultsList.visibility = View.VISIBLE
+        showMap(false)
+    }
+
+    private fun showMap(on: Boolean) {
+        mapBox.visibility = if (on) View.VISIBLE else View.GONE
+        mapButton.text = if (on) "Hide map" else "Show map"
+    }
+
+    /** One pill: green when chosen. */
+    private fun pill(label: String, on: Boolean, go: () -> Unit) = button(label, onClick = go).apply {
+        textSize = 15f
+        minHeight = dp(44); minimumHeight = dp(44)
+        setPadding(dp(16), dp(8), dp(16), dp(8))
+        background = rounded(if (on) Ui.GREEN else Ui.SOFT, radius = 22)
+        setTextColor(if (on) android.graphics.Color.WHITE else Ui.NAV)
+    }
+
+    /** The type chips: "All", then each type (with its count after a search). A tap searches again when there are results. */
+    private fun showTypes(choices: List<Choice>) {
+        typeRow.removeAllViews()
+        val all = listOf(Choice("", -1, "All")) + choices
+        for (c in all) {
+            val label = if (c.count >= 0) String.format(Locale.US, "%s %,d", c.label.ifEmpty { c.value }, c.count) else c.label.ifEmpty { c.value }
+            typeRow.addView(pill(label, c.value == chosenType) {
+                chosenType = c.value
+                showTypes(choices)
+                if (resultsList.visibility == View.VISIBLE) search()
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 0, dp(6), 0) })
+        }
+    }
+
+    /** The sort buttons: the chosen one green with its direction; a second tap turns the direction around. */
+    private fun showSorts() {
+        sortRow.removeAllViews()
+        sortRow.addView(text("Sort", 14f).apply { setTextColor(Ui.MUTED); setPadding(0, 0, dp(8), 0) })
+        for ((label, key, highFirst) in SORTS) {
+            val on = key == sortKey
+            val arrow = if (!on) "" else if (sortDesc) " ▼" else " ▲"
+            sortRow.addView(pill(label + arrow, on) {
+                if (on) sortDesc = !sortDesc else { sortKey = key; sortDesc = highFirst }
+                showSorts()
+                if (resultsList.visibility == View.VISIBLE) search()
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 0, dp(6), 0) })
+        }
+        (sortRow.getChildAt(0) as TextView).gravity = android.view.Gravity.CENTER_VERTICAL
+    }
+
+    /** "10ct", "10 pack", "20pk" in a name: the pieces in the package. */
+    private fun packCount(name: String): Int? =
+        Regex("""(\d{1,3})\s*-?\s*(?:ct|count|pk|pack|pcs?|pieces?)\b""", RegexOption.IGNORE_CASE).find(name)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 1 }
+
+    private fun num(x: Double) = if (x == Math.floor(x)) String.format(Locale.US, "%.0f", x) else String.format(Locale.US, "%.1f", x)
+
+    /**
+     * A result as a card: the product in bold, the price large and green, then size, THC, the store and the deal.
+     * Edibles and drinks show their pieces and total THC ("10 ct · 100 mg THC, 10 mg each") and price per 100 mg, never
+     * a weight in grams or a THC percent.
+     */
+    private fun card(r: Row): CharSequence {
         fun money(x: Double) = String.format(Locale.US, "$%.2f", x)
-        val who = when (r.license) { "medical" -> "M · "; "recreational" -> "R · "; else -> "" }
-        val size = r.label.ifEmpty { if (r.weightG.isNaN()) "" else String.format(Locale.US, "%s g", r.weightG) }
+        val dose = r.type == "Edibles" || r.type == "Drinks"
+        val who = when (r.license) { "medical" -> "Medical · "; "recreational" -> "Rec · "; else -> "" }
         val stock = when { r.stock == 0L -> " · sold out"; r.stock in 1..5 -> " · ${r.stock} left"; else -> "" }
-        val thc = if (r.thc.isNaN()) "" else String.format(Locale.US, " · THC %s%s", r.thc, if (r.thcUnit == "percent") "%" else " ${r.thcUnit}")
-        val was = if (!r.original.isNaN() && r.original > r.effPrice) " was ${money(r.original)}" else ""
-        val perG = if (r.pricePerG.isNaN()) "" else " · ${money(r.pricePerG)}/g"
-        val tax = if (r.afterTax.isNaN()) "" else " · ${money(r.afterTax)} after tax"
-        val typical = if (r.typicalPerG.isNaN()) "" else " · typical ${money(r.typicalPerG)}/g"
-        val others = if (r.groupOffers > 1) "\n${r.groupOffers} offers at ${r.groupStores} stores" else ""
-        val brand = if (r.brand.isEmpty()) "" else "${r.brand} · "
-        val trust = if (r.trust.isNaN()) "" else String.format(Locale.US, " · trust %.0f%%", r.trust)
-        val reasons = if (r.reasons.isEmpty()) "" else "\n${r.reasons}"
-        val notes = if (r.notes.isEmpty()) "" else "\nNotes: ${r.notes}"
+        val size: String
+        val thc: String
+        if (dose) {
+            val pieces = packCount(r.name)
+            val total = r.thcMg.takeIf { !it.isNaN() && it > 0 }
+            // One piece's THC: the source's own number when it's in mg and less than the package's, else total / pieces.
+            val each = r.thc.takeIf { !it.isNaN() && r.thcUnit == "mg" && (total == null || it < total) }
+                ?: if (total != null && pieces != null) total / pieces else null
+            size = listOfNotNull(pieces?.let { "$it ct" }, total?.let { "${num(it)} mg THC" }).joinToString(" · ").ifEmpty { r.label }
+            thc = if (each != null && pieces != null) " · ${num(each)} mg each" else ""
+        } else {
+            size = r.label.ifEmpty { if (r.weightG.isNaN()) "" else "${num(r.weightG)} g" }
+            thc = if (r.thc.isNaN()) "" else if (r.thcUnit == "%") " · THC ${num(r.thc)}%" else " · THC ${num(r.thc)} ${r.thcUnit}"
+        }
+        val unit = if (dose) {
+            if (r.per100.isNaN()) "" else " · ${money(r.per100)}/100mg" + if (r.typicalPer100.isNaN()) "" else " (typical ${money(r.typicalPer100)})"
+        } else {
+            if (r.pricePerG.isNaN()) "" else " · ${money(r.pricePerG)}/g" + if (r.typicalPerG.isNaN()) "" else " (typical ${money(r.typicalPerG)})"
+        }
+        val was = if (!r.original.isNaN() && r.original > r.effPrice) "  was ${money(r.original)}" else ""
+        val tax = if (r.afterTax.isNaN()) "" else "${money(r.afterTax)} after tax"
         val drive = if (r.driveMin.isNaN()) "" else String.format(Locale.US, " · %.0f min drive", r.driveMin)
-        return "$who${r.name}\n$brand$size$stock$thc\n${money(r.effPrice)}$was$perG$tax$typical\n" +
-            "${r.store}, ${r.city} · ${r.miles} mi$drive$trust$others$reasons$notes"
+        val others = if (r.groupOffers > 1) "\n${r.groupOffers} offers at ${r.groupStores} stores" else ""
+
+        val out = android.text.SpannableStringBuilder()
+        fun add(text: String, vararg spans: Any) {
+            val start = out.length
+            out.append(text)
+            for (sp in spans) out.setSpan(sp, start, out.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        add(r.name, android.text.style.StyleSpan(android.graphics.Typeface.BOLD), android.text.style.RelativeSizeSpan(1.12f))
+        add("\n")
+        add(money(r.effPrice), android.text.style.StyleSpan(android.graphics.Typeface.BOLD), android.text.style.RelativeSizeSpan(1.35f),
+            android.text.style.ForegroundColorSpan(Ui.GREEN))
+        add(was, android.text.style.StrikethroughSpan(), android.text.style.ForegroundColorSpan(Ui.MUTED))
+        add(unit)
+        add("\n$who${if (r.brand.isEmpty()) "" else "${r.brand} · "}$size$thc$stock")
+        add("\n${r.store}, ${r.city} · ${num(r.miles)} mi$drive", android.text.style.ForegroundColorSpan(Ui.NAV))
+        if (tax.isNotEmpty()) add("\n$tax", android.text.style.ForegroundColorSpan(Ui.MUTED))
+        add(others, android.text.style.ForegroundColorSpan(Ui.MUTED))
+        if (r.reasons.isNotEmpty()) add("\n${r.reasons}", android.text.style.ForegroundColorSpan(0xffc2410c.toInt()))
+        if (r.notes.isNotEmpty()) add("\n${r.notes}", android.text.style.ForegroundColorSpan(Ui.MUTED), android.text.style.RelativeSizeSpan(0.9f))
+        return out
     }
 
     /** A tapped row: its product page, or the cart. */
@@ -919,6 +1092,13 @@ class MainActivity : Activity() {
         /** The search's deal kinds and store offers (model's `DealKind` and `Service`). */
         val DEALS = listOf("bogo", "bundle", "pct_off", "dollar_off", "loyalty", "sale")
         val SERVICES = listOf("storefront", "pickup", "delivery", "curbside")
-        val SORTS = listOf("Cheapest per g" to "", "Price" to "price", "Distance" to "distance", "Drive time" to "drive", "Best deal" to "deal_score")
+        /** The sort buttons: label, the search's column, and whether a first tap sorts high to low. */
+        val SORTS = listOf(
+            Triple("\$/g", "", false), Triple("Price", "price", false), Triple("\$/100mg", "price_per_100mg_thc", false),
+            Triple("Size", "size", true), Triple("THC", "thc", true), Triple("Distance", "distance", false),
+            Triple("Drive", "drive", false), Triple("Deal", "deal_score", false), Triple("Store", "store", false),
+        )
+        /** Type chips before the first search gives the real ones with their counts. */
+        val DEFAULT_TYPES = listOf("Flower", "Pre-rolls", "Vaporizers", "Edibles", "Concentrates", "Drinks", "Tinctures", "Topicals")
     }
 }

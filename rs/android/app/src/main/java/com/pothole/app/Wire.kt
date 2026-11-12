@@ -61,6 +61,9 @@ data class Row(
     val reasons: String, val notes: String,
     /** Its store's drive minutes (NaN unless drive times were asked for). */
     val driveMin: Double,
+    val type: String = "",
+    /** The package's THC in mg (edibles, drinks, tinctures), and its price per 100 mg and the typical one nearby. */
+    val thcMg: Double = Double.NaN, val per100: Double = Double.NaN, val typicalPer100: Double = Double.NaN,
 )
 
 /** A store's pin, coloured by Rust from its cheapest matching price per gram. */
@@ -173,7 +176,7 @@ object Search {
             Row(
                 r.text(), r.text(), r.text(), r.text(), r.f64(), r.text(), r.f64(), r.f64(), r.f64(), r.f64(), r.text(), r.u32(), r.u32(),
                 r.i64(), r.u32(), r.u32(), r.f64(), r.f64(), r.f64(), r.f64(), r.text(), r.f64(), r.text(), r.i64(), r.text(), r.text(),
-                r.f64(),
+                r.f64(), r.text(), r.f64(), r.f64(), r.f64(),
             )
         }
         val pins = List(r.u32()) { Pin(r.u32(), r.f64(), r.f64(), r.text(), r.u32(), r.u32(), r.text()) }

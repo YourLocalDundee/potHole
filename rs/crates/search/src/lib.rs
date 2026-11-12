@@ -374,6 +374,16 @@ fn is_dose_type(code: u8) -> bool {
     matches!(ProductType::from_code(code), Some(ProductType::Edibles | ProductType::Drinks))
 }
 
+/// The package's THC in mg: for edibles and drinks, the total their name gives ("100mg | 10ct"), else the source's;
+/// for other types, the source's.
+fn dose_mg(f: &pack::ArchivedStateFile, item: usize, ty: u8) -> Option<f64> {
+    let stored = opt(f.items.thc_mg[item].to_native());
+    if !is_dose_type(ty) {
+        return stored;
+    }
+    normalize::dose::package_mg(f.strings.get(f.items.name[item].to_native())).or(stored)
+}
+
 fn opt(x: f64) -> Option<f64> {
     (!x.is_nan()).then_some(x)
 }
@@ -860,7 +870,8 @@ fn run(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dyn Roads>, hi
                 (Some(t), None) => Some(t),
                 (None, None) => None,
             };
-            let thc_mg = opt(it.thc_mg[item].to_native());
+            // An edible's or drink's package THC: what its name says first (stage 2026-11-12, `normalize::dose`).
+            let thc_mg = dose_mg(f, item, ty);
             for pr in price_run(item) {
                 let price = p.price[pr].to_native();
                 let on_sale = tri_of(p.on_sale[pr]);
@@ -1153,6 +1164,7 @@ fn run(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dyn Roads>, hi
         put("thc", num(opt(it.thc[ii].to_native())));
         put("thcUnit", json!(PotencyUnit::from_code(it.thc_unit[ii]).map(PotencyUnit::text)));
         put("thca", num(opt(it.thca[ii].to_native())));
+        put("thcMg", num(dose_mg(f, ii, it.product_type[ii])));
         put("itemUrl", json!(f.item_url(ii)));
         put("imageUrl", json!(f.image_url(ii)));
         put("fetchedAt", iso(it.fetched_at[ii].to_native()));

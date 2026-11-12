@@ -247,7 +247,13 @@ impl Phone {
             .iter()
             .map(|d| serde_json::json!({ "storeId": d.store_id, "brand": d.brand, "pct": d.pct }))
             .collect();
+        // "size:desc": the column and its direction, as the Search screen's sort buttons send them.
+        let (sort, sort_desc) = match sort.split_once(':') {
+            Some((col, dir)) => (col, dir == "desc"),
+            None => (sort, false),
+        };
         let mut body = serde_json::json!({
+            "sortDesc": sort_desc,
             "area": area,
             "travelMiles": if nearest > 0 { 0.0 } else { miles },
             "travelMinutes": (nearest == 0 && minutes > 0.0).then_some(minutes),
@@ -334,7 +340,11 @@ fn answer(result: &Value, took: f64, square_miles: f64) -> Vec<u8> {
             o.i64(it["id"].as_i64().unwrap_or(0)).u32(it["tier"].as_u64().unwrap_or(0) as u32).u32(it["storeId"].as_u64().unwrap_or(0) as u32);
             o.f64(num(&it["originalPrice"])).f64(num(&it["afterTax"])).f64(num(&it["typicalPricePerG"])).f64(num(&it["confidence"]));
             o.text(&text(&it["licenseType"])).f64(num(&it["thc"])).text(&text(&it["thcUnit"])).i64(it["stock"].as_i64().unwrap_or(-1));
-            o.text(&joined(&it["dealReasons"])).text(&joined(&it["confidenceNotes"])).f64(num(&it["driveMin"]));
+            // Notes about which sources list the store ("listed as ... (leafly)") stay off the phone (Joseph, 2026-11-07).
+            let notes: Vec<&str> = it["confidenceNotes"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).filter(|n| !n.starts_with("listed as")).collect();
+            o.text(&joined(&it["dealReasons"])).text(&notes.join("; ")).f64(num(&it["driveMin"]));
+            // Edibles, drinks and the like: the type, the package's THC in mg, and price per 100 mg (also typical nearby).
+            o.text(&text(&it["productType"])).f64(num(&it["thcMg"])).f64(num(&it["effPricePer100mgThc"])).f64(num(&it["typicalPricePer100mg"]));
         }
         // Pins coloured by each store's cheapest matching price per gram, green to red (`priceColor`).
         let stores = result["stores"].as_array().map_or(&[][..], Vec::as_slice);
