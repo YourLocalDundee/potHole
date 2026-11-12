@@ -102,6 +102,24 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 
 ## Next session: where things stand
 
+**2026-11-11: the edible prices fix, and three things waiting on Joseph's yes** (full detail in "2026-11-11: edibles
+fix and where minime stands" under Stages).
+- **Found from Joseph's screenshots** (Pal's, Bishop CA, website): edible rows showed "0.01 g" sizes, "$1857.00" per
+  100 mg THC, "13357% over the typical price nearby", THC "0.3%" on gummies, a "name says 3.5 g" flag on "Eighth
+  Brother" gummies, and the store's "listed as ..." notes in every row. Cause: on edibles and drinks, Weedmaps'
+  `compliance_net_mg` is the package's THC, not its weight, and its THC number is one piece's.
+- **Fixed in code, commit 32a3658 (local):** TS and Rust alike, parity fixture regenerated and passing; website rows
+  cleaned up. Not live yet.
+- **Waiting on Joseph (the session's tools were refused these; each is one command, below):**
+  1. **Deploy fetcherd and packd** (`bash deploy/minime/deploy-rs.sh`). **Urgent for the disk:** fetcherd is still on
+     `673535a`, so the compressed backups (f1881da) and C1 (263df97) never went in. Each daily backup is now 14.6 GB
+     uncompressed, replacing 10.5 GB ones from October: minime's disk went from 86% (65 GB free, 11-07) to **91% (44
+     GB free, 11-11)** and fills about 2026-11-20 at this rate.
+  2. **Repair the frozen Postgres** the website reads (`scripts/repair-dose-prices.ts --apply`; dry run: 399,744 of
+     690,735 Weedmaps edible and drink prices change).
+  3. **Redeploy the website** (`bash deploy/minime/deploy.sh --web`) for the row changes.
+- Still waiting from before: the Play upload of `release/potHole-0.5.1-play.aab`, then cutover steps 4 to 6.
+
 **2026-11-06: the cutover's first three steps are done** (PLAN-REWRITE.md "Cutover at Play launch", "Done
 2026-11-06"). The Bun worker is stopped; `fetcherd` and `packd` (`pothole-fetcherd:e370ff0`) refresh and pack every
 state from a store imported from the final Postgres dump. The website and today's app still serve Postgres, frozen at
@@ -630,6 +648,94 @@ Deploys with fetcherd's next deploy.
 (10 GB, Postgres 16, unused), `pothole-rs-lmdb2` and `pothole-parity-pg` (22 GB, scratch from the milestone checks),
 and, once the full store has run a while, `lmdb-ok-only-2026-11-06` (10 GB, the cutover's way back). The old
 uncompressed backups (148 GB) leave by themselves over 14 days; compressing them now would free about 125 GB at once.
+
+### 2026-11-11: edibles fix and where minime stands
+
+**What Joseph saw** (website, Pal's in Bishop CA, Weedmaps menus, sorted by Size): gummies at "0.01 g", "$1857.00" per
+100 mg THC against "typical $13.80", "13357% over the typical price nearby", THC "0.3%", "0.02%" and "1 mg" on gummies,
+"name says 3.5 g but price is for 0.01 g" on "Eighth Brother | Sour Citrus | Gummies | 100mg | 10ct", every row's
+Notes repeating `listed as "Pal's" and as "Pal's Association" (registry); listed as "Pal's" and as "Pals Collective"
+(leafly)`, tall rows and "Add / to / trip" wrapping a word a line.
+
+**Cause, from the rows in Postgres:**
+- On edibles and drinks, Weedmaps' `price.compliance_net_mg` is the **package's THC** (the number state limits count),
+  not its weight. The adapter read it as grams (`weight_source` "compliance net weight"): 100 mg became "0.1 g", 10 mg
+  "0.01 g". Checked against names: "NANO ... 100mg | 10ct | 10mg/ea" has 100, "Midnight Berries 15mg 4pk" has 60,
+  "Kanha 1:1:1 50mg THC" has 50.
+- Weedmaps' THC number (`metrics.aggregates.thc`, unit mg) is **one piece's**: 10 for "10mg/ea", 1 for a 20:1 gummy.
+  The price per 100 mg THC divided the package's price by one piece's THC, so it ran up to the piece count too high
+  ("Strawberry 20:1 ... 10ct" at $18.57: $1857 per 100 mg instead of $185.70). "vs. nearby" and the automatic
+  "N× the state median" flag followed from it.
+- `weightFromName` reads "eighth" as 3.5 g, so the brand "Eighth Brother" made the "name says 3.5 g" flag.
+- A THC percent on a gummy ("0.3%") is the share of the gummy's mass, which says nothing about its dose.
+- The website's Notes column added the store's own flags (`store_flags`: other names it's listed under) to every row.
+
+**Fixed (commit 32a3658, local, not pushed):**
+- `packThcMg` (`src/lib/normalize.ts`) and `pack_thc_mg` (`normalize::weights`): the package's THC is the compliance
+  amount, else Weedmaps' THC number; when the name's piece count times it matches the name's total within 20% ("100mg
+  | 10ct" with 10), it was one piece's and is multiplied. Weedmaps edibles and drinks take their price per 100 mg THC
+  from it, and get no gram size from the compliance amount or from the name.
+- The "name says N g" flag is off for edibles and drinks in all four adapters (Dutchie, Weedmaps, Jane, Leafly).
+- Checked: `testdata/parity/sources.json.gz` regenerated with `npx tsx scripts/parity-sources.ts`, and `cargo test -p
+  sources -p normalize` passes (the Rust gives the same items as the TypeScript), plus a test on Pal's real names. In
+  the Oklahoma Weedmaps fixture 595 prices per 100 mg THC change, 480 lose a gram size and 6 lose the flag; e.g.
+  "Tropical Fruit Gummies | 100mg | 10ct | 10mg/ea" at $12 goes from $120 to $12 per 100 mg. So the fix is
+  everywhere Weedmaps lists edibles, not only Pal's.
+- Website (`ResultsTable.tsx`): the store's notes shown once under the store ("store notes (2)", the text on hover)
+  instead of in every row's Notes; no grams and no THC percent on edibles and drinks; the package's mg THC under
+  Size; "each piece" under a THC mg that's one piece's; "Add to trip" on one line; store and Notes columns get a
+  minimum width so rows don't wrap a word a line.
+- The phone needs no screen change for the sizes (it shows the label before grams, and its Notes are price flags
+  only). **Small, not built:** a phone row has no product type on the wire, so it still shows a THC percent on an
+  edible; adding the type to `Row` in `wire.rs` and `Wire.kt` would let it hide that.
+
+**Not live: the session's tools were refused all three of these, so they wait on Joseph:**
+1. **Deploy** fetcherd and packd: `bash deploy/minime/deploy-rs.sh` from the repo root (builds on minime, tags
+   `pothole-fetcherd:32a3658`, prints the way back). Do it while the status page (127.0.0.1:8390 on minime) shows no
+   run. This also puts in the two commits that were built on 11-07 but never reached fetcherd: **compressed backups**
+   (f1881da) and **unchanged menus not written again** (C1, 263df97); packd is already on 263df97. With C1 the menu
+   hash changes for every edible the fix touches, so each Weedmaps menu is rewritten on its next refresh: Oklahoma,
+   Missouri and Michigan within 12 to 24 hours, other states on their weekly or two-week turn. Check after: a run log
+   ending "N of M menus the same as last time", a `.mdb.zst` backup the next evening, and a Pal's gummy with no size
+   in the California file.
+2. **Repair the frozen Postgres** the website and today's app read (they don't refresh any more). The script works out
+   each Weedmaps edible and drink price with the same `packThcMg`, drops the gram sizes, removes "name says N g" flags
+   on edibles and drinks from every source, then runs `flagPrices` to rebuild the automatic flags. **Dry run done:
+   399,744 of 690,735 prices change.** The final dump (`/srv/media/backups/pothole/pothole-2026-11-06-2117-final.dump`)
+   is the way back, since nothing has written to Postgres since. On minime, in a throwaway container from the
+   server's image (the running server isn't touched):
+   ```
+   docker run --rm --network pothole_default \
+     -e DATABASE_URL="$(docker inspect pothole-server-1 --format '{{range .Config.Env}}{{println .}}{{end}}' | sed -n 's/^DATABASE_URL=//p')" \
+     -v /tmp/repair/repair-dose-prices.ts:/app/scripts/repair-dose-prices.ts:ro -v /tmp/normalize.ts:/app/src/lib/normalize.ts:ro \
+     -w /app --entrypoint bun pothole-server:latest scripts/repair-dose-prices.ts --apply
+   ```
+   (the two files are already in `/tmp` on minime; after a website redeploy the image has them and the mounts can go).
+   Postgres's container has 64 MB of shared memory, so big queries there need `SET max_parallel_workers_per_gather = 0`
+   (the script sets it).
+3. **Redeploy the website** for the row changes: `bash deploy/minime/deploy.sh --web`.
+
+**minime on 2026-11-11 (measured):**
+- Containers: `pothole-fetcherd` on `pothole-fetcherd:673535a`, `pothole-packd` on `263df97`, both up 4 days;
+  `pothole-server-1`, `pothole-db-1` (frozen since 11-06 21:15 UTC), `pothole-states`, Valhalla, Caddy up.
+- **Disk: 466 GB, 399 used, 44 GB free (91%).** `pothole-rs-backups` 154.6 GB: 14 uncompressed copies, 10.5 GB each
+  from 10-29 to 11-06, then 13.6, 13.7, 13.9, 14.2 and **14.6 GB** (11-07 to 11-11; the store grew with every state
+  imported). Each day an old 10.5 GB copy leaves and a 14+ GB one comes, about 4 GB a day, so the disk fills around
+  2026-11-20 unless step 1 above goes in (copies at about 2 GB once compressed; the old ones then leave one a day).
+  The live store is 13.6 GB, the state files 2.7 GB. Stage 5's list of what to prune is unchanged and still waits on
+  Joseph's yes.
+- State files (format 7, 40 states): Oklahoma #56 (18.1 MB full; latest deltas 0.07, 0.07 and 1.07 MB), Missouri #31
+  (11.8 MB; deltas about 0.7 MB), Michigan #23 (46.6 MB; deltas 3.5 to 4 MB), California #4 (61.2 MB). Stage 3's
+  delta measurement (levels 19, 12, 9) can be done now that each state has several builds.
+- The last 20 runs (status page): no errors, nothing running. Weedmaps Oklahoma 514 stores, 192,427 items in 46 min;
+  Leafly's Michigan, Missouri and Oklahoma passes ok; Jane Michigan 16 stores 1,566 items, Missouri 16 stores
+  10,781 items, northeast Oklahoma box 1 store 0 items (as explained under Stage 1, item 5). The store-website runs
+  show "partial" for Colorado, West Virginia and Vermont and 0 items for Colorado, Washington, Vermont, Virginia and
+  Utah (stores found, no storefront menus read): to look into with stage 4.
+
+**Next, in order:** Joseph's three steps above (the deploy first, for the disk); then stage 1 step 4 on his phone
+(MapQuest, DeFlock and Share route) and stage 2 step 1 (his phone's search times); stage 3's delta levels; stage 4's
+C2, one source per store and refresh by demand; stage 5's pruning with his yes.
 
 ## Implementation plan: the fastest and lightest potHole (researched 2026-11-07)
 
