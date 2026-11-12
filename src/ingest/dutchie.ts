@@ -300,7 +300,7 @@ export function normalizeItem(p: Raw, store: Raw, brands?: BrandFinder): Normali
     tiers = packTier(tiers, pack);
     return tiers.map((t, idx) => {
       const flags: string[] = [];
-      if (tiers.length === 1 && t.weightG && nameWeight && !pack && t.weightSource !== "parsed from name" &&
+      if (tiers.length === 1 && t.weightG && nameWeight && !pack && !DOSE_TYPES.has(productType) && t.weightSource !== "parsed from name" &&
           weightsConflict(t.weightG, nameWeight)) {
         flags.push(`name says ${nameWeight} g but price is for ${round(t.weightG, 3)} g`);
       }

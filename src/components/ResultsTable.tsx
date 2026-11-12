@@ -17,6 +17,21 @@ function taxNote(s: SearchStore | undefined, it: SearchItem): string {
   return it.taxRate ? `+${it.taxRate}% tax` : "tax unknown";
 }
 
+// Edibles and drinks are sold by the package and dosed in mg: a gram size or a THC percent means nothing on them.
+const DOSE_TYPES = new Set(["Edibles", "Drinks"]);
+
+/** The package's THC in mg, from the price and the price per 100 mg (the ingest's whole-package figure). */
+function packMg(it: SearchItem): number | null {
+  if (!DOSE_TYPES.has(it.productType ?? "") || !it.effPricePer100mgThc || !it.effPrice) return null;
+  return Math.round((it.effPrice / it.effPricePer100mgThc) * 100);
+}
+
+function thcText(it: SearchItem): string {
+  if (it.thc === null) return "";
+  if (it.thcUnit === "%") return DOSE_TYPES.has(it.productType ?? "") ? "" : `${it.thc}%`;
+  return `${it.thc} ${it.thcUnit ?? ""}`;
+}
+
 const days = (iso: string) => Math.max(1, Math.round((Date.now() - Date.parse(iso)) / 86400000));
 
 // Column headers that sort (FEATURES.md: click once for low to high, again for high to low). Best deal starts with the
@@ -86,9 +101,11 @@ export default function ResultsTable({ result, grouped, sort, sortDesc, onSort, 
           const s = storeById.get(it.storeId);
           const src = s?.sources.find((x) => x.source === it.source);
           const notes = [
-            ...it.flags, ...it.autoFlags, ...(s?.flags ?? []),
+            ...it.flags, ...it.autoFlags,
             ...(src?.menuStatus === "kept" ? [`last refresh kept back: ${src.menuNote}`] : []),
           ];
+          const mg = packMg(it);
+          const dose = DOSE_TYPES.has(it.productType ?? "");
           const badges: string[] = [];
           if (it.lowestDays) badges.push(`Lowest in ${it.lowestDays} days`);
           if (it.saleSince) badges.push(`On sale ${days(it.saleSince)} d`);
@@ -104,13 +121,15 @@ export default function ResultsTable({ result, grouped, sort, sortDesc, onSort, 
           if (over) badges.push(over.charAt(0).toUpperCase() + over.slice(1));
           return (
             <tr key={`${it.id}-${it.tier}`} className={lic === "medical" ? styles.rowMed : lic === "recreational" ? styles.rowRec : ""}>
-              <td data-label="Store">
+              <td data-label="Store" className={styles.storeCell}>
                 {lic && <span className={lic === "medical" ? styles.licM : styles.licR}
                   title={lic === "medical" ? "Medical price (card holders)" : "Recreational price"}>{lic === "medical" ? "M" : "R"}</span>}{" "}
                 <strong>{it.storeName}</strong>
                 <div className={styles.sub}>{it.city}</div>
                 {s && <div className={s.openNow ? styles.open : styles.sub} title={s.week.join("\n")}>
                   {s.status}{s.licenseType ? ` · ${s.licenseType}` : ""}</div>}
+                {/* The store's own notes (other names it's listed under and so on), once here, not in every row's Notes. */}
+                {s?.flags?.length ? <div className={styles.sub} title={s.flags.join("\n")}>store notes ({s.flags.length})</div> : null}
               </td>
               <td data-label="Distance">{it.miles} mi{it.driveMin !== null && <div className={styles.sub}>{Math.round(it.driveMin)} min drive</div>}
                 {s && <div><a className={styles.sub} href={navigateUrl(s.lat, s.lon)} target="_blank" rel="noreferrer">navigate</a></div>}</td>
@@ -130,7 +149,8 @@ export default function ResultsTable({ result, grouped, sort, sortDesc, onSort, 
                   </button>
                 )}
               </td>
-              <td data-label="Size" className={styles.nowrap}>{it.weightG ? `${it.weightG} g` : it.label}
+              <td data-label="Size" className={styles.nowrap}>{it.weightG && !dose ? `${it.weightG} g` : it.label}
+                {mg !== null && <div className={styles.sub}>{mg} mg THC</div>}
                 {/* Dutchie's count: shown when it's running low. */}
                 {it.stock != null && it.stock <= 10 && <div className={styles.sale}>{it.stock === 0 ? "sold out" : `${it.stock} left`}</div>}</td>
               <td data-label="Price">
@@ -143,7 +163,8 @@ export default function ResultsTable({ result, grouped, sort, sortDesc, onSort, 
               <td data-label="$/100 mg THC">{money(it.effPricePer100mgThc)}
                 {it.typicalPricePer100mg !== null && it.effPricePer100mgThc !== null && it.effPricePerG === null && <div className={styles.sub}>typical {money(it.typicalPricePer100mg)}</div>}</td>
               <td data-label="After tax">{money(it.afterTax)}<div className={styles.sub}>{taxNote(s, it)}</div></td>
-              <td data-label="THC">{it.thc !== null ? `${it.thc}${it.thcUnit === "%" ? "%" : ` ${it.thcUnit ?? ""}`}` : ""}
+              <td data-label="THC">{thcText(it)}
+                {dose && mg !== null && it.thcUnit === "mg" && it.thc !== null && mg > it.thc && <div className={styles.sub}>each piece</div>}
                 {it.thca !== null && <div className={styles.sub}>THCa {it.thca}%</div>}</td>
               {/* How the price compares with the same type and size nearby, no score number (Joseph, 2026-10-17). */}
               <td data-label="vs. nearby" title={it.dealReasons.join("\n")}>
@@ -154,9 +175,9 @@ export default function ResultsTable({ result, grouped, sort, sortDesc, onSort, 
                 <div className={it.confidence >= 70 ? styles.sub : styles.flags} title={it.confidenceNotes.join("\n") || "No problems found"}>
                   trust {it.confidence}%</div>
                 {it.itemUrl && <a className={styles.sub} href={it.itemUrl} target="_blank" rel="noreferrer">check it</a>}</td>
-              <td data-label="Notes" className={styles.flags}>{notes.join("; ")}{it.openReports ? ` (${it.openReports} open report${it.openReports > 1 ? "s" : ""})` : ""}</td>
+              <td data-label="Notes" className={`${styles.flags} ${styles.notesCell}`}>{notes.join("; ")}{it.openReports ? ` (${it.openReports} open report${it.openReports > 1 ? "s" : ""})` : ""}</td>
               <td>
-                <button type="button" className={inCart.has(cartKey(it.id, it.tier)) ? `${styles.smallBtn} ${styles.on}` : styles.smallBtn}
+                <button type="button" className={`${styles.smallBtn} ${styles.nowrap}${inCart.has(cartKey(it.id, it.tier)) ? ` ${styles.on}` : ""}`}
                   onClick={() => toggleCart(it, s)}>
                   {inCart.has(cartKey(it.id, it.tier)) ? "In cart ✓" : "Add to trip"}
                 </button>{" "}

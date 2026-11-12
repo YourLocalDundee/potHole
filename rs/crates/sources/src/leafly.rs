@@ -6,7 +6,7 @@ use crate::{coalesce, first_truthy, Bbox, Error};
 use net::Net;
 use normalize::js::{self, js_re, number_of, string_of, string_or_empty, truthy, truthy_at};
 use normalize::products::{pack_change, pack_size, product_key, split_name, strain_from_name, BrandFinder};
-use normalize::weights::{price_per_100mg, price_per_gram, round, weight_from_name, weights_conflict, GRAMS_PER_OUNCE};
+use normalize::weights::{by_dose, price_per_100mg, price_per_gram, round, weight_from_name, weights_conflict, GRAMS_PER_OUNCE};
 use normalize::{classify_deal, forms, hours};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -402,6 +402,7 @@ pub fn normalize_item(i: &Value, store_slug: &str, brands: Option<&BrandFinder>)
         .map(|(idx, t)| {
             let mut flags = Vec::new();
             if let (1, Some(w), Some(nw), None) = (n, nonzero(t.weight_g), nonzero(name_weight), pack)
+                && !by_dose(product_type)
                 && t.weight_source != "parsed from name"
                 && weights_conflict(w, nw)
             {

@@ -9,7 +9,7 @@ import { fromLeafly } from "../lib/hours";
 import { classifyDeal, type Eligibility } from "../lib/deals";
 import { packSize, packTier, productKey, splitName, strainFromName, type BrandFinder } from "../lib/products";
 import {
-  GRAMS_PER_OUNCE, isInfused, pricePer100mg, pricePerGram, productForm, round, weightFromName, weightsConflict,
+  DOSE_TYPES, GRAMS_PER_OUNCE, isInfused, pricePer100mg, pricePerGram, productForm, round, weightFromName, weightsConflict,
 } from "../lib/normalize";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -300,7 +300,7 @@ export function normalizeItem(i: Raw, storeSlug: string, brands?: BrandFinder): 
   const prices: NormalizedPrice[] = tiers.map((t, idx) => {
     const flags: string[] = [];
     if (
-      tiers.length === 1 && t.weightG && nameWeight && !pack &&
+      tiers.length === 1 && t.weightG && nameWeight && !pack && !DOSE_TYPES.has(productType) &&
       t.weightSource !== "parsed from name" && weightsConflict(t.weightG, nameWeight)
     ) {
       flags.push(`name says ${nameWeight} g but price is for ${round(t.weightG, 3)} g`);

@@ -6,7 +6,8 @@ import { fromWeedmaps } from "../lib/hours";
 import { classifyDeal, dealsFromText } from "../lib/deals";
 import { packSize, packTier, productKey, splitName, strainFromName, type BrandFinder } from "../lib/products";
 import {
-  GRAMS_PER_OUNCE, isInfused, parseQuantity, productForm, pricePer100mg, pricePerGram, round, weightFromName, weightsConflict,
+  DOSE_TYPES, GRAMS_PER_OUNCE, isInfused, packThcMg, parseQuantity, productForm, pricePer100mg, pricePerGram, round,
+  weightFromName, weightsConflict,
 } from "../lib/normalize";
 
 const API = "https://api-g.weedmaps.com/discovery/v1";
@@ -211,6 +212,8 @@ export function normalizeItem(i: Raw, storeSlug: string, brands?: BrandFinder): 
   const strainSource = fromName ? "name" : fromTag ? "genetics tag" : null;
   const nameWeight = weightFromName(i.name ?? "");
   const pack = packSize(i.name ?? "");
+  const dose = DOSE_TYPES.has(productType);
+  const packMg = dose ? packThcMg(Number(i.price?.compliance_net_mg) || null, thcMg, i.name ?? "") : thcMg;
 
   type Tier = Omit<NormalizedPrice, "tier" | "pricePerG" | "pricePer100mgThc" | "flags">;
   const tiers: Tier[] = [];
@@ -232,8 +235,9 @@ export function normalizeItem(i: Raw, storeSlug: string, brands?: BrandFinder): 
     const qty = parseQuantity(pr.quantity);
     if (pr.unit === "gram" && qty) { grams = qty; source = "price unit (gram)"; }
     else if (pr.unit === "ounce" && qty) { grams = qty * GRAMS_PER_OUNCE; source = "price unit (ounce)"; }
-    else if (pr.compliance_net_mg) { grams = pr.compliance_net_mg / 1000; source = "compliance net weight"; }
-    else if (nameWeight) { grams = nameWeight; source = "parsed from name"; }
+    // On edibles and drinks the compliance amount is the package's THC, not its weight, and grams mean nothing.
+    else if (pr.compliance_net_mg && !dose) { grams = pr.compliance_net_mg / 1000; source = "compliance net weight"; }
+    else if (nameWeight && !dose) { grams = nameWeight; source = "parsed from name"; }
     if (pr.price != null) {
       tiers.push({
         price: pr.price, originalPrice: pr.original_price ?? null, onSale: pr.on_sale ?? null,
@@ -248,7 +252,7 @@ export function normalizeItem(i: Raw, storeSlug: string, brands?: BrandFinder): 
   const prices: NormalizedPrice[] = tiers.map((t, idx) => {
     const flags: string[] = [];
     if (
-      tiers.length === 1 && t.weightG && nameWeight && !pack &&
+      tiers.length === 1 && t.weightG && nameWeight && !pack && !dose &&
       t.weightSource !== "parsed from name" && weightsConflict(t.weightG, nameWeight)
     ) {
       flags.push(`name says ${nameWeight} g but price is for ${round(t.weightG, 3)} g`);
@@ -258,7 +262,7 @@ export function normalizeItem(i: Raw, storeSlug: string, brands?: BrandFinder): 
       tier: idx + 1,
       weightG: round(t.weightG, 3),
       pricePerG: pricePerGram(t.price, t.weightG, productType),
-      pricePer100mgThc: pricePer100mg(t.price, thcMg, productType),
+      pricePer100mgThc: pricePer100mg(t.price, packMg, productType),
       flags,
     };
   });

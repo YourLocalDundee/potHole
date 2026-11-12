@@ -76,6 +76,34 @@ export function weightsConflict(a: number, b: number): boolean {
   return Math.abs(a - b) / Math.max(a, b) > 0.2;
 }
 
+/** How many pieces a name says the package holds: "10ct", "4pk", "20 pieces" (2 to 100), else null. */
+export function pieceCount(name: string): number | null {
+  const m = name.match(/\b(\d+)\s*(?:pk|pack|ct|count|pc|pcs|piece|pieces)\b/i);
+  const n = m ? Number(m[1]) : 0;
+  return n > 1 && n <= 100 ? n : null;
+}
+
+/** The first milligram amount in a name: "Gummies | 100mg | 10ct" -> 100. */
+export function mgFromName(name: string): number | null {
+  const m = name.match(new RegExp(String.raw`${NUMBER}\s*mg\b`, "i"));
+  const n = m ? Number(m[1]) : 0;
+  return n > 0 ? n : null;
+}
+
+/**
+ * The THC in a whole edible or drink package, in mg. Weedmaps' `compliance_net_mg` on these is the package's THC
+ * (what state limits count), not its weight; its THC number is one piece's. When the piece count times the amount
+ * matches the name's total ("100mg | 10ct" with 10 mg), the amount was one piece's and the package has the count.
+ */
+export function packThcMg(complianceMg: number | null, thcMg: number | null, name: string): number | null {
+  const base = complianceMg && complianceMg > 0 ? complianceMg : thcMg && thcMg > 0 ? thcMg : null;
+  if (!base) return null;
+  const count = pieceCount(name);
+  const total = mgFromName(name);
+  if (count && total && !weightsConflict(base * count, total)) return round(base * count, 3);
+  return base;
+}
+
 // ---- address matching helpers ----
 
 const ADDRESS_WORDS: Record<string, string> = {

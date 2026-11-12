@@ -6,7 +6,9 @@ use net::Net;
 use normalize::deals::{iso, DealInfo};
 use normalize::js::{self, js_re, number_of, string_of, string_or_empty, truthy, truthy_at};
 use normalize::products::{pack_change, pack_size, product_key, split_name, strain_from_name, BrandFinder};
-use normalize::weights::{parse_quantity, price_per_100mg, price_per_gram, round, weight_from_name, weights_conflict, GRAMS_PER_OUNCE};
+use normalize::weights::{
+    by_dose, pack_thc_mg, parse_quantity, price_per_100mg, price_per_gram, round, weight_from_name, weights_conflict, GRAMS_PER_OUNCE,
+};
 use normalize::{classify_deal, deals_from_text, forms, hours};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -303,6 +305,13 @@ pub fn normalize_item(i: &Value, store_slug: &str, brands: Option<&BrandFinder>)
     });
     let name_weight = weight_from_name(&name);
     let pack = pack_size(&name);
+    let dose = by_dose(product_type);
+    let pack_mg = if dose {
+        let compliance = i.pointer("/price/compliance_net_mg").filter(|v| truthy(v)).map(|v| number_of(Some(v)));
+        pack_thc_mg(compliance.filter(|v| !v.is_nan()), thc_mg, &name)
+    } else {
+        thc_mg
+    };
 
     let mut tiers: Vec<Tier> = Vec::new();
     for key in ["gram", "ounce"] {
@@ -333,9 +342,10 @@ pub fn normalize_item(i: &Value, store_slug: &str, brands: Option<&BrandFinder>)
             (Some(q), "price unit (gram)")
         } else if let (Some("ounce"), Some(q)) = (unit, qty) {
             (Some(q * GRAMS_PER_OUNCE), "price unit (ounce)")
-        } else if truthy_at(pr.get("compliance_net_mg")) {
+        // On edibles and drinks the compliance amount is the package's THC, not its weight, and grams mean nothing.
+        } else if truthy_at(pr.get("compliance_net_mg")) && !dose {
             (Some(number_of(pr.get("compliance_net_mg")) / 1000.0), "compliance net weight")
-        } else if name_weight.is_some_and(|w| w != 0.0) {
+        } else if name_weight.is_some_and(|w| w != 0.0) && !dose {
             (name_weight, "parsed from name")
         } else {
             (None, "")
@@ -367,6 +377,7 @@ pub fn normalize_item(i: &Value, store_slug: &str, brands: Option<&BrandFinder>)
         .map(|(idx, t)| {
             let mut flags = Vec::new();
             if let (1, Some(w), Some(nw), None) = (n, nonzero(t.weight_g), nonzero(name_weight), pack)
+                && !dose
                 && t.weight_source != "parsed from name"
                 && weights_conflict(w, nw)
             {
@@ -381,7 +392,7 @@ pub fn normalize_item(i: &Value, store_slug: &str, brands: Option<&BrandFinder>)
                 weight_g: round(t.weight_g, 3),
                 weight_source: t.weight_source,
                 price_per_g: price_per_gram(Some(t.price), t.weight_g, product_type),
-                price_per100mg_thc: price_per_100mg(Some(t.price), thc_mg, product_type),
+                price_per100mg_thc: price_per_100mg(Some(t.price), pack_mg, product_type),
                 flags,
                 stock: None,
             }

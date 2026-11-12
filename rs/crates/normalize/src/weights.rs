@@ -127,3 +127,53 @@ pub fn price_per_100mg(price: Option<f64>, thc_mg: Option<f64>, product_type: &s
 pub fn weights_conflict(a: f64, b: f64) -> bool {
     (a - b).abs() / a.max(b) > 0.2
 }
+
+/// How many pieces a name says the package holds: "10ct", "4pk", "20 pieces" (2 to 100), else None (`pieceCount`).
+pub fn piece_count(name: &str) -> Option<f64> {
+    let m = js_re!(r"\b(\d+)\s*(?:pk|pack|ct|count|pc|pcs|piece|pieces)\b", "i").captures(name)?;
+    let n = js::number(&m[1]);
+    (n > 1.0 && n <= 100.0).then_some(n)
+}
+
+/// The first milligram amount in a name: "Gummies | 100mg | 10ct" -> 100 (`mgFromName`).
+pub fn mg_from_name(name: &str) -> Option<f64> {
+    static MG: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| js::re(&format!(r"{NUMBER}\s*mg\b"), "i"));
+    let m = find_number(&MG, name)?;
+    let n = n(&m, 1);
+    (n > 0.0).then_some(n)
+}
+
+/// The THC in a whole edible or drink package, in mg (`packThcMg`). Weedmaps' `compliance_net_mg` on these is the
+/// package's THC (what state limits count), not its weight; its THC number is one piece's. When the piece count times
+/// the amount matches the name's total ("100mg | 10ct" with 10 mg), the amount was one piece's.
+pub fn pack_thc_mg(compliance_mg: Option<f64>, thc_mg: Option<f64>, name: &str) -> Option<f64> {
+    let base = truthy(compliance_mg.filter(|v| *v > 0.0)).or(truthy(thc_mg.filter(|v| *v > 0.0)))?;
+    if let (Some(count), Some(total)) = (piece_count(name), mg_from_name(name))
+        && !weights_conflict(base * count, total)
+    {
+        return round(Some(base * count), 3);
+    }
+    Some(base)
+}
+
+#[cfg(test)]
+mod pack_thc {
+    use super::*;
+
+    #[test]
+    fn a_package_of_pieces_counts_every_piece() {
+        // Pal's, Bishop CA (Weedmaps, 2026-11): compliance mg, Weedmaps' THC, name.
+        let name = "Eighth Brother | Sour Citrus | Gummies | 100mg | 10ct";
+        assert_eq!(pack_thc_mg(Some(10.0), None, name), Some(100.0));
+        let name = "Strawberry 20:1 CBD:THC Hybrid Enhanced Gummies | 200mg | 10ct | 20mg/ea";
+        assert_eq!(pack_thc_mg(Some(10.0), Some(1.0), name), Some(10.0));
+        let name = "NANO | Cran-Pomegranate Gummies | 100mg | 10ct | 10mg/ea";
+        assert_eq!(pack_thc_mg(Some(100.0), Some(10.0), name), Some(100.0));
+        assert_eq!(pack_thc_mg(None, Some(10.0), name), Some(100.0));
+        assert_eq!(pack_thc_mg(None, Some(5.0), "KANHA | Tranquility SLEEP | 1:1:1 | 50mg CBN/50mg CBD/50mg THC"), Some(5.0));
+        assert_eq!(pack_thc_mg(None, None, name), None);
+        assert_eq!(piece_count("Midnight Berries 15mg 4pk Seltzers"), Some(4.0));
+        assert_eq!(mg_from_name("Bar 1.5mg"), Some(1.5));
+        assert_eq!(mg_from_name("Eighth Brother"), None);
+    }
+}

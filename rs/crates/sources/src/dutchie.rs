@@ -488,6 +488,7 @@ pub fn normalize_item(p: &Value, store: &Value, brands: Option<&BrandFinder>) ->
             .map(|(idx, t)| {
                 let mut flags = Vec::new();
                 if let (1, Some(w), Some(nw), None) = (n, nonzero(t.weight_g), nonzero(name_weight), pack)
+                    && !by_dose(product_type)
                     && t.weight_source != "parsed from name"
                     && weights_conflict(w, nw)
                 {

@@ -105,6 +105,9 @@
 .results th { background: #fafafa; white-space: nowrap; }
 /* Medical and recreational prices, told apart while scrolling (Joseph, 2026-10-18). */
 /* Darker 2026-10-25 (Joseph: "darken up the tint to medical and rec items"). */
+/* Room for the store's name and hours, and for notes, so rows don't wrap a word a line (2026-11-11). */
+.storeCell { min-width: 110px; }
+.notesCell { min-width: 200px; }
 .rowMed { background: #cfe0fc; }
 .rowRec { background: #c8ebd3; }
 .licM, .licR { display: inline-block; min-width: 18px; text-align: center; font-size: 11px; font-weight: 700;
