@@ -19,6 +19,9 @@ use std::time::Duration;
 
 /// minime's state files as Caddy would serve `packd`'s folder. Not served yet: Caddy's rule for it is Joseph's call.
 pub const STATES_URL: &str = "https://pothole.minijoe.dev/states/";
+/// Stage 6: where the state files are hosted off minime (Cloudflare R2), set when the app is built
+/// (`POTHOLE_HOSTED_URL=https://.../ bash rs/android/build.sh`). Phones ask there first and fall back to minime.
+pub const HOSTED_URL: Option<&str> = option_env!("POTHOLE_HOSTED_URL");
 
 /// How often the phone updates on its own (Android's `JobScheduler` runs it, give or take).
 pub const EVERY_MS: i64 = 3 * 3_600_000;
@@ -138,6 +141,8 @@ fn mb(bytes: u64) -> String {
 /// from, which deltas are applied to.
 pub struct UpdateAsk {
     base: String,
+    /// minime's address when `base` is the hosted copy: asked when the hosted one can't be reached.
+    fallback: Option<String>,
     dir: PathBuf,
     /// Only look: say what's newer, download nothing.
     look: bool,
@@ -205,11 +210,17 @@ impl Phone {
         }
         progress("Asking for the newest files");
         let url = &self.profile.updates.url;
-        let mut base = if url.trim().is_empty() { STATES_URL.to_owned() } else { url.trim().to_owned() };
+        let hosted = url.trim().is_empty().then_some(HOSTED_URL).flatten().filter(|h| !h.is_empty());
+        let mut base = match hosted {
+            Some(h) => h.to_owned(),
+            None if url.trim().is_empty() => STATES_URL.to_owned(),
+            None => url.trim().to_owned(),
+        };
         if !base.ends_with('/') {
             base.push('/');
         }
-        Ok(UpdateAsk { base, dir: self.dir.clone(), look, have: self.kept().to_vec(), add, _running: Running })
+        let fallback = hosted.map(|_| STATES_URL.to_owned());
+        Ok(UpdateAsk { base, fallback, dir: self.dir.clone(), look, have: self.kept().to_vec(), add, _running: Running })
     }
 
     /// `Core.update`'s third step, under the lock: swaps the new files in and keeps when it ran. Then, when a file
@@ -294,9 +305,17 @@ impl Phone {
 impl UpdateAsk {
     /// Downloads and checks what's newer, with no lock held. Each new file is written beside the state's under a
     /// temporary name, checked (its hash is the index's, and it opens as this build's format).
-    pub fn fetch(self) -> Fetched {
+    pub fn fetch(mut self) -> Fetched {
         let mut out = Fetched { reached: false, note: String::new(), offered: vec![], got: vec![], look: self.look };
-        let index = match self.index() {
+        // The hosted copy first; minime when it can't be reached (stage 6).
+        let mut first = self.index();
+        if first.is_err() {
+            if let Some(f) = self.fallback.take() {
+                self.base = f;
+                first = self.index();
+            }
+        }
+        let index = match first {
             Ok(i) => i,
             Err(e) => {
                 out.note = e;
@@ -483,7 +502,7 @@ mod tests {
             "packBytes": 1, "packSha256": "x", "deltas": [], "kept": [] } } });
         std::fs::write(served.join("index.json"), index(1).to_string()).unwrap();
         let base = serve(served.clone());
-        let ask = || UpdateAsk { base: base.clone(), dir: phone_dir.clone(), look: true, have: vec![], add: vec![], _running: Running };
+        let ask = || UpdateAsk { base: base.clone(), fallback: None, dir: phone_dir.clone(), look: true, have: vec![], add: vec![], _running: Running };
         let before = NOT_MODIFIED.load(Ordering::Relaxed);
         assert_eq!(ask().index().unwrap().states["OK"].seq, 1);
         assert!(phone_dir.join(KeptIndex::TAGS).exists(), "the ETag is kept");
