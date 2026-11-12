@@ -733,7 +733,20 @@ Notes repeating `listed as "Pal's" and as "Pal's Association" (registry); listed
   show "partial" for Colorado, West Virginia and Vermont and 0 items for Colorado, Washington, Vermont, Virginia and
   Utah (stores found, no storefront menus read): to look into with stage 4.
 
-**Next, in order:** Joseph's three steps above (the deploy first, for the disk); then stage 1 step 4 on his phone
+**Done later on 2026-11-11 (Joseph: purge old copies; said yes to each item):**
+- **Deployed** fetcherd and packd as `pothole-fetcherd:fb414d0` (the fix, C1 and compressed backups; back:
+  `673535a`, kept). fetcherd came up with the schedule on.
+- **Backups:** the 9 copies from 10-29 to 11-06 (the Oklahoma-only store from before the cutover, about 95 GB) deleted;
+  the 5 newer full-store copies compressed in place to `.mdb.zst` (zstd -3, each checked with `zstd -t` before its
+  original went; 13.6 GB to 2.7 GB). fetcherd keeps the newest 14 (two weeks) as before, now about 2 to 3 GB each.
+- **Deleted:** the scratch volumes `pothole-parity-pg`, `pothole-rs-lmdb2`, `pothole_pgdata` (Postgres 16, unused) and
+  the stopped `pothole-parity-db`; old images (`pothole-fetcherd` tags other than `fb414d0` and `673535a`,
+  `pothole-server:bun` and `:node`, `postgis:16-3.4`); the Docker build cache (45 GB, rebuilt as needed).
+  `custom-robo-arch:*` (13 GB, not potHole) left alone.
+- **Disk: 91% (44 GB free) to 51% (219 GB free)**, lower once the last copies finish compressing. Left from stage 5's
+  list: `lmdb-ok-only-2026-11-06` (10 GB, the cutover's way back) and `pothole-rs-target` (21 GB, Rust build cache).
+
+**Next, in order:** the Postgres repair and the website redeploy above; then stage 1 step 4 on his phone
 (MapQuest, DeFlock and Share route) and stage 2 step 1 (his phone's search times); stage 3's delta levels; stage 4's
 C2, one source per store and refresh by demand; stage 5's pruning with his yes.
 
