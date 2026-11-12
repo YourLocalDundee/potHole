@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>potHole</title>
+<meta name="description" content="potHole compares dispensary menu prices near you. Get the Android app.">
+<style>
+  :root { --bg: #f6f7f8; --card: #fff; --text: #1d2125; --sub: #5b6470; --green: #15803d; --line: #dfe3e8; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171a; --card: #1d2125; --text: #e8eaed; --sub: #a3abb5; --green: #4ade80; --line: #333a42; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 40px 16px; }
+  h1 { margin: 0 0 4px; font-size: 32px; }
+  .lead { margin: 0 0 24px; color: var(--sub); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+  h2 { margin: 0 0 8px; font-size: 18px; }
+  .btn { display: block; text-align: center; background: var(--green); color: #fff; text-decoration: none; font-weight: 600;
+    padding: 14px; border-radius: 8px; margin: 12px 0 6px; }
+  @media (prefers-color-scheme: dark) { .btn { color: #0b1a10; } }
+  .small { font-size: 14px; color: var(--sub); }
+  .small a { color: inherit; }
+  ul { padding-left: 20px; margin: 8px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>potHole</h1>
+  <p class="lead">Dispensary prices near you, compared across every menu.</p>
+
+  <div class="card">
+    <h2>The website has moved into the app</h2>
+    <p>potHole is now an Android app. It keeps your state's menus on your phone, so searches are instant and work
+      with no signal, and it updates itself in the background.</p>
+    <a class="btn" href="/downloads/potHole-0.5.1.apk">Download potHole 0.5.1 for Android</a>
+    <p class="small">For most phones. Older 32-bit phones:
+      <a href="/downloads/potHole-0.5.1-32bit.apk">the 32-bit version</a>.</p>
+  </div>
+
+  <div class="card">
+    <h2>Installing</h2>
+    <ul class="small">
+      <li>Open the downloaded file and allow installs from your browser when Android asks.</li>
+      <li>On first launch, pick your state; its menus download once, then only changes come down.</li>
+      <li>Coming to Google Play soon, with automatic updates.</li>
+    </ul>
+  </div>
+</main>
+</body>
+</html>
