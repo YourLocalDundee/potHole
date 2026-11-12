@@ -108,10 +108,12 @@ website replace it with the cutover version").** `https://pothole.minijoe.dev/` 
 `potHole-0.5.1-32bit.apk` from `release/`), served by a new container `pothole-site` (caddy-porkbun file-server,
 `pothole_default` network, restart unless-stopped). Caddy's pothole block sends everything but `/states/` and
 `/valhalla/` there (Caddyfile backup `Caddyfile.bak-20261111-website`). The web API and `/downloads/potHole.apk` are
-gone (404). `pothole-server-1` and `pothole-db-1` are stopped with `docker compose stop`; **not removed**: the
-`pothole_pgdata18` volume (18 GB) and the final dump stay until Joseph says to drop them. The Postgres repair was
+gone (404). `pothole-server-1` and `pothole-db-1` are stopped with `docker compose stop`, then (Joseph, same
+day: "delete the postgres data, keep the dump") removed with `docker compose rm` and the `pothole_pgdata18` volume
+deleted (disk 39%, 272 GB free). **Kept:** the final dump `/srv/media/backups/pothole/pothole-2026-11-06-2117-final.dump`
+(1.42 GB, on the media drive). The Postgres repair was
 skipped (Joseph). The old 0.4.9 app falls back to its own database. To go back: restore the Caddyfile backup, `docker
-exec caddy caddy reload --config /etc/caddy/Caddyfile`, `cd ~/docker/pothole && docker compose start db server`.
+exec caddy caddy reload --config /etc/caddy/Caddyfile`, `cd ~/docker/pothole && docker compose up -d db server`, then `pg_restore` the final dump into the new database.
 To change the page or ship a new APK: edit `deploy/minime/site/index.html`, scp it and the APK to `~/docker/pothole-site`.
 Still open for step 4: the Play upload; when Play is live, the page's button can point at the Play listing.
 
