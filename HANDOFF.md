@@ -102,6 +102,18 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 
 ## Next session: where things stand
 
+**2026-11-12: app 0.5.2 (versionCode 102), the look and the home state (Joseph, from his phone: "what happened to
+the color scheme ... why is the map so small ... why can't I see any of the other settings"; and why ask a ZIP then
+offer a state he doesn't live in).** The Kotlin screens had been built as bare framework widgets with no styling at
+all; the old web app's look was never carried over. Now: a light theme with the old greens (`res/values/themes.xml`,
+`#1f4d33` bar, `#2f7d4f` buttons), a green header with all seven screens in view, rounded compact buttons with gaps
+(`Ui.button`, `Ui.field`, `Ui.row`), the drawing tools floating over the map's top edge, the map larger, the less used
+options under "More options", smaller result rows. The state offered first is the home ZIP's state (then location);
+when the server has it, one "Download MO?" question with "Another state". The map opens on home. Checked on the
+emulator (ZIP 65802 offers MO). **Honest status of the plan:** stages 1 to 5 are done in part; stage 6 (R2 hosting)
+waits on Joseph's Cloudflare account; format 8 (A2, A3), D1's library split, D4 to D6 and E1 (offline map) are not
+built; of stage 7 only D3 is done. Other screens got the new header and buttons but no layout pass of their own yet.
+
 **2026-11-11, iPhone app started (Joseph: "build it without [the $99 account] and sideload the app and skip the
 store for now"; a macOS VM was ruled out, since Apple's license allows macOS only on Apple hardware and minime has no
 GPU).** Commit 69d2688, pushed:

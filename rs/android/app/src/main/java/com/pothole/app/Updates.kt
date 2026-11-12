@@ -131,12 +131,13 @@ object Updates {
         return WireOut().u32(SLICE_SECONDS).f64(at?.latitude ?: Double.NaN).f64(at?.longitude ?: Double.NaN).f64(Double.NaN).bytes()
     }
 
-    /** The state the phone is in, when location is allowed and it has a fix; null otherwise. Off the screen's thread. */
+    /** The state to offer first: the home ZIP's state when one is set, else where the phone is (location allowed and
+     *  a fix); null otherwise. Off the screen's thread. */
     private fun stateHere(context: Context): String? {
-        if (context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) return null
-        val lm = context.getSystemService(LocationManager::class.java)
-        val fix = lm.getProviders(true).mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }.maxByOrNull { it.time } ?: return null
-        return answer(Core.stateAt(WireOut().f64(fix.latitude).f64(fix.longitude).bytes())).map { it.text() }.getOrNull()?.ifEmpty { null }
+        fun at(lat: Double, lon: Double) = answer(Core.stateAt(WireOut().f64(lat).f64(lon).bytes())).map { it.text() }.getOrNull()?.ifEmpty { null }
+        Roads.home(context)?.let { h -> at(h.lat, h.lon)?.let { return it } }
+        val fix = here(context) ?: return null
+        return at(fix.latitude, fix.longitude)
     }
 
     /**
@@ -155,15 +156,29 @@ object Updates {
                     val choices = o.offered.filter { it.state !in have }.sortedBy { if (it.state == here) 0 else 1 }
                     if (choices.isEmpty()) return@onSuccess say("Every state the server has is on the phone already.")
                     say("")
-                    val labels = choices.map {
-                        String.format(Locale.US, "%s%s (%.1f MB, data from %s)", it.state, if (it.state == here) ", where you are" else "", it.bytes / 1e6, Ui.date(it.builtAt))
+                    // Home's state on the server: offer just that one; the full list only on "Another state".
+                    val mine = choices.firstOrNull { it.state == here }
+                    if (mine != null) {
+                        AlertDialog.Builder(activity).setTitle("Download ${mine.state}?")
+                            .setMessage(String.format(Locale.US, "%s is your home state. %.1f MB, data from %s.", mine.state, mine.bytes / 1e6, Ui.date(mine.builtAt)))
+                            .setPositiveButton("Download") { _, _ -> add(activity, mine.state, say, done) }
+                            .setNeutralButton("Another state") { _, _ -> pick(activity, choices, here, say, done) }
+                            .setNegativeButton("Not now", null).show()
+                        return@onSuccess
                     }
-                    AlertDialog.Builder(activity).setTitle("Download a state")
-                        .setItems(labels.toTypedArray()) { _, i -> add(activity, choices[i].state, say, done) }
-                        .setNegativeButton("Cancel", null).show()
+                    pick(activity, choices, here, say, done)
                 }
             }
         }
+    }
+
+    private fun pick(activity: Activity, choices: List<Offered>, here: String?, say: (String) -> Unit, done: (UpdateOutcome) -> Unit) {
+        val labels = choices.map {
+            String.format(Locale.US, "%s%s (%.1f MB, data from %s)", it.state, if (it.state == here) ", home" else "", it.bytes / 1e6, Ui.date(it.builtAt))
+        }
+        AlertDialog.Builder(activity).setTitle("Download a state")
+            .setItems(labels.toTypedArray()) { _, i -> add(activity, choices[i].state, say, done) }
+            .setNegativeButton("Cancel", null).show()
     }
 
     private fun add(activity: Activity, state: String, say: (String) -> Unit, done: (UpdateOutcome) -> Unit) {

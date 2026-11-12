@@ -10,7 +10,6 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.ArrayAdapter
 import android.widget.Button
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
@@ -24,42 +23,110 @@ object Ui {
 
     fun Context.dp(x: Int) = (x * resources.displayMetrics.density).toInt()
 
+    /** The old web app's colors (src/app/globals.css). */
+    const val NAV = 0xff1f4d33.toInt()
+    const val GREEN = 0xff2f7d4f.toInt()
+    const val SOFT = 0xffe6f0e9.toInt()
+    const val LINE = 0xffd5dbd7.toInt()
+    const val MUTED = 0xff5b6670.toInt()
+
+    fun Context.rounded(fill: Int, stroke: Int = 0, radius: Int = 10) = android.graphics.drawable.GradientDrawable().apply {
+        cornerRadius = dp(radius).toFloat()
+        setColor(fill)
+        if (stroke != 0) setStroke(dp(1), stroke)
+    }
+
     fun Context.column(vararg views: View) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(8), dp(8), dp(8), dp(8))
-        fitsSystemWindows = true
-        for (v in views) addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        // The green header reaches up under the status bar; the rest keeps clear of the bars and the keyboard.
+        setOnApplyWindowInsetsListener { me, ins ->
+            @Suppress("DEPRECATION")
+            val top = ins.systemWindowInsetTop
+            @Suppress("DEPRECATION")
+            me.setPadding(0, 0, 0, ins.systemWindowInsetBottom)
+            val head = (me as LinearLayout).getChildAt(0)
+            if (head?.tag == HEADER) head.setPadding(head.paddingLeft, top + dp(6), head.paddingRight, head.paddingBottom)
+            else me.setPadding(0, top, 0, me.paddingBottom)
+            ins
+        }
+        for (v in views) addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            // The header runs edge to edge; everything under it gets side room.
+            if (v.tag != HEADER) setMargins(dp(10), dp(4), dp(10), 0)
+        })
     }
 
+    /** Views side by side, evenly, with a small gap between them. */
     fun Context.row(vararg views: View) = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
-        for (v in views) addView(v, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        gravity = android.view.Gravity.CENTER_VERTICAL
+        for (v in views) addView(v, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
     }
 
-    fun Context.button(label: String, onClick: () -> Unit) = Button(this).apply {
+    /** A button: green and white when [primary], soft green otherwise. Compact, with no theme insets. */
+    fun Context.button(label: String, primary: Boolean = false, onClick: () -> Unit) = Button(this, null, 0, android.R.style.Widget_DeviceDefault_Button_Borderless).apply {
         text = label
         isAllCaps = false
+        textSize = 14f
+        maxLines = 2
+        minHeight = dp(40); minimumHeight = dp(40); minWidth = 0; minimumWidth = 0
+        setPadding(dp(10), dp(6), dp(10), dp(6))
+        setTextColor(if (primary) Color.WHITE else NAV)
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
+        background = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x33000000), rounded(if (primary) GREEN else SOFT), null)
+        stateListAnimator = null
         setOnClickListener { onClick() }
+    }
+
+    /** A text field in a light outlined box. */
+    fun Context.field(hint: String, value: String = "", input: Int = android.text.InputType.TYPE_CLASS_TEXT) = android.widget.EditText(this).apply {
+        this.hint = hint
+        setText(value)
+        inputType = input
+        textSize = 15f
+        isSingleLine = true
+        background = rounded(Color.WHITE, LINE)
+        setPadding(dp(10), dp(8), dp(10), dp(8))
     }
 
     fun Context.text(s: String = "", size: Float = 14f) = TextView(this).apply { text = s; textSize = size }
 
     /** A list that takes the room left in a column. */
-    fun LinearLayout.fill(view: View) = addView(view, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+    fun LinearLayout.fill(view: View) = addView(view, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply {
+        setMargins(context.dp(10), context.dp(4), context.dp(10), 0)
+    })
 
-    /** The screens, in a bar that scrolls sideways as today's does. */
+    private const val HEADER = "header"
+
+    /** The green header: the screens, every one in view, the open one highlighted. */
     fun Activity.screens(): View {
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(NAV)
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            tag = HEADER
+        }
         for ((label, screen) in listOf(
             "Search" to MainActivity::class.java, "Deals" to DealsActivity::class.java, "Cart" to CartActivity::class.java,
             "Trips" to TripsActivity::class.java, "Saved" to SavedActivity::class.java, "Reports" to ReportsActivity::class.java,
             "Settings" to SettingsActivity::class.java,
         )) {
-            bar.addView(button(label) {
-                if (this::class.java != screen) startActivity(Intent(this, screen).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
-            })
+            val here = this::class.java == screen
+            bar.addView(TextView(this).apply {
+                text = label
+                gravity = android.view.Gravity.CENTER
+                maxLines = 1
+                setTextColor(if (here) NAV else Color.WHITE)
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                setPadding(dp(2), dp(7), dp(2), dp(7)); height = dp(34)
+                if (here) background = rounded(Color.WHITE, radius = 16)
+                setOnClickListener {
+                    if (!here) startActivity(Intent(this@screens, screen).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+                }
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(1), 0, dp(1), 0) })
         }
-        return HorizontalScrollView(this).apply { addView(bar) }
+        return bar
     }
 
     fun money(x: Double) = if (x.isNaN()) "" else String.format(Locale.US, "$%.2f", x)
@@ -70,7 +137,10 @@ object Ui {
     class Lines(context: Context, private val tint: (Int) -> Int = { 0 }) :
         ArrayAdapter<String>(context, android.R.layout.simple_list_item_1, mutableListOf()) {
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val v = super.getView(position, convertView, parent)
+            val v = super.getView(position, convertView, parent) as TextView
+            v.textSize = 14f
+            v.setLineSpacing(0f, 1.1f)
+            v.setPadding(context.dp(12), context.dp(10), context.dp(12), context.dp(10))
             v.setBackgroundColor(tint(position))
             return v
         }

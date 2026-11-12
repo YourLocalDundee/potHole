@@ -1,5 +1,10 @@
 package com.pothole.app
 
+import com.pothole.app.Ui.button
+import com.pothole.app.Ui.dp
+import com.pothole.app.Ui.field
+import com.pothole.app.Ui.row
+import com.pothole.app.Ui.rounded
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -104,16 +109,9 @@ class MainActivity : Activity() {
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         MapLibre.getInstance(this)
-        val pad = (8 * resources.displayMetrics.density).toInt()
         val number = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
-        fun field(hint: String, value: String, input: Int) = EditText(this).apply { this.hint = hint; setText(value); inputType = input }
-        fun button(label: String, onClick: () -> Unit) = Button(this).apply { text = label; isAllCaps = false; setOnClickListener { onClick() } }
-        fun row(vararg views: View) = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            for (v in views) addView(v, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        }
 
-        status = TextView(this).apply { text = "Opening…" }
+        status = TextView(this).apply { text = "Opening…"; textSize = 13f; setTextColor(Ui.MUTED); maxLines = 3 }
         mapView = MapView(this).apply { onCreate(saved) }
         // Freehand and Edit: while drawing or editing, this layer over the map takes the touches, so the map doesn't move.
         draw = View(this).apply { visibility = View.GONE; setOnTouchListener { _, e -> if (mode == Mode.EDIT) edit(e) else freehand(e) } }
@@ -127,7 +125,7 @@ class MainActivity : Activity() {
         minutes = field("Or drive min", "", number)
         driveTimes = CheckBox(this).apply { text = "Drive times" }
         size = field("Size g", "", number)
-        words = field("What (blue dream, sativa eighth under 40…)", "", InputType.TYPE_CLASS_TEXT)
+        words = field("What? blue dream, eighth under 40…", "", InputType.TYPE_CLASS_TEXT)
         group = CheckBox(this).apply { text = "Each product once" }
         onSale = CheckBox(this).apply { text = "On sale" }
         several = CheckBox(this).apply { text = "Several areas" }
@@ -144,37 +142,87 @@ class MainActivity : Activity() {
         sort = Spinner(this).apply { adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, SORTS.map { it.first }) }
         rows = Ui.Lines(this) { i -> with(Ui) { licenseTint(shown.getOrNull(i)?.license ?: "") } }
 
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
-            fitsSystemWindows = true
-            addView(with(Ui) { screens() })
-            addView(status)
-            addView(LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                addView(where, LinearLayout.LayoutParams(0, WRAP_CONTENT, 3f))
-                addView(button("Find") { findPlace() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            })
-            addView(mapBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1.1f))
-            addView(row(button("Pin") { setMode(Mode.PIN) }, button("Shape") { setMode(Mode.SHAPE) },
-                button("Freehand") { setMode(Mode.FREEHAND) }, button("Edit") { setMode(if (mode == Mode.EDIT) Mode.MOVE else Mode.EDIT) }))
-            addView(row(button("Undo") { undo() }, button("Redo") { redo() }, button("Clear") { clearArea() }, button("My location") { here() }))
-            addView(row(button("State file") { pick() }, several, cameras, driveTimes))
-            addView(row(miles, minutes, nearest, size))
-            addView(words, MATCH_PARENT, WRAP_CONTENT)
-            addView(row(type, sort))
-            filtersButton = button("Filters") { chooseFilters() }
-            addView(row(group, onSale, filtersButton, button("Search") { search() }))
-            addView(row(button("Save search") { saveSearch() }, button("Track this area") { trackArea() }))
-            addView(ListView(this@MainActivity).apply {
-                adapter = rows
-                setOnItemClickListener { _, _, i, _ -> shown.getOrNull(i)?.let(::rowChoices) }
-            }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        // Drawing tools float over the map's top edge, so the map keeps its room.
+        val tools = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            for ((label, go) in listOf<Pair<String, () -> Unit>>(
+                "Pin" to { setMode(Mode.PIN) }, "Shape" to { setMode(Mode.SHAPE) }, "Freehand" to { setMode(Mode.FREEHAND) },
+                "Edit" to { setMode(if (mode == Mode.EDIT) Mode.MOVE else Mode.EDIT) }, "Undo" to { undo() }, "Redo" to { redo() },
+                "Clear" to { clearArea() }, "My location" to { here() },
+            )) addView(button(label, onClick = go).apply {
+                background = rounded(0xF2FFFFFF.toInt(), Ui.LINE, 18)
+                minHeight = dp(34); minimumHeight = dp(34); textSize = 13f
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(dp(3), 0, dp(3), 0) })
+        }
+        mapBox.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(tools)
+        }, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, android.view.Gravity.TOP))
+        mapBox.clipToOutline = true
+        mapBox.background = rounded(Ui.SOFT, radius = 12)
+
+        filtersButton = button("Filters") { chooseFilters() }
+        // The settings used less often, folded away until "More options".
+        val more = with(Ui) {
+            column(
+                row(minutes, nearest, size),
+                row(several, cameras, driveTimes),
+                row(group, button("State file") { pick() }),
+                row(button("Save search") { saveSearch() }, button("Track this area") { trackArea() }),
+            )
+        }.apply { visibility = View.GONE; setOnApplyWindowInsetsListener(null) }
+        lateinit var moreButton: Button
+        moreButton = button("More options ▾") {
+            val open = more.visibility != View.VISIBLE
+            more.visibility = if (open) View.VISIBLE else View.GONE
+            moreButton.text = if (open) "Fewer options ▴" else "More options ▾"
+        }
+        for (c in listOf(group, onSale, several, cameras, driveTimes)) c.textSize = 13f
+        miles.hint = "Miles"
+
+        setContentView(with(Ui) {
+            column(
+                screens(),
+                status,
+                LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    addView(where, LinearLayout.LayoutParams(0, WRAP_CONTENT, 3f))
+                    addView(button("Find") { findPlace() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(6), 0, 0, 0) })
+                },
+            ).apply {
+                addView(mapBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1.25f).apply { setMargins(dp(10), dp(6), dp(10), dp(4)) })
+                for (v in listOf(
+                    LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                        addView(words, LinearLayout.LayoutParams(0, WRAP_CONTENT, 3f))
+                        addView(button("Search", primary = true) { search() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.2f).apply { setMargins(dp(6), 0, 0, 0) })
+                    },
+                    LinearLayout(this@MainActivity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                        addView(miles, LinearLayout.LayoutParams(dp(56), WRAP_CONTENT))
+                        addView(text("mi", 13f).apply { setTextColor(Ui.MUTED); setPadding(dp(4), 0, dp(6), 0) })
+                        addView(type, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                        addView(sort, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                    },
+                    row(onSale, filtersButton, moreButton),
+                    more,
+                )) addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(dp(10), dp(2), dp(10), 0) })
+                fill(ListView(this@MainActivity).apply {
+                    adapter = rows
+                    divider = android.graphics.drawable.ColorDrawable(Ui.LINE); dividerHeight = 1
+                    setOnItemClickListener { _, _, i, _ -> shown.getOrNull(i)?.let(::rowChoices) }
+                })
+            }
         })
 
         mapView.getMapAsync { m ->
             map = m
-            m.cameraPosition = CameraPosition.Builder().target(LatLng(36.154, -95.9928)).zoom(8.5).build()
+            val h = Roads.home(this)
+            m.cameraPosition = CameraPosition.Builder().target(if (h != null) LatLng(h.lat, h.lon) else LatLng(36.154, -95.9928)).zoom(8.5).build()
             m.setStyle(Style.Builder().fromUri(STYLE)) { style -> addLayers(style); showLayers() }
             m.addOnMapClickListener { at -> tapped(m, at) }
         }
@@ -760,6 +808,7 @@ class MainActivity : Activity() {
                     if (found != null) Roads.setHome(this, Home(z, found.label, found.lat, found.lon, 35.0))
                     runOnUiThread {
                         status.text = if (found != null) "Home: ${found.label}, 35 miles around." else "Couldn't look up $z: set it in Settings."
+                        if (found != null) map?.cameraPosition = CameraPosition.Builder().target(LatLng(found.lat, found.lon)).zoom(8.5).build()
                         then()
                     }
                 }

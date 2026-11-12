@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The old web app's look (src/app/globals.css): white page, dark green bar, green controls. -->
+<resources>
+    <style name="PotHole" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <item name="android:colorPrimary">#1f4d33</item>
+        <item name="android:colorPrimaryDark">#1f4d33</item>
+        <item name="android:colorAccent">#2f7d4f</item>
+        <item name="android:colorControlActivated">#2f7d4f</item>
+        <item name="android:statusBarColor">#1f4d33</item>
+        <item name="android:navigationBarColor">#1f4d33</item>
+        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:textColorPrimary">#171717</item>
+        <item name="android:textColorSecondary">#5b6670</item>
+    </style>
+</resources>
