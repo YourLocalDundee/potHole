@@ -98,6 +98,9 @@ pub fn due(v: &impl View, now: Time, enabled: bool) -> Result<Vec<Due>> {
             // Refresh by demand: a state someone checked in from (or searched) keeps the 12-hour cycle; only its
             // stores near them get menus that often (`run::got_recently`).
             12.0
+        } else if crate::demand_on() {
+            // Stage 7: every state's store lists weekly; menus nobody wants still wait two weeks (`run::got_recently`).
+            a.every_hours.max(168.0)
         } else {
             a.every_hours.max(168.0) * if used { 1.0 } else { 2.0 }
         };

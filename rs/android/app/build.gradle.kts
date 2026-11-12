@@ -97,4 +97,6 @@ dependencies {
     implementation("io.github.rallista:valhalla-mobile:0.6.4")
     // Its config types (ValhallaConfig), which its POM lists only for runtime.
     implementation("io.github.rallista:valhalla-models-config:0.6.0")
+    // Installs src/main/baseline-prof.txt on a sideloaded APK (Play does it itself): plan D5. About 40 KB.
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 }

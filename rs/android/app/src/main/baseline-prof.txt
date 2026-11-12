@@ -1,0 +1,4 @@
+# Startup profile (HANDOFF.md, plan D5): the app's own code, compiled ahead of time at install, so the first screens
+# don't run interpreted. Play applies it on its own; profileinstaller does it for a sideloaded APK.
+HSPLcom/pothole/app/**;->**(**)**
+Lcom/pothole/app/**;
