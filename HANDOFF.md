@@ -102,6 +102,27 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 
 ## Next session: where things stand
 
+**2026-11-11, iPhone app started (Joseph: "build it without [the $99 account] and sideload the app and skip the
+store for now"; a macOS VM was ruled out, since Apple's license allows macOS only on Apple hardware and minime has no
+GPU).** Commit 69d2688, pushed:
+- **Rust:** `ffi`'s calls moved into `core.rs` (`call(Op, bytes)`); Android's JNI functions are thin wrappers with the
+  same 20 exported names (checked against `Core.kt`), and `c_api.rs` adds `pothole_call(op, ptr, len)` /
+  `pothole_free` for iOS. `jni` isn't built for iOS; the crate also makes `libpothole.a`. `cargo test -p ffi` passes.
+- **`ios/`:** a SwiftUI app (iOS 17+, `com.pothole.app`): opens the states, offers the server's (the one it's in
+  first, by location and `stateAt`), downloads and updates them from minime; search by where you are or a typed place
+  (`places`), miles, type, sort, on sale; the map (MapKit, free, no MapLibre needed) with the stores' pins; the rows
+  as on Android; directions by Apple Maps or Google Maps link, or the store's address copied (for DeFlock and
+  FlockHopper). Not yet on iPhone: trips and the cart, saved searches and alerts, price trackers, deals, reports, the
+  product page, drawing an area, routing with no signal, background updates (BGTaskScheduler).
+- **Build:** `.github/workflows/ios.yml`, run by hand (`gh workflow run ios.yml`): GitHub's macOS machine builds the
+  Rust core for `aarch64-apple-ios` (`--profile phone`), generates the Xcode project with XcodeGen (`ios/project.yml`),
+  builds unsigned and uploads `potHole.ipa` as the run's artifact. macOS minutes count ten times against the free
+  plan's allowance, so it doesn't run on every push.
+- **Install (no paid account):** AltStore (AltServer on a Windows PC, iTunes and iCloud from Apple's site) or
+  SideStore signs the .ipa with the person's own free Apple ID; the app must be refreshed every 7 days (AltStore does
+  it on Wi-Fi with the PC on), at most 3 such apps a phone. The $99 developer account later allows TestFlight and the
+  App Store.
+
 **2026-11-11, later: the website is off (cutover steps 5 and 6, Joseph: "skip the postgres repair, turn off the
 website replace it with the cutover version").** `https://pothole.minijoe.dev/` is now a page with the app download
 (`deploy/minime/site/index.html`, copied to `~/docker/pothole-site` with `downloads/potHole-0.5.1.apk` (arm64) and
