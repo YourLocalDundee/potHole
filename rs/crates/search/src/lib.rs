@@ -1008,7 +1008,11 @@ fn run(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dyn Roads>, hi
         let o = match b.sort.as_str() {
             "price" | "price_then_distance" => col(Some(x.eff), Some(y.eff), desc).then(asc(miles(x), miles(y))),
             "after_tax" => col(Some(key[xi]), Some(key[yi]), desc).then(asc(miles(x), miles(y))),
-            "price_per_100mg_thc" => col(x.eff_per100, y.eff_per100, desc).then(asc(Some(x.eff), Some(y.eff))),
+            // Flagged prices (a mislabelled "10,000mg" gummy for $6) after the clean ones, so the cheapest real dose is first.
+            "price_per_100mg_thc" => (p.auto_flags[x.price as usize].len.to_native() != 0)
+                .cmp(&(p.auto_flags[y.price as usize].len.to_native() != 0))
+                .then(col(x.eff_per100, y.eff_per100, desc))
+                .then(asc(Some(x.eff), Some(y.eff))),
             "distance" => col(miles(x), miles(y), desc).then(asc(x.eff_ppg, y.eff_ppg)),
             "distance_then_price" => col(miles(x), miles(y), desc).then(asc(Some(x.eff), Some(y.eff))),
             "drive" => col(stores[x.store].drive_min, stores[y.store].drive_min, desc).then(asc(x.eff_ppg, y.eff_ppg)),

@@ -183,9 +183,9 @@ class MainActivity : Activity() {
             )) addView(button(label, onClick = go).apply {
                 textSize = 22f
                 setPadding(0, 0, 0, 0)
-                background = rounded(android.graphics.Color.WHITE, Ui.NAV, 26)
+                background = rounded(android.graphics.Color.WHITE, Ui.NAV, 24)
                 elevation = dp(3).toFloat()
-            }, LinearLayout.LayoutParams(dp(52), dp(52)).apply { setMargins(0, dp(6), 0, 0) })
+            }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { setMargins(0, dp(6), 0, 0) })
         }
         mapBox.addView(zoom, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, android.view.Gravity.END or android.view.Gravity.BOTTOM).apply {
             setMargins(0, 0, dp(10), dp(28))
@@ -714,6 +714,10 @@ class MainActivity : Activity() {
 
     private fun showMap(on: Boolean) {
         mapBox.visibility = if (on) View.VISIBLE else View.GONE
+        // With results under it, the map takes the larger share so its buttons fit.
+        (mapBox.layoutParams as LinearLayout.LayoutParams).weight = if (on) 1.5f else 1f
+        (resultsList.layoutParams as LinearLayout.LayoutParams).weight = if (on) 1f else 1.6f
+        mapBox.requestLayout()
         mapButton.text = if (on) "Hide map" else "Show map"
     }
 
