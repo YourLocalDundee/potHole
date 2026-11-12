@@ -122,6 +122,13 @@ GPU).** Commit 69d2688, pushed:
   SideStore signs the .ipa with the person's own free Apple ID; the app must be refreshed every 7 days (AltStore does
   it on Wi-Fi with the PC on), at most 3 such apps a phone. The $99 developer account later allows TestFlight and the
   App Store.
+- **First build passed (run 43144462388, 2 minutes, every step green):** `potHole.ipa` 5.1 MB (the app binary 14.8 MB,
+  iOS platform, SDK 18.5), with the Rust core linked in (`pothole_call`, BoringSSL and LMDB symbols present). A copy is
+  in `ios/build/dl/` (gitignored); the run's artifact is kept 30 days.
+- **Paused here (Joseph, 2026-11-11: "pause and save for later").** Next when he picks it up: try it on an iPhone
+  through AltStore or SideStore, then add an iPhone section with the .ipa and the install steps to the download page
+  (`deploy/minime/site/index.html`, copied to `~/docker/pothole-site`), then the missing screens. Joseph would rather
+  have built on a VM at home; that stays ruled out by Apple's license unless he has Apple hardware.
 
 **2026-11-11, later: the website is off (cutover steps 5 and 6, Joseph: "skip the postgres repair, turn off the
 website replace it with the cutover version").** `https://pothole.minijoe.dev/` is now a page with the app download
