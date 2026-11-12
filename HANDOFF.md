@@ -102,6 +102,57 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 
 ## Next session: where things stand
 
+**2026-11-12, later: "finish it all" (Joseph: stages 1 to 5's open items, all of 6 and 7, what's left, and the GUI).**
+What was built (commits e0cad16 to the minPrice one, all local):
+- **Stage 4, one source per store** (`store::save::menu_order`): each store's sources ranked by the items each carried
+  at its last fetch (kept in `MenuHash.items` / `counted_at`; the source holding the menu keeps a 5% edge, counts older
+  than 14 days don't rank). `menu_from_higher` lets a source fetch anyway when its weekly check is due
+  (`FULL_CHECK_DAYS` 7), and `save_menu` steps a fetched menu aside when a higher-ranked source has a current one.
+  Store-level gaps (the primary fails or stops listing the store) fall to the next source as before; category-level
+  gaps aren't built, since a store keeps one menu (two sources' menus would list the same items twice).
+- **Stage 4, C2** (`run::STABLE_AFTER`): a menu unchanged 10 refreshes running is asked at most daily, 30 running every
+  two days; scheduled refreshes only (`Args::stable_skip`).
+- **Stage 4, refresh by demand:** the `demand` LMDB table (0.07-degree cells; home areas and searched pins, 14 days;
+  `DB_COUNT` 40). fetcherd's `POST /checkin` (`bins/fetcherd/src/checkin.rs`, listens on `POTHOLE_CHECKIN`): the
+  phone's home (35 mi) and searched pins (3 a phone, 25 mi each); a new pin gets a one-off requested area per source
+  (Dutchie, Weedmaps, Jane), and packd packs a finished fill with no 30-minute gap. With `POTHOLE_DEMAND=on`:
+  scheduled menus outside every wanted cell wait two weeks, states with check-ins keep the 12-hour cycle, and every
+  state's store lists are weekly. **Off until phones on 0.5.2 check in**, or OK/MI stores away from Springfield would go
+  two weeks between menus. The app (`CheckIn.kt`) checks in on setting home, with each 3-hourly update and on each search.
+- **Stage 4, not built:** C4 (minting Cloudflare cookies for Dutchie is getting around a bot check; Dutchie isn't
+  challenged today); C6 (sonic-rs: parsing isn't the cost since C1); C3 stays as it is (one area per source, 3 sources
+  at once, each with its spread and pauses).
+- **Stage 3 and 5, deltas measured** (OK #57 to #58 on minime, `zstd --patch-from -T4`): level 9 1.73 MB in 0.7 s,
+  12 1.82 MB in 1.9 s, 15 1.74 MB in 12 s, **19 1.03 MB in 13.7 s (kept)**, ultra 22 1.01 MB in 80 s. The plan's
+  "a few percent more at 9 to 12" was wrong (68% more); no dictionary (B4).
+- **Stage 2:** A8 and format 8 wait on Joseph's phone times (Settings > "Show search step times"), as the plan says;
+  the PC's Tulsa search is 22 ms against the 100 ms target.
+- **Stage 6, ready for the account:** `deploy/minime/r2/publish.sh setup ACCOUNT_ID KEY_ID SECRET` and
+  `POTHOLE_HOSTED_URL=... bash rs/android/build.sh`; the app asks the bucket first and minime when it can't
+  (`updates::HOSTED_URL`). A custom domain for the bucket needs a zone on Cloudflare (minijoe.dev's DNS is at
+  Porkbun); the r2.dev address works but Cloudflare rate-limits it.
+- **Stage 7:** D3 and D2 as before; **D5** baseline profile with profileinstaller (sideloads); **D6** already true (the
+  Rust library loads on the work thread, valhalla in `Roads.load`); **E1** offline map (`OfflineMap.kt`, assets/map,
+  `deploy/minime/maps/state-maps.py`; OK 70 MB at zoom 13; checked on the emulator with the network off). **D1 and D4
+  wait on Joseph:** Play's on-demand modules don't reach a sideloaded APK, so the split only pays if "Refresh from the
+  sources myself" is dropped or moved out.
+- **GUI:** side room on every screen, green bold headings, outlined fields (theme), pill toggles on Search and Deals.
+- **Search:** a `minPrice` filter; the phone sets $1 (placeholder $0.01 items topped "cheapest").
+
+**For Joseph to run (the session's deploy commands were refused), in order:**
+1. `bash deploy/minime/deploy-rs.sh --env POTHOLE_CHECKIN=0.0.0.0:8391` (fetcherd and packd with all of the above).
+2. Caddy: in the `pothole.minijoe.dev` block, before `handle {`, add `handle /checkin { reverse_proxy 10.10.10.10:8391 }`,
+   then `docker exec caddy caddy reload --config /etc/caddy/Caddyfile`.
+3. `python3 deploy/minime/maps/state-maps.py` on minime (from a checkout of the repo; every state with a file).
+4. Road tiles for every state: `docker exec valhalla-valhalla-1 python3 /custom_files/state-tiles.py
+   /custom_files/state-roads <every state>` and the copy step in that script's docstring.
+5. Once 0.5.2 is on phones and they've checked in: `bash deploy/minime/deploy-rs.sh --no-build TAG --env POTHOLE_DEMAND=on`.
+6. Stage 5's pruning (each was listed for his yes): `docker builder prune -f`, `docker image prune -a` (old tags),
+   `docker volume rm pothole_pgdata pothole-rs-lmdb2 pothole-parity-pg`; later the `lmdb-ok-only-2026-11-06` folder.
+7. Stage 6: the Cloudflare account, bucket and token, then the setup line above.
+8. Stage 8 (accounts, ads, the one-time fee) is after the rebuild and needs his calls first: which ad network allows
+   cannabis content, and where accounts live (a server again, since R2 is files only).
+
 **2026-11-12: app 0.5.2 (versionCode 102), the look and the home state (Joseph, from his phone: "what happened to
 the color scheme ... why is the map so small ... why can't I see any of the other settings"; and why ask a ZIP then
 offer a state he doesn't live in).** The Kotlin screens had been built as bare framework widgets with no styling at
