@@ -102,6 +102,17 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 
 ## Next session: where things stand
 
+**2026-11-12, deployed (Joseph: "complete it all"):** fetcherd and packd on `pothole-fetcherd:b7c08be` with
+`POTHOLE_CHECKIN=0.0.0.0:8391` (rollback image fb414d0); Caddy's `handle /checkin` to 10.10.10.10:8391 (backup
+`Caddyfile.bak-20261112-checkin`), checked from outside; the map with no signal for all 40 states with files
+(`states/maps/`, 4.3 GB, OK 68 MB, AK 395 MB; built in ~10 min from Protomaps 20261111; the app's Settings download
+checked on the emulator); road tiles for all 40 (`states/roads/`, 8 GB; 37 new in the valhalla container). Disk 44%.
+**Still Joseph's:** `POTHOLE_DEMAND=on` once phones on 0.5.2 check in (`bash deploy/minime/deploy-rs.sh --no-build
+b7c08be --env POTHOLE_DEMAND=on`); the deletions refused as irreversible: `docker run --rm -v pothole-rs-live:/d alpine
+rm -rf /d/lmdb-ok-only-2026-11-06` (10.2 GB), `docker rmi pothole-fetcherd:673535a`, `docker volume rm
+rs-cargo-registry`; stage 6's Cloudflare account. Already gone before today: pothole_pgdata, pothole-rs-lmdb2,
+pothole-parity-pg. The build caches pothole-rs-target and -cargo stay (deploys use them).
+
 **2026-11-12, then: edible numbers and the Search screen (Joseph: the Pal's screenshots meant gummies showing "0.01 g",
 "$1857 per 100 mg", THC "0.3%", "listed as" source notes; and his mother couldn't find sorting or the map's zoom).**
 - **Edibles and drinks** (`normalize::dose`): the package mg the name gives wins ("100mg | 10ct", "15mg each 4pk"; an
