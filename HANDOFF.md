@@ -102,6 +102,21 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 
 ## Next session: where things stand
 
+**2026-11-12, then: edible numbers and the Search screen (Joseph: the Pal's screenshots meant gummies showing "0.01 g",
+"$1857 per 100 mg", THC "0.3%", "listed as" source notes; and his mother couldn't find sorting or the map's zoom).**
+- **Edibles and drinks** (`normalize::dose`): the package mg the name gives wins ("100mg | 10ct", "15mg each 4pk"; an
+  "each" over 100 mg is the package's), then the source's; a percent is never used. Search uses it for price per 100
+  mg and the row's `thcMg`, so it fixes every state file with the app update. Live OK: "Peach 100mg Single" $75 to
+  $3/100mg, VYB "0.72 %" to $3. Sorting by $/100mg puts flagged prices after clean ones; picking Edibles or Drinks
+  sorts by $/100mg. Rows show "10 ct · 100 mg THC · 10 mg each", never grams or a percent for them.
+- **Search screen:** pick mode (where + Find, 5/10/25/50 mi and Here, type chips, the map with 48dp +, -, N and here
+  buttons, the search box, On sale / Filters / More options) and results mode (results full height as cards, Change
+  search, Show map, sort buttons with a direction arrow; a second tap flips it, phone sends "col:desc"). Searching with
+  nothing dropped uses the map's middle. Find with one match goes straight there. Source notes are off the rows.
+- Still worth Joseph's eye: some low $/100mg rows look real on several stores (Kush Drops 1000mg $2.25 at 8 stores),
+  and stores list snacks (Doritos, Brisk) as edibles; the $1 minimum hides the cheapest of them.
+- `release/potHole-next-0.5.2.apk` (arm64).
+
 **2026-11-12, later: "finish it all" (Joseph: stages 1 to 5's open items, all of 6 and 7, what's left, and the GUI).**
 What was built (commits e0cad16 to the minPrice one, all local):
 - **Stage 4, one source per store** (`store::save::menu_order`): each store's sources ranked by the items each carried
