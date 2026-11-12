@@ -102,7 +102,7 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 
 ## Next session: where things stand
 
-**2026-11-12, deployed (Joseph: "complete it all"):** fetcherd and packd on `pothole-fetcherd:b7c08be` with
+**2026-11-12, deployed (Joseph: "complete it all"; later the same day maps and roads for all 51, app 0.5.3 on the download page):** fetcherd and packd on `pothole-fetcherd:b7c08be` with
 `POTHOLE_CHECKIN=0.0.0.0:8391` (rollback image fb414d0); Caddy's `handle /checkin` to 10.10.10.10:8391 (backup
 `Caddyfile.bak-20261112-checkin`), checked from outside; the map with no signal for all 40 states with files
 (`states/maps/`, 4.3 GB, OK 68 MB, AK 395 MB; built in ~10 min from Protomaps 20261111; the app's Settings download
