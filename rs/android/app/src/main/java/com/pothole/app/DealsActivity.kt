@@ -32,11 +32,13 @@ class DealsActivity : Activity() {
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         words = EditText(this).apply { hint = "Find a deal: carts, 28g, edibles ..." }
-        boxes = kinds.map { (_, label) -> CheckBox(this).apply { text = label; setOnCheckedChangeListener { _, _ -> show() } } }
-        everyone = CheckBox(this).apply { text = "Open to everyone"; setOnCheckedChangeListener { _, _ -> show() } }
-        val chips = HorizontalScrollView(this).apply {
-            addView(LinearLayout(this@DealsActivity).apply { (boxes + everyone).forEach(::addView) })
+        fun chipBox(label: String) = with(Ui) { chip(CheckBox(this@DealsActivity).apply { text = label }) }.apply {
+            @Suppress("UNCHECKED_CAST") val paint = tag as (Boolean) -> Unit
+            setOnCheckedChangeListener { _, on -> paint(on); show() }
         }
+        boxes = kinds.map { (_, label) -> chipBox(label) }
+        everyone = chipBox("Open to everyone")
+        val chips = with(Ui) { chips(boxes + everyone) }
         status = text()
         lines = Ui.Lines(this)
         val list = list(lines).apply { setOnItemClickListener { _, _, i, _ -> deals.getOrNull(i)?.let { if (!it.lat.isNaN()) Nav.one(this@DealsActivity, Nav.Place(0, it.store, it.lat, it.lon)) } } }

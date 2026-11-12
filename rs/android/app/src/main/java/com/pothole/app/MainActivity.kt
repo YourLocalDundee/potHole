@@ -165,20 +165,25 @@ class MainActivity : Activity() {
         filtersButton = button("Filters") { chooseFilters() }
         // The settings used less often, folded away until "More options".
         val more = with(Ui) {
-            column(
+            stack(
                 row(minutes, nearest, size),
                 row(several, cameras, driveTimes),
                 row(group, button("State file") { pick() }),
                 row(button("Save search") { saveSearch() }, button("Track this area") { trackArea() }),
             )
-        }.apply { visibility = View.GONE; setOnApplyWindowInsetsListener(null) }
+        }.apply { visibility = View.GONE }
         lateinit var moreButton: Button
         moreButton = button("More options ▾") {
             val open = more.visibility != View.VISIBLE
             more.visibility = if (open) View.VISIBLE else View.GONE
             moreButton.text = if (open) "Fewer options ▴" else "More options ▾"
         }
-        for (c in listOf(group, onSale, several, cameras, driveTimes)) c.textSize = 13f
+        // Pill toggles, as the Deals screen's.
+        for (c in listOf(group, onSale, several, cameras, driveTimes)) {
+            with(Ui) { chip(c) }
+            @Suppress("UNCHECKED_CAST") val paint = c.tag as (Boolean) -> Unit
+            c.setOnCheckedChangeListener { _, on -> paint(on); if (c === cameras) showCameras() }
+        }
         miles.hint = "Miles"
 
         setContentView(with(Ui) {
@@ -192,7 +197,7 @@ class MainActivity : Activity() {
                     addView(button("Find") { findPlace() }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(6), 0, 0, 0) })
                 },
             ).apply {
-                addView(mapBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1.25f).apply { setMargins(dp(10), dp(6), dp(10), dp(4)) })
+                addView(mapBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1.25f).apply { setMargins(0, dp(6), 0, dp(4)) })
                 for (v in listOf(
                     LinearLayout(this@MainActivity).apply {
                         orientation = LinearLayout.HORIZONTAL
@@ -210,7 +215,7 @@ class MainActivity : Activity() {
                     },
                     row(onSale, filtersButton, moreButton),
                     more,
-                )) addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(dp(10), dp(2), dp(10), 0) })
+                )) addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(2), 0, 0) })
                 fill(ListView(this@MainActivity).apply {
                     adapter = rows
                     divider = android.graphics.drawable.ColorDrawable(Ui.LINE); dividerHeight = 1

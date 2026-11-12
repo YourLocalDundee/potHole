@@ -39,20 +39,28 @@ object Ui {
     fun Context.column(vararg views: View) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         // The green header reaches up under the status bar; the rest keeps clear of the bars and the keyboard.
+        // Side room for everything in the column, also what a screen adds later; the header cancels it to run edge to edge.
+        setPadding(dp(SIDE), 0, dp(SIDE), 0)
+        clipToPadding = false
         setOnApplyWindowInsetsListener { me, ins ->
             @Suppress("DEPRECATION")
             val top = ins.systemWindowInsetTop
             @Suppress("DEPRECATION")
-            me.setPadding(0, 0, 0, ins.systemWindowInsetBottom)
+            me.setPadding(dp(SIDE), 0, dp(SIDE), ins.systemWindowInsetBottom)
             val head = (me as LinearLayout).getChildAt(0)
             if (head?.tag == HEADER) head.setPadding(head.paddingLeft, top + dp(6), head.paddingRight, head.paddingBottom)
-            else me.setPadding(0, top, 0, me.paddingBottom)
+            else me.setPadding(dp(SIDE), top, dp(SIDE), me.paddingBottom)
             ins
         }
         for (v in views) addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-            // The header runs edge to edge; everything under it gets side room.
-            if (v.tag != HEADER) setMargins(dp(10), dp(4), dp(10), 0)
+            if (v.tag == HEADER) setMargins(-dp(SIDE), 0, -dp(SIDE), dp(4)) else setMargins(0, dp(4), 0, 0)
         })
+    }
+
+    /** Views one under another inside a screen (no side room or insets of its own). */
+    fun Context.stack(vararg views: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        for (v in views) addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(4), 0, 0) })
     }
 
     /** Views side by side, evenly, with a small gap between them. */
@@ -78,6 +86,31 @@ object Ui {
         setOnClickListener { onClick() }
     }
 
+    /** A checkbox drawn as a pill that turns green when on (filter chips). */
+    fun Context.chip(box: android.widget.CheckBox) = box.apply {
+        buttonDrawable = null
+        textSize = 13f
+        gravity = android.view.Gravity.CENTER
+        setPadding(dp(12), dp(6), dp(12), dp(6))
+        val paint = { on: Boolean ->
+            background = rounded(if (on) GREEN else SOFT, radius = 16)
+            setTextColor(if (on) Color.WHITE else NAV)
+        }
+        paint(isChecked)
+        val was = this
+        setOnCheckedChangeListener(null)
+        tag = paint
+        was
+    }
+
+    /** Chips side by side in a row that scrolls sideways. */
+    fun Context.chips(boxes: List<android.widget.CheckBox>) = android.widget.HorizontalScrollView(this).apply {
+        isHorizontalScrollBarEnabled = false
+        addView(LinearLayout(this@chips).apply {
+            for (b in boxes) addView(b, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, dp(2), dp(6), dp(2)) })
+        })
+    }
+
     /** A text field in a light outlined box. */
     fun Context.field(hint: String, value: String = "", input: Int = android.text.InputType.TYPE_CLASS_TEXT) = android.widget.EditText(this).apply {
         this.hint = hint
@@ -89,14 +122,23 @@ object Ui {
         setPadding(dp(10), dp(8), dp(10), dp(8))
     }
 
-    fun Context.text(s: String = "", size: Float = 14f) = TextView(this).apply { text = s; textSize = size }
+    /** Text; 16 and up is a section heading (bold, dark green, room above). */
+    fun Context.text(s: String = "", size: Float = 14f) = TextView(this).apply {
+        text = s
+        textSize = size
+        if (size >= 16f) {
+            setTextColor(NAV)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setPadding(0, dp(12), 0, dp(2))
+        }
+    }
 
     /** A list that takes the room left in a column. */
-    fun LinearLayout.fill(view: View) = addView(view, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply {
-        setMargins(context.dp(10), context.dp(4), context.dp(10), 0)
-    })
+    fun LinearLayout.fill(view: View) = addView(view, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { setMargins(0, context.dp(4), 0, 0) })
 
     private const val HEADER = "header"
+    /** The column's side room, in dp. */
+    private const val SIDE = 10
 
     /** The green header: the screens, every one in view, the open one highlighted. */
     fun Activity.screens(): View {

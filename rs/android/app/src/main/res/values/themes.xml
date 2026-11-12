@@ -11,5 +11,6 @@
         <item name="android:windowBackground">@android:color/white</item>
         <item name="android:textColorPrimary">#171717</item>
         <item name="android:textColorSecondary">#5b6670</item>
+        <item name="android:editTextBackground">@drawable/field</item>
     </style>
 </resources>

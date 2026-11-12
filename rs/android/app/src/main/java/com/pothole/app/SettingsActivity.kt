@@ -16,6 +16,7 @@ import android.widget.ScrollView
 import android.widget.Spinner
 import com.pothole.app.Ui.button
 import com.pothole.app.Ui.column
+import com.pothole.app.Ui.stack
 import com.pothole.app.Ui.row
 import com.pothole.app.Ui.screens
 import com.pothole.app.Ui.text
@@ -81,7 +82,7 @@ class SettingsActivity : Activity() {
         homeMiles = EditText(this).apply { hint = "Miles"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; textSize = 14f }
         server = EditText(this).apply { inputType = InputType.TYPE_TEXT_VARIATION_URI; textSize = 14f }
         backupMiles = EditText(this).apply { inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL; textSize = 14f }
-        val body = column(
+        val body = stack(
             text("Which price counts", 16f), basis,
             text("Deals I qualify for", 16f), *boxes.toTypedArray(),
             text("My discounts", 16f), discountsText,
