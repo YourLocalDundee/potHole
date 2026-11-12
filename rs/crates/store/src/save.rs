@@ -420,6 +420,16 @@ pub fn save_menu(w: &mut Writer, store_id: u32, source: Source, sid: &str, resul
         return Ok(if stored > 0 { Saved::Kept(format!("kept last menu ({reason})"), stored) } else { Saved::None(format!("no menu ({reason})")) });
     }
     let MenuResult::Ok(items) = result else { return Ok(Saved::None("no menu".into())) };
+    // One source per store: the count goes in first, so a source fetched for its weekly check can take the store over
+    // when it now carries more; otherwise its menu steps aside for the source ranked above it.
+    if !items.is_empty() {
+        count_menu(w, source, sid, items.len(), now)?;
+        if let Some(h) = higher_in_order(w, store_id, source, now)? {
+            let note = format!("menu taken from {}", source_name(h));
+            drop_menu(w, store_id, source, "elsewhere", &note, now)?;
+            return Ok(Saved::None(note));
+        }
+    }
     // The same menu as last time: its items, prices and history are already as they'd be written, so only the
     // listing's menu time moves (packing takes an item's time from it) and the day's snapshot is written.
     let hash = menu_hash(items);
@@ -431,8 +441,8 @@ pub fn save_menu(w: &mut Writer, store_id: u32, source: Source, sid: &str, resul
         replace_menu(w, store_id, source, items, now)?;
     }
     let m = match last {
-        Some(m) if same => MenuHash { unchanged: m.unchanged.saturating_add(1), ..m },
-        _ => MenuHash { hash, changed_at: now, unchanged: 0 },
+        Some(m) if same => MenuHash { unchanged: m.unchanged.saturating_add(1), items: items.len() as u32, counted_at: now, ..m },
+        _ => MenuHash { hash, changed_at: now, unchanged: 0, items: items.len() as u32, counted_at: now },
     };
     w.put_menu_hash(source, sid, &m)?;
     if let Some(l) = listing.as_mut() {
@@ -498,23 +508,89 @@ fn menu_is_current(w: &impl View, store_id: u32, source: Source, now: Time) -> R
     Ok(newest.is_some_and(|t| ((now.0 - t.0) as f64 / 3_600_000.0) < KEEP_WHILE_YOUNGER_THAN_HOURS))
 }
 
-/// The higher-priority source (`MENU_PRIORITY`) that already has a current menu for the store.
-pub fn menu_from_higher(w: &impl View, store_id: u32, source: Source, now: Time) -> Result<Option<Source>> {
-    let at = MENU_PRIORITY.iter().position(|s| *s == source).unwrap_or(MENU_PRIORITY.len());
-    for higher in &MENU_PRIORITY[..at] {
-        if has_menu(w, store_id, *higher)? && menu_is_current(w, store_id, *higher, now)? {
-            return Ok(Some(*higher));
+/// Each source is fetched for every store it lists at least this often, whatever the store's order, so the ranking
+/// follows a source that has grown (Joseph, 2026-11-06: a weekly full check).
+pub const FULL_CHECK_DAYS: i64 = 7;
+/// Counts older than this don't rank a source (it stopped listing the store, or keeps failing).
+const COUNT_KEPT_DAYS: i64 = 14;
+/// The source holding the store's menu keeps it unless another carries this much more (no flip-flopping on a few items).
+const HOLDER_MARGIN: f64 = 1.05;
+
+/// Records how many items a source's menu had, for the store's order.
+pub fn count_menu(w: &mut Writer, source: Source, sid: &str, items: usize, now: Time) -> Result<()> {
+    let m = match w.menu_hash(source, sid)? {
+        Some(m) => MenuHash { items: items as u32, counted_at: now, ..m },
+        None => MenuHash { hash: 0, changed_at: now, unchanged: 0, items: items as u32, counted_at: now },
+    };
+    w.put_menu_hash(source, sid, &m)
+}
+
+/// The store's sources in the order its menu is taken from ("One source per store", HANDOFF.md): by how many items
+/// each carried at its last fetch (the source holding the menu now gets a 5% edge), ties and sources never counted in
+/// `MENU_PRIORITY`'s order.
+pub fn menu_order(w: &impl View, store_id: u32, now: Time) -> Result<Vec<Source>> {
+    let mut counts = [0f64; MENU_PRIORITY.len()];
+    for (sid, l) in w.sources_of(store_id)? {
+        let Some(i) = MENU_PRIORITY.iter().position(|s| *s == l.source) else { continue };
+        if let Some(m) = w.menu_hash(l.source, &sid)? {
+            if now.0 - m.counted_at.0 < COUNT_KEPT_DAYS * 86_400_000 {
+                counts[i] = counts[i].max(m.items as f64);
+            }
+        }
+    }
+    for (i, s) in MENU_PRIORITY.iter().enumerate() {
+        if counts[i] > 0.0 && has_menu(w, store_id, *s)? {
+            counts[i] *= HOLDER_MARGIN;
+        }
+    }
+    let mut order: Vec<usize> = (0..MENU_PRIORITY.len()).collect();
+    order.sort_by(|a, b| counts[*b].partial_cmp(&counts[*a]).unwrap_or(std::cmp::Ordering::Equal));
+    Ok(order.into_iter().map(|i| MENU_PRIORITY[i]).collect())
+}
+
+/// A source ranked above this one in the store's order that has a current menu there.
+fn higher_in_order(w: &impl View, store_id: u32, source: Source, now: Time) -> Result<Option<Source>> {
+    for other in menu_order(w, store_id, now)? {
+        if other == source {
+            break;
+        }
+        if has_menu(w, store_id, other)? && menu_is_current(w, store_id, other, now)? {
+            return Ok(Some(other));
         }
     }
     Ok(None)
 }
 
-/// After a fresh menu from `source`: takes down the store's menus from lower-priority sources, and from higher ones
+/// Whether this source's weekly check of the store is due: none of its listings there was counted in
+/// `FULL_CHECK_DAYS` (a store it doesn't list yet counts as due).
+fn check_due(w: &impl View, store_id: u32, source: Source, now: Time) -> Result<bool> {
+    let mut newest: Option<Time> = None;
+    for (sid, l) in w.sources_of(store_id)? {
+        if l.source == source {
+            if let Some(m) = w.menu_hash(source, &sid)? {
+                newest = newest.max(Some(m.counted_at));
+            }
+        }
+    }
+    Ok(newest.is_none_or(|t| now.0 - t.0 >= FULL_CHECK_DAYS * 86_400_000))
+}
+
+/// Before a fetch: the source ranked above this one that already has a current menu for the store, so this source
+/// skips the menu; none when this one ranks first or its weekly check is due.
+pub fn menu_from_higher(w: &impl View, store_id: u32, source: Source, now: Time) -> Result<Option<Source>> {
+    if check_due(w, store_id, source, now)? {
+        return Ok(None);
+    }
+    higher_in_order(w, store_id, source, now)
+}
+
+/// After a fresh menu from `source`: takes down the store's menus from sources ranked below it, and from those above
 /// whose menus are no longer current, so the store is listed once.
 pub fn drop_other_menus(w: &mut Writer, store_id: u32, source: Source, now: Time) -> Result<()> {
-    let at = MENU_PRIORITY.iter().position(|s| *s == source).unwrap_or(MENU_PRIORITY.len());
+    let order = menu_order(w, store_id, now)?;
+    let at = order.iter().position(|s| *s == source).unwrap_or(order.len());
     let note = format!("menu taken from {}", source_name(source));
-    for (i, other) in MENU_PRIORITY.iter().enumerate() {
+    for (i, other) in order.iter().enumerate() {
         if i == at || !has_menu(w, store_id, *other)? {
             continue;
         }
@@ -699,9 +775,16 @@ mod tests {
         let store = crate::Store::open(dir.path(), 16 << 20).unwrap();
         let mut w = store.write().unwrap();
         let now = Time(1_792_600_000_000);
-        // Store 1: Dutchie's menu is a day old, so Weedmaps' isn't fetched.
+        // Store 1: Dutchie's menu is a day old, so Weedmaps' isn't fetched once Weedmaps was counted this week; before
+        // that, its weekly check is due and it is fetched.
         listed(&mut w, 1, Source::Dutchie, Time(now.0 - 24 * HOUR));
+        listed(&mut w, 1, Source::Weedmaps, Time(now.0 - 24 * HOUR));
+        assert_eq!(menu_from_higher(&w, 1, Source::Weedmaps, now).unwrap(), None);
+        count_menu(&mut w, Source::Dutchie, "dutchie-1", 1, Time(now.0 - 24 * HOUR)).unwrap();
+        count_menu(&mut w, Source::Weedmaps, "weedmaps-1", 1, Time(now.0 - 2 * 24 * HOUR)).unwrap();
         assert_eq!(menu_from_higher(&w, 1, Source::Weedmaps, now).unwrap(), Some(Source::Dutchie));
+        count_menu(&mut w, Source::Weedmaps, "weedmaps-1", 1, Time(now.0 - 8 * 24 * HOUR)).unwrap();
+        assert_eq!(menu_from_higher(&w, 1, Source::Weedmaps, now).unwrap(), None);
         // Store 2: Dutchie has kept a 5-day-old menu (its refreshes fail, or it stopped listing the store).
         listed(&mut w, 2, Source::Dutchie, Time(now.0 - 5 * 24 * HOUR));
         listed(&mut w, 2, Source::Jane, now);
@@ -717,5 +800,30 @@ mod tests {
         listed(&mut w, 3, Source::Jane, now);
         drop_other_menus(&mut w, 3, Source::Jane, now).unwrap();
         assert!(has_menu(&w, 3, Source::Dutchie).unwrap());
+    }
+
+    #[test]
+    fn the_source_with_the_most_items_ranks_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::Store::open(dir.path(), 16 << 20).unwrap();
+        let mut w = store.write().unwrap();
+        let now = Time(1_792_600_000_000);
+        listed(&mut w, 1, Source::Dutchie, now);
+        listed(&mut w, 1, Source::Weedmaps, now);
+        // Never counted: the fixed order.
+        assert_eq!(menu_order(&w, 1, now).unwrap()[..2], [Source::Dutchie, Source::Weedmaps]);
+        // Weedmaps carries 300 items, Dutchie 200: Weedmaps first, and Dutchie steps aside.
+        count_menu(&mut w, Source::Dutchie, "dutchie-1", 200, now).unwrap();
+        count_menu(&mut w, Source::Weedmaps, "weedmaps-1", 300, now).unwrap();
+        assert_eq!(menu_order(&w, 1, now).unwrap()[..2], [Source::Weedmaps, Source::Dutchie]);
+        assert_eq!(menu_from_higher(&w, 1, Source::Dutchie, now).unwrap(), Some(Source::Weedmaps));
+        // A few more items don't take a menu from the source holding it (5% edge): 205 against 200 held.
+        drop_other_menus(&mut w, 1, Source::Weedmaps, now).unwrap();
+        count_menu(&mut w, Source::Weedmaps, "weedmaps-1", 200, now).unwrap();
+        count_menu(&mut w, Source::Dutchie, "dutchie-1", 205, now).unwrap();
+        assert_eq!(menu_order(&w, 1, now).unwrap()[0], Source::Weedmaps);
+        // Counts older than two weeks don't rank.
+        count_menu(&mut w, Source::Weedmaps, "weedmaps-1", 900, Time(now.0 - 15 * 24 * HOUR)).unwrap();
+        assert_eq!(menu_order(&w, 1, now).unwrap()[0], Source::Dutchie);
     }
 }

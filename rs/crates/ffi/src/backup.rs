@@ -235,7 +235,7 @@ impl BackupAsk {
             progress(format!("{st}: {} ({} of {})", store::save::source_name(*source), i + 1, self.sources.len()));
             // Stores this round already finished are skipped, so a slice cut short goes on where it stopped.
             let skip = Some(((now().0 - p.started_at) as f64 / 3_600_000.0).max(0.01));
-            let args = store::run::Args { bbox: bbox(), in_state: Some(st), no_menus: false, skip_got_within_hours: skip, known_area: true, spread_minutes: 0.0 };
+            let args = store::run::Args { bbox: bbox(), in_state: Some(st), no_menus: false, skip_got_within_hours: skip, stable_skip: false, known_area: true, spread_minutes: 0.0 };
             let run = async {
                 match source {
                     Source::Weedmaps => store::run::weedmaps(net, &store, &args).await,
@@ -244,7 +244,7 @@ impl BackupAsk {
                     Source::Leafly => {
                         let la = store::run::LeaflyArgs {
                             state: Some(store::run::leafly_slug(st)), towns: vec![], bbox: None, in_state: Some(st), no_menus: false,
-                            skip_got_within_hours: skip, known_area: true, inside_box: self.area.is_some(),
+                            skip_got_within_hours: skip, stable_skip: false, known_area: true, inside_box: self.area.is_some(),
                         };
                         store::run::leafly(net, &store, &la).await
                     }

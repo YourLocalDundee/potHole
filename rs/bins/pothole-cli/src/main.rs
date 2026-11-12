@@ -708,6 +708,7 @@ async fn refresh(source: &str, area: &str, dir: &str, rest: &[&str]) {
                 in_state,
                 no_menus: false,
                 skip_got_within_hours: None,
+                stable_skip: false,
                 known_area: false,
                 inside_box: false,
             };
@@ -715,7 +716,7 @@ async fn refresh(source: &str, area: &str, dir: &str, rest: &[&str]) {
         }
         "registry" => store::run::registry(&net, &store, model::State::parse(area).expect("a state code"), false).await,
         _ => {
-            let args = store::run::Args { bbox: parse_bbox(area), in_state, no_menus: false, skip_got_within_hours: None, known_area: false, spread_minutes: 0.0 };
+            let args = store::run::Args { bbox: parse_bbox(area), in_state, no_menus: false, skip_got_within_hours: None, stable_skip: false, known_area: false, spread_minutes: 0.0 };
             match source {
                 "dutchie" => store::run::dutchie(&net, &store, &args).await,
                 "weedmaps" => store::run::weedmaps(&net, &store, &args).await,

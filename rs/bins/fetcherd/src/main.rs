@@ -244,7 +244,7 @@ async fn refresh_area(app: &App, d: schedule::Due) -> Result<(), String> {
                 state: d.args.get("state").and_then(Value::as_str).map(str::to_owned),
                 towns: d.args.get("towns").and_then(Value::as_str).map_or(vec![], |t| t.split(',').map(|x| x.trim().to_owned()).filter(|x| !x.is_empty()).collect()),
                 bbox: bbox_of(&d.args),
-                in_state, no_menus, skip_got_within_hours: skip, known_area, inside_box: false,
+                in_state, no_menus, skip_got_within_hours: skip, stable_skip: !d.requested, known_area, inside_box: false,
             };
             store::run::leafly(&app.net, &app.store, &args).await
         }
@@ -255,7 +255,7 @@ async fn refresh_area(app: &App, d: schedule::Due) -> Result<(), String> {
         _ => match bbox_of(&d.args) {
             Some(bbox) => {
                 let spread_minutes = d.spread_minutes(app.spread_minutes);
-                let args = store::run::Args { bbox, in_state, no_menus, skip_got_within_hours: skip, known_area, spread_minutes };
+                let args = store::run::Args { bbox, in_state, no_menus, skip_got_within_hours: skip, stable_skip: !d.requested, known_area, spread_minutes };
                 match source {
                     Source::Dutchie => store::run::dutchie(&app.net, &app.store, &args).await,
                     Source::Weedmaps => store::run::weedmaps(&app.net, &app.store, &args).await,

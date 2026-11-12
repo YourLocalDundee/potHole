@@ -18,8 +18,9 @@
 //! - `areas`: refresh area id (u32) to `model::RefreshArea`. `runs`: run id (u32) to `model::Run`. `pauses`: source
 //!   code to `model::Pause`. `state_use`: state code to when someone last searched it (i64 ms).
 //! - `menu_hashes`: source code + the listing's source store id to its last menu's hash (`MenuHash`: XXH3 of the
-//!   normalized items, when it last changed, how many refreshes since found it the same), so an unchanged menu isn't
-//!   written again (HANDOFF.md, stage 4, C1).
+//!   normalized items, when it last changed, how many refreshes since found it the same, and the menu's item count and
+//!   when it was counted), so an unchanged menu isn't written again (HANDOFF.md, stage 4, C1), stable stores are asked
+//!   less often (C2) and each store's sources are ranked by what they carry ("One source per store").
 //! - `accuracy`: check time (i64, sign flipped) + a counter to `model::AccuracyCheck`.
 //! - `camera_cells`: the 0.25° square (lat and lon square, i16 each, sign bit flipped) to its OpenStreetMap cameras
 //!   (`model::CameraCell`). `suspected_cameras`: the square + the network id to `model::SuspectedCamera`.
@@ -135,6 +136,10 @@ pub struct MenuHash {
     pub changed_at: Time,
     /// Refreshes since then that found it the same.
     pub unchanged: u32,
+    /// How many items the source's menu had when last fetched, and when (0 and `Time(0)` before stage 4's one source
+    /// per store): the store's sources are ranked by it (`save::menu_order`).
+    pub items: u32,
+    pub counted_at: Time,
 }
 
 fn menu_hash_key(source: Source, sid: &str) -> Vec<u8> {
@@ -792,11 +797,20 @@ pub trait View {
     /// A listing's last menu hash (`MenuHash`).
     fn menu_hash(&self, source: Source, sid: &str) -> Result<Option<MenuHash>> {
         Ok(self.dbs().menu_hashes.get(self.txn(), &menu_hash_key(source, sid))?.and_then(|b| {
-            let b: [u8; 20] = b.try_into().ok()?;
+            if b.len() != 20 && b.len() != 32 {
+                return None;
+            }
+            let (items, counted_at) = if b.len() == 32 {
+                (u32::from_be_bytes(b[20..24].try_into().ok()?), Time(i64::from_be_bytes(b[24..32].try_into().ok()?)))
+            } else {
+                (0, Time(0))
+            };
             Some(MenuHash {
                 hash: u64::from_be_bytes(b[..8].try_into().ok()?),
                 changed_at: Time(i64::from_be_bytes(b[8..16].try_into().ok()?)),
-                unchanged: u32::from_be_bytes(b[16..].try_into().ok()?),
+                unchanged: u32::from_be_bytes(b[16..20].try_into().ok()?),
+                items,
+                counted_at,
             })
         }))
     }
@@ -1163,10 +1177,12 @@ impl Writer<'_> {
     }
 
     pub fn put_menu_hash(&mut self, source: Source, sid: &str, m: &MenuHash) -> Result<()> {
-        let mut v = Vec::with_capacity(20);
+        let mut v = Vec::with_capacity(32);
         v.extend_from_slice(&m.hash.to_be_bytes());
         v.extend_from_slice(&m.changed_at.0.to_be_bytes());
         v.extend_from_slice(&m.unchanged.to_be_bytes());
+        v.extend_from_slice(&m.items.to_be_bytes());
+        v.extend_from_slice(&m.counted_at.0.to_be_bytes());
         self.dbs.menu_hashes.put(&mut self.txn, &menu_hash_key(source, sid), &v)?;
         Ok(())
     }

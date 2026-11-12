@@ -18,6 +18,8 @@ pub struct Args {
     pub no_menus: bool,
     /// Stores this source finished within this many hours are skipped.
     pub skip_got_within_hours: Option<f64>,
+    /// Scheduled refreshes also leave stable menus alone for longer (`STABLE_AFTER`); a request asks every store.
+    pub stable_skip: bool,
     /// This source has refreshed the area before, so a new listing is a newly opened store.
     pub known_area: bool,
     /// The stores fetched are spread over this many minutes (0: one after another).
@@ -124,14 +126,30 @@ pub fn known_brands(v: &impl View) -> StoreResult<BrandFinder> {
     Ok(BrandFinder::new(names))
 }
 
-/// The stores this source finished within `hours`, by source store id, with how many minutes ago.
-fn got_recently(v: &impl View, source: Source, hours: Option<f64>, now: Time) -> StoreResult<HashMap<String, i64>> {
+/// Hours a stable store's menu is left alone (HANDOFF.md C2, poll by volatility): after this many refreshes in a row
+/// found it the same, it's asked at most this often. Scheduled refreshes only; a search's own request asks every store.
+const STABLE_AFTER: [(u32, f64); 2] = [(30, 48.0), (10, 24.0)];
+
+fn stable_hours(unchanged: u32) -> f64 {
+    STABLE_AFTER.iter().find(|(n, _)| unchanged >= *n).map_or(0.0, |(_, h)| *h)
+}
+
+/// The stores this source finished within `hours`, or within their stable window (`STABLE_AFTER`), by source store
+/// id, with how many minutes ago.
+fn got_recently(v: &impl View, source: Source, hours: Option<f64>, stable: bool, now: Time) -> StoreResult<HashMap<String, i64>> {
     let Some(hours) = hours.filter(|h| *h > 0.0) else { return Ok(HashMap::new()) };
-    let since = now.0 - (hours * 3_600_000.0) as i64;
-    Ok(v.listings_of(source)?
-        .into_iter()
-        .filter_map(|(sid, l)| l.got_at.filter(|t| t.0 > since).map(|t| (sid, (now.0 - t.0) / 60_000)))
-        .collect())
+    let mut out = HashMap::new();
+    for (sid, l) in v.listings_of(source)? {
+        let Some(t) = l.got_at else { continue };
+        let window = match v.menu_hash(source, &sid)? {
+            Some(m) if stable => hours.max(stable_hours(m.unchanged)),
+            _ => hours,
+        };
+        if t.0 > now.0 - (window * 3_600_000.0) as i64 {
+            out.insert(sid, (now.0 - t.0) / 60_000);
+        }
+    }
+    Ok(out)
 }
 
 /// Notes that this source finished the store, unless its menu fetch failed (then the next refresh tries again).
@@ -174,11 +192,11 @@ pub async fn dutchie(net: &Net, store: &Store, args: &Args) -> Result<Summary, S
     sum.say(format!("dutchie: {} stores in box, {} inside the area", all.len(), stores.len()));
     let (brands, got) = {
         let r = store.read().map_err(|e| e.to_string())?;
-        (known_brands(&r).map_err(|e| e.to_string())?, got_recently(&r, Source::Dutchie, args.skip_got_within_hours, started).map_err(|e| e.to_string())?)
+        (known_brands(&r).map_err(|e| e.to_string())?, got_recently(&r, Source::Dutchie, args.skip_got_within_hours, args.stable_skip, started).map_err(|e| e.to_string())?)
     };
     let skipping = stores.iter().filter(|s| got.contains_key(&normalize::js::string_of(s.get("id")))).count();
     if skipping > 0 {
-        sum.say(format!("dutchie: {skipping} stores were got by a refresh in the last {} h, skipped", args.skip_got_within_hours.unwrap_or(0.0)));
+        sum.say(format!("dutchie: {skipping} stores were got in the last {} h or have a stable menu, skipped", args.skip_got_within_hours.unwrap_or(0.0)));
     }
     let each = spread_each(args.spread_minutes, stores.len(), skipping);
     for (n, s) in stores.iter().enumerate() {
@@ -290,11 +308,11 @@ pub async fn weedmaps(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
     sum.say(format!("weedmaps: {} stores in box, {} inside the area", all.len(), listings.len()));
     let (brands, got) = {
         let r = store.read().map_err(|e| e.to_string())?;
-        (known_brands(&r).map_err(|e| e.to_string())?, got_recently(&r, Source::Weedmaps, args.skip_got_within_hours, started).map_err(|e| e.to_string())?)
+        (known_brands(&r).map_err(|e| e.to_string())?, got_recently(&r, Source::Weedmaps, args.skip_got_within_hours, args.stable_skip, started).map_err(|e| e.to_string())?)
     };
     let skipping = listings.iter().filter(|l| got.contains_key(&normalize::js::string_of(l.get("id")))).count();
     if skipping > 0 {
-        sum.say(format!("weedmaps: {skipping} stores were got by a refresh in the last {} h, skipped", args.skip_got_within_hours.unwrap_or(0.0)));
+        sum.say(format!("weedmaps: {skipping} stores were got in the last {} h or have a stable menu, skipped", args.skip_got_within_hours.unwrap_or(0.0)));
     }
     let each = spread_each(args.spread_minutes, listings.len(), skipping);
     // Weedmaps' own deals, by store. When the feed can't be read, stores keep their last feed deals.
@@ -464,7 +482,7 @@ pub async fn jane(net: &Net, store: &Store, args: &Args) -> Result<Summary, Stri
     sum.say(format!("jane: {} stores in box, {} inside the area", all.len(), stores.len()));
     let (brands, got) = {
         let r = store.read().map_err(e)?;
-        (known_brands(&r).map_err(e)?, got_recently(&r, Source::Jane, args.skip_got_within_hours, started).map_err(e)?)
+        (known_brands(&r).map_err(e)?, got_recently(&r, Source::Jane, args.skip_got_within_hours, args.stable_skip, started).map_err(e)?)
     };
     for (n, s) in stores.iter().enumerate() {
         net.check_open("https://iheartjane.com/").map_err(|e| e.to_string())?;
@@ -542,6 +560,8 @@ pub struct LeaflyArgs {
     pub in_state: Option<State>,
     pub no_menus: bool,
     pub skip_got_within_hours: Option<f64>,
+    /// Scheduled refreshes also leave stable menus alone for longer (`STABLE_AFTER`); a request asks every store.
+    pub stable_skip: bool,
     pub known_area: bool,
     /// Keep only the stores inside `bbox` too (a phone's own refresh of the area around it); off on minime, as in
     /// today's TypeScript, where the box only picks the states.
@@ -741,7 +761,7 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
     let (brands, got) = {
         let r = store.read().map_err(e)?;
         let brands = if args.no_menus { None } else { Some(known_brands(&r).map_err(e)?) };
-        (brands, got_recently(&r, Source::Leafly, args.skip_got_within_hours, started).map_err(e)?)
+        (brands, got_recently(&r, Source::Leafly, args.skip_got_within_hours, args.stable_skip, started).map_err(e)?)
     };
     for (n, s) in keep.iter().enumerate() {
         net.check_open("https://leafly.com/").map_err(|e| e.to_string())?;
@@ -1178,6 +1198,14 @@ fn save_text(v: &serde_json::Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stable_windows() {
+        assert_eq!(stable_hours(0), 0.0);
+        assert_eq!(stable_hours(9), 0.0);
+        assert_eq!(stable_hours(10), 24.0);
+        assert_eq!(stable_hours(30), 48.0);
+    }
 
     #[test]
     fn spread() {
