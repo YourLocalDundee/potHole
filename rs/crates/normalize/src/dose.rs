@@ -1,6 +1,9 @@
 //! The THC in an edible's or drink's package, read from its name (Joseph, 2026-11-12: names like "100mg | 10ct" say
 //! what the package holds, while sources' THC numbers for edibles are often one piece's, a percent, or wrong).
 
+/// The most THC one piece is taken to hold; a larger "each" is read as the package's.
+const MAX_PIECE_MG: f64 = 100.0;
+
 /// One "N mg" in a name: the number, and whether it's one piece's ("10mg each", "10mg/ea", "per piece").
 fn mg_mentions(name: &str) -> Vec<(f64, bool)> {
     let lower = name.to_ascii_lowercase();
@@ -22,8 +25,9 @@ fn mg_mentions(name: &str) -> Vec<(f64, bool)> {
                 if let Ok(n) = num.parse::<f64>() {
                     let rest = lower[j + 2..].trim_start_matches(['s', ' ', '/']);
                     let each = ["each", "ea", "per ", "a piece", "piece", "pc", "serving", "dose"].iter().any(|w| rest.starts_with(w));
+                    // No piece holds over 100 mg: "2000mg/ea" on a 20-pack is the package's (menus mislabel it).
                     if n > 0.0 && n <= 10_000.0 {
-                        out.push((n, each));
+                        out.push((n, each && n <= MAX_PIECE_MG));
                     }
                 }
             }
@@ -98,6 +102,8 @@ mod tests {
         assert_eq!(package_mg("Blue Dream 3.5g"), None);
         assert_eq!(package_mg("2mg"), Some(2.0));
         assert_eq!(package_mg("CBD 1000mg Tincture"), Some(1000.0));
+        assert_eq!(package_mg("Green Apple Gummies | 20pk | 2000mg/ea"), Some(2000.0));
+        assert_eq!(package_mg("Smokiez | Sour Watermelon 20mg THC - 2pk"), Some(20.0));
     }
 
     #[test]

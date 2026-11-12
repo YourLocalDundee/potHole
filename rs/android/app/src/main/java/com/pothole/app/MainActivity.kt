@@ -678,7 +678,8 @@ class MainActivity : Activity() {
         found.onSuccess { f ->
             shown = f.rows
             val sq = if (f.squareMiles.isNaN()) "" else String.format(Locale.US, ", %,.0f sq mi", f.squareMiles)
-            status.text = String.format(Locale.US, "%,d offers at %d stores%s: search %.0f ms, %d ms in all", f.offers, f.stores, sq, f.ms, ms) +
+            status.text = String.format(Locale.US, "%,d offers at %d stores%s", f.offers, f.stores, sq) +
+                (if (Search.times(this)) String.format(Locale.US, ": search %.0f ms, %d ms in all", f.ms, ms) else "") +
                 f.warnings.joinToString("") { "\n⚠ $it" }
             rows.addAll(f.rows.map(::card))
             showPins(f.pins)
@@ -733,6 +734,11 @@ class MainActivity : Activity() {
             val label = if (c.count >= 0) String.format(Locale.US, "%s %,d", c.label.ifEmpty { c.value }, c.count) else c.label.ifEmpty { c.value }
             typeRow.addView(pill(label, c.value == chosenType) {
                 chosenType = c.value
+                // Edibles and drinks compare by THC, not weight: their sort follows the type.
+                val dose = c.value == "Edibles" || c.value == "Drinks"
+                if (dose && sortKey == "") sortKey = "price_per_100mg_thc"
+                if (!dose && sortKey == "price_per_100mg_thc") sortKey = ""
+                showSorts()
                 showTypes(choices)
                 if (resultsList.visibility == View.VISIBLE) search()
             }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 0, dp(6), 0) })
