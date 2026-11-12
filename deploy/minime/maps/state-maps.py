@@ -37,7 +37,9 @@ def tool():
     os.remove(tgz)
 
 def newest_build():
-    with urllib.request.urlopen("https://build-metadata.protomaps.dev/builds.json") as r:
+    # Its host refuses Python's default user agent.
+    req = urllib.request.Request("https://build-metadata.protomaps.dev/builds.json", headers={"User-Agent": "potHole map builder"})
+    with urllib.request.urlopen(req) as r:
         builds = json.load(r)
     return "https://build.protomaps.com/" + builds[-1]["key"]
 
