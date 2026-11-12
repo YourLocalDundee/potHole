@@ -743,7 +743,7 @@ Notes repeating `listed as "Pal's" and as "Pal's Association" (registry); listed
   the stopped `pothole-parity-db`; old images (`pothole-fetcherd` tags other than `fb414d0` and `673535a`,
   `pothole-server:bun` and `:node`, `postgis:16-3.4`); the Docker build cache (45 GB, rebuilt as needed).
   `custom-robo-arch:*` (13 GB, not potHole) left alone.
-- **Disk: 91% (44 GB free) to 51% (219 GB free)**, lower once the last copies finish compressing. Left from stage 5's
+- **Disk: 91% (44 GB free) to 43% (254 GB free).** The 5 backups are 13.6 GB in all (2.7 to 2.8 GB each, from 70 GB). Left from stage 5's
   list: `lmdb-ok-only-2026-11-06` (10 GB, the cutover's way back) and `pothole-rs-target` (21 GB, Rust build cache).
 
 **Next, in order:** the Postgres repair and the website redeploy above; then stage 1 step 4 on his phone
