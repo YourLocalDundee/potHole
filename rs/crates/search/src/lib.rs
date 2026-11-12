@@ -112,6 +112,8 @@ pub struct Filters {
     pub infused: Option<String>,
     pub min_thc_pct: Option<f64>,
     pub max_price: Option<f64>,
+    /// Prices under this aren't offers (the phone sets $1: some menus list placeholder items at $0.01).
+    pub min_price: Option<f64>,
     pub max_price_per_g: Option<f64>,
     pub on_sale_only: Option<bool>,
     pub license: Option<String>,
@@ -876,7 +878,7 @@ fn run(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dyn Roads>, hi
                         continue;
                     }
                 }
-                if fl.max_price.is_some_and(|m| price > m) {
+                if fl.max_price.is_some_and(|m| price > m) || fl.min_price.is_some_and(|m| price < m) {
                     continue;
                 }
                 if let Some(m) = fl.max_price_per_g

@@ -236,6 +236,8 @@ impl Phone {
             };
             filters.insert(name, value);
         }
+        // Placeholder prices ($0.01 and the like) aren't offers: they'd top every "cheapest" list.
+        filters.entry("minPrice").or_insert(serde_json::json!(1.0));
         let (minutes, drive) = if r.at_end() { (0.0, false) } else { (r.f64()?, r.u8()? == 1) };
         // Settings' "Show search step times" (a saved search from before it has none).
         let times = !r.at_end() && r.u8()? == 1;
