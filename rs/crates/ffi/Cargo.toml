@@ -21,6 +21,9 @@ serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 zstd = "0.13"
 memmap2 = "0.9"
 sha2 = "0.10"
+
+# iOS calls the C functions in c_api; JNI is for Android (and host builds, where it is only compiled).
+[target.'cfg(not(target_os = "ios"))'.dependencies]
 jni = "0.21"
 
 [dev-dependencies]
@@ -28,5 +31,6 @@ tempfile = "3"
 rkyv = "0.8"
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+# cdylib: libpothole.so for Android; staticlib: libpothole.a for the iOS app; rlib: tests.
+crate-type = ["cdylib", "staticlib", "rlib"]
 name = "pothole"

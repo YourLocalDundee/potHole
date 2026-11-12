@@ -61,3 +61,8 @@ next-env.d.ts
 # raw downloads of the sources' pages (testdata/out keeps the processed files) and database dumps
 /testdata/raw/
 *.dump
+
+# iOS build output (the workflow makes it)
+/ios/build/
+/ios/potHole.xcodeproj/
+/ios/potHole/Info.plist

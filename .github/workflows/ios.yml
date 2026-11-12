@@ -1,0 +1,58 @@
+# Builds the iPhone app on GitHub's macOS machines (no Mac needed): the Rust core for iOS, then the app, unsigned.
+# The .ipa it leaves is signed on the person's own phone by AltStore or SideStore with a free Apple ID (sideloaded,
+# no App Store and no paid developer account). Run by hand (Actions > iOS > Run workflow, or `gh workflow run ios.yml`),
+# since macOS minutes count ten times against the free allowance.
+name: iOS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust for iOS
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rs
+          key: ios
+
+      - name: Build the Rust core (libpothole.a)
+        working-directory: rs
+        env:
+          IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        run: |
+          export LIBCLANG_PATH="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          cargo build --profile phone --target aarch64-apple-ios -p ffi
+          mkdir -p ../ios/build/rust
+          cp target/aarch64-apple-ios/phone/libpothole.a ../ios/build/rust/
+          ls -la ../ios/build/rust
+
+      - name: Generate the Xcode project
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build the app, unsigned
+        working-directory: ios
+        run: |
+          xcodebuild -project potHole.xcodeproj -scheme potHole -configuration Release -sdk iphoneos \
+            -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          mkdir -p build/ipa/Payload
+          cp -R build/dd/Build/Products/Release-iphoneos/potHole.app build/ipa/Payload/
+          cd build/ipa && zip -qry ../potHole.ipa Payload
+          ls -la ../potHole.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: potHole-ipa
+          path: ios/build/potHole.ipa
+          retention-days: 30
