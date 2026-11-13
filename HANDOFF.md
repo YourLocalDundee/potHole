@@ -120,7 +120,7 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 - **Working notes:** deploys and deletions on minime need Joseph's explicit go-ahead in the chat (the session's
   permission check refuses them otherwise). Windows cargo: `rs\cargo-win.cmd` (MSVC 14.52; clear
   `target/debug/build/btls-sys-*` if CMake points at an old one). Running `assembleNextRelease` and `bundlePlayRelease`
-  in one Gradle call empties the APK folder: run them separately. Local commits after 2c1dc2b aren't pushed.
+  in one Gradle call empties the APK folder: run them separately. The 2026-11-12 commits are local, not pushed to GitHub.
 
 **2026-11-12, deployed (Joseph: "complete it all"; later the same day maps and roads for all 51, app 0.5.3 on the download page):** fetcherd and packd on `pothole-fetcherd:b7c08be` with
 `POTHOLE_CHECKIN=0.0.0.0:8391` (rollback image fb414d0); Caddy's `handle /checkin` to 10.10.10.10:8391 (backup
