@@ -102,6 +102,26 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 
 ## Next session: where things stand
 
+**Paused 2026-11-12 (Joseph: "doc and save for now").** Read the three 2026-11-12 entries below first. In short:
+- **Live:** fetcherd/packd `pothole-fetcherd:b7c08be` (one source per store, stable menus asked less, $1 minimum,
+  check-ins at `https://pothole.minijoe.dev/checkin`, fast fill for new pins); maps (`states/maps/`, 51 + index.json)
+  and roads (`states/roads/`, 51) for every state; app **0.5.3** on the download page (new Search screen, edible
+  numbers from names, any state's map in Settings).
+- **Next, in order:**
+  1. Joseph installs 0.5.3 and sets his ZIP; check `demand` has his cells (a check-in landed), then
+     `bash deploy/minime/deploy-rs.sh --no-build b7c08be --env POTHOLE_DEMAND=on` (with POTHOLE_CHECKIN kept, the
+     script keeps existing env).
+  2. His phone's search times (Settings > "Show search step times") decide A8 / format 8.
+  3. Deletions he still has to run himself (refused as irreversible): the 10.2 GB `lmdb-ok-only-2026-11-06`,
+     image `pothole-fetcherd:673535a`, volume `rs-cargo-registry`.
+  4. Stage 6: his Cloudflare account, then `deploy/minime/r2/publish.sh setup ...` and a build with POTHOLE_HOSTED_URL.
+  5. His calls: D1/D4 (drop or move "Refresh from the sources myself"), stage 8 (ad network, where accounts live).
+  6. Worth a look: low $/100mg rows that look real (Kush Drops 1000mg $2.25 at 8 stores), snacks stores list as edibles.
+- **Working notes:** deploys and deletions on minime need Joseph's explicit go-ahead in the chat (the session's
+  permission check refuses them otherwise). Windows cargo: `rs\cargo-win.cmd` (MSVC 14.52; clear
+  `target/debug/build/btls-sys-*` if CMake points at an old one). Running `assembleNextRelease` and `bundlePlayRelease`
+  in one Gradle call empties the APK folder: run them separately. Local commits after 2c1dc2b aren't pushed.
+
 **2026-11-12, deployed (Joseph: "complete it all"; later the same day maps and roads for all 51, app 0.5.3 on the download page):** fetcherd and packd on `pothole-fetcherd:b7c08be` with
 `POTHOLE_CHECKIN=0.0.0.0:8391` (rollback image fb414d0); Caddy's `handle /checkin` to 10.10.10.10:8391 (backup
 `Caddyfile.bak-20261112-checkin`), checked from outside; the map with no signal for all 40 states with files
