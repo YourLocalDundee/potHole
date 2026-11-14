@@ -108,7 +108,12 @@ async fn main() {
     }
     tokio::spawn(housekeeping(app.clone()));
     if let Ok(addr) = std::env::var("POTHOLE_CHECKIN") {
-        tokio::spawn(checkin::serve(app.clone(), addr));
+        // Its own thread, like the status page: on the shared runtime a worker busy with a save can hold the accept
+        // loop (tokio's LIFO slot isn't stolen), and phones' check-ins queued unanswered.
+        let app = app.clone();
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(checkin::serve(app, addr))
+        });
     }
     // Trying it on a few areas (POTHOLE_AREAS) or with the schedule off: no checks against live menus elsewhere.
     if app.schedule_on && app.only.is_none() {
