@@ -126,7 +126,14 @@ pub struct Dbs {
     string_ids: Db,
     meta: Db,
     menu_hashes: Db,
+    /// Old per-cell rows (cell, kind, profile -> time); converted to the three below on open, then left empty.
     demand: Db,
+    /// Refresh by demand: how many phone areas (homes and pins) touch each cell: cell key -> u32.
+    demand_counts: Db,
+    /// One record per phone: profile -> `DemandProfile`.
+    demand_profiles: Db,
+    /// The phones by when they last checked in: (time, profile) -> (), so expiry reads only the expired.
+    demand_time: Db,
 }
 
 /// Room for a few more tables; LMDB only reserves slots for them.
@@ -273,6 +280,172 @@ pub enum DemandKind {
 /// The miles around a searched pin kept in demand.
 pub const PIN_MILES: f64 = 25.0;
 
+/// A phone's demand: its home area and up to a few searched pins, with when each was last checked in for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DemandProfile {
+    /// (lat, lon, miles).
+    pub home: Option<(f64, f64, f64)>,
+    /// (lat, lon, last checked in for, ms).
+    pub pins: Vec<(f64, f64, i64)>,
+    /// The phone's last check-in, ms.
+    pub last: i64,
+}
+
+impl DemandProfile {
+    /// The cells its areas cover, each once (counts go up and down by this same list).
+    pub fn cells(&self) -> Vec<(i16, i16)> {
+        let mut out = Vec::new();
+        if let Some((lat, lon, miles)) = self.home {
+            out.extend(demand_cells_around(lat, lon, miles));
+        }
+        for &(lat, lon, _) in &self.pins {
+            out.extend(demand_cells_around(lat, lon, PIN_MILES));
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let mut v = self.last.to_be_bytes().to_vec();
+        match self.home {
+            Some((a, b, m)) => {
+                v.push(1);
+                for x in [a, b, m] {
+                    v.extend_from_slice(&x.to_be_bytes());
+                }
+            }
+            None => v.push(0),
+        }
+        let pins = &self.pins[..self.pins.len().min(255)];
+        v.push(pins.len() as u8);
+        for &(a, b, t) in pins {
+            v.extend_from_slice(&a.to_be_bytes());
+            v.extend_from_slice(&b.to_be_bytes());
+            v.extend_from_slice(&t.to_be_bytes());
+        }
+        v
+    }
+
+    fn decode(v: &[u8]) -> Option<DemandProfile> {
+        let f = |i: usize| -> Option<[u8; 8]> { v.get(i..i + 8)?.try_into().ok() };
+        let last = i64::from_be_bytes(f(0)?);
+        let mut i = 9;
+        let home = match *v.get(8)? {
+            1 => {
+                i = 33;
+                Some((f64::from_be_bytes(f(9)?), f64::from_be_bytes(f(17)?), f64::from_be_bytes(f(25)?)))
+            }
+            _ => None,
+        };
+        let n = *v.get(i)? as usize;
+        i += 1;
+        let mut pins = Vec::with_capacity(n);
+        for _ in 0..n {
+            pins.push((f64::from_be_bytes(f(i)?), f64::from_be_bytes(f(i + 8)?), i64::from_be_bytes(f(i + 16)?)));
+            i += 24;
+        }
+        Some(DemandProfile { home, pins, last })
+    }
+}
+
+fn cell_of_key(k: &[u8]) -> (i16, i16) {
+    ((u16::from_be_bytes([k[0], k[1]]) ^ 0x8000) as i16, (u16::from_be_bytes([k[2], k[3]]) ^ 0x8000) as i16)
+}
+
+fn demand_time_key(at: i64, profile: &str) -> Vec<u8> {
+    let mut k = at.to_be_bytes().to_vec();
+    k.extend_from_slice(profile.as_bytes());
+    k
+}
+
+fn add_demand_count(txn: &mut RwTxn<'_>, dbs: &Dbs, cell: (i16, i16), by: i64) -> Result<()> {
+    let k = cell_key(cell);
+    let n = dbs.demand_counts.get(txn, &k)?.and_then(|v| v.try_into().ok()).map_or(0, u32::from_be_bytes) as i64;
+    let n = (n + by).max(0);
+    if n == 0 {
+        dbs.demand_counts.delete(txn, &k)?;
+    } else {
+        dbs.demand_counts.put(txn, &k, &(n as u32).to_be_bytes())?;
+    }
+    Ok(())
+}
+
+fn set_demand_profile(txn: &mut RwTxn<'_>, dbs: &Dbs, profile: &str, new: Option<&DemandProfile>) -> Result<()> {
+    let old = dbs.demand_profiles.get(txn, profile.as_bytes())?.and_then(DemandProfile::decode);
+    if let Some(old) = old {
+        for cell in old.cells() {
+            add_demand_count(txn, dbs, cell, -1)?;
+        }
+        dbs.demand_time.delete(txn, &demand_time_key(old.last, profile))?;
+    }
+    match new {
+        Some(p) => {
+            for cell in p.cells() {
+                add_demand_count(txn, dbs, cell, 1)?;
+            }
+            dbs.demand_profiles.put(txn, profile.as_bytes(), &p.encode())?;
+            dbs.demand_time.put(txn, &demand_time_key(p.last, profile), &[])?;
+        }
+        None => {
+            dbs.demand_profiles.delete(txn, profile.as_bytes())?;
+        }
+    }
+    Ok(())
+}
+
+/// The old demand table kept a row per (cell, kind, phone). Each phone becomes one record: its home is the middle of
+/// its home cells with the miles they spanned, each pin its cell's middle. Runs on every open; once converted the old
+/// table is empty and this reads nothing.
+fn convert_old_demand(txn: &mut RwTxn<'_>, dbs: &Dbs) -> Result<()> {
+    use std::collections::BTreeMap;
+    let mut homes: BTreeMap<String, (Vec<(i16, i16)>, i64)> = BTreeMap::new();
+    let mut pins: BTreeMap<String, Vec<((i16, i16), i64)>> = BTreeMap::new();
+    for kv in dbs.demand.iter(txn)? {
+        let (k, v) = kv?;
+        if k.len() <= 5 {
+            continue;
+        }
+        let cell = cell_of_key(k);
+        let at = v.try_into().map(i64::from_be_bytes).unwrap_or(0);
+        let profile = String::from_utf8_lossy(&k[5..]).into_owned();
+        if k[4] == DemandKind::Home as u8 {
+            let e = homes.entry(profile).or_default();
+            e.0.push(cell);
+            e.1 = e.1.max(at);
+        } else {
+            pins.entry(profile).or_default().push((cell, at));
+        }
+    }
+    if homes.is_empty() && pins.is_empty() {
+        return Ok(());
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    let since = now - DEMAND_DAYS * 86_400_000;
+    let profiles: std::collections::BTreeSet<String> = homes.keys().chain(pins.keys()).cloned().collect();
+    for profile in profiles {
+        let mut p = DemandProfile::default();
+        if let Some((cells, at)) = homes.get(&profile).filter(|(_, at)| *at >= since) {
+            let (s, n) = (cells.iter().map(|c| c.0).min().unwrap(), cells.iter().map(|c| c.0).max().unwrap());
+            let (w, e) = (cells.iter().map(|c| c.1).min().unwrap(), cells.iter().map(|c| c.1).max().unwrap());
+            let lat = ((s + n) as f64 / 2.0 + 0.5) * DEMAND_CELL;
+            let lon = ((w + e) as f64 / 2.0 + 0.5) * DEMAND_CELL;
+            let miles = ((n - s) as f64 * DEMAND_CELL * 69.0 / 2.0).max(1.0);
+            p.home = Some((lat, lon, miles));
+            p.last = p.last.max(*at);
+        }
+        for &(cell, at) in pins.get(&profile).into_iter().flatten().filter(|(_, at)| *at >= since) {
+            p.pins.push(((cell.0 as f64 + 0.5) * DEMAND_CELL, (cell.1 as f64 + 0.5) * DEMAND_CELL, at));
+            p.last = p.last.max(at);
+        }
+        if p.home.is_some() || !p.pins.is_empty() {
+            set_demand_profile(txn, dbs, &profile, Some(&p))?;
+        }
+    }
+    dbs.demand.clear(txn)?;
+    Ok(())
+}
+
 /// Refresh by demand is on (fetcherd's POTHOLE_DEMAND=on). Off until phones check in, or every store outside the first
 /// few home areas would go two weeks between menus.
 pub fn demand_on() -> bool {
@@ -405,12 +578,16 @@ impl Store {
             meta: db("meta")?,
             menu_hashes: db("menu_hashes")?,
             demand: db("demand")?,
+            demand_counts: db("demand_counts")?,
+            demand_profiles: db("demand_profiles")?,
+            demand_time: db("demand_time")?,
         };
         let version = match dbs.meta.get(&wtxn, b"format_version")? {
             None => FORMAT_VERSION,
             Some(v) => u32::from_be_bytes(v.try_into().map_err(|_| Error::Value("a bad store format".into()))?),
         };
         upgrade(&mut wtxn, &dbs, version, UPGRADES)?;
+        convert_old_demand(&mut wtxn, &dbs)?;
         wtxn.commit()?;
         Ok(Store { env, dbs })
     }
@@ -862,37 +1039,27 @@ pub trait View {
         }))
     }
 
-    /// Every cell some phone checked in for since `since` (home areas and pins alike).
-    fn demand_cells(&self, since: Time) -> Result<std::collections::HashSet<(i16, i16)>> {
+    /// Every cell some phone's home or searched pin covers. Expired phones are taken out at check-in
+    /// (`Writer::expire_demand`), so this reads one row per wanted cell, however many phones there are.
+    fn demand_cells(&self) -> Result<std::collections::HashSet<(i16, i16)>> {
         let mut out = std::collections::HashSet::new();
-        for kv in self.dbs().demand.iter(self.txn())? {
-            let (k, v) = kv?;
-            let at = v.try_into().map(i64::from_be_bytes).unwrap_or(0);
-            if at >= since.0 && k.len() >= 5 {
-                let a = (u16::from_be_bytes([k[0], k[1]]) ^ 0x8000) as i16;
-                let b = (u16::from_be_bytes([k[2], k[3]]) ^ 0x8000) as i16;
-                out.insert((a, b));
-                // A pin is kept as its own cell; the 25 miles around it are wanted too.
-                if k[4] == DemandKind::Pin as u8 {
-                    let (lat, lon) = ((a as f64 + 0.5) * DEMAND_CELL, (b as f64 + 0.5) * DEMAND_CELL);
-                    out.extend(demand_cells_around(lat, lon, PIN_MILES));
-                }
+        for kv in self.dbs().demand_counts.iter(self.txn())? {
+            let (k, _) = kv?;
+            if k.len() == 4 {
+                out.insert(cell_of_key(k));
             }
         }
         Ok(out)
     }
 
-    /// The distinct pins (by cell) a phone checked in for since `since`.
-    fn demand_pins_of(&self, profile: &str, since: Time) -> Result<usize> {
-        let mut n = 0;
-        for kv in self.dbs().demand.iter(self.txn())? {
-            let (k, v) = kv?;
-            let at = v.try_into().map(i64::from_be_bytes).unwrap_or(0);
-            if at >= since.0 && k.len() > 5 && k[4] == DemandKind::Pin as u8 && &k[5..] == profile.as_bytes() {
-                n += 1;
-            }
-        }
-        Ok(n)
+    /// Whether some phone's area covers `cell`.
+    fn demand_wanted(&self, cell: (i16, i16)) -> Result<bool> {
+        Ok(self.dbs().demand_counts.get(self.txn(), &cell_key(cell))?.is_some())
+    }
+
+    /// A phone's home and pins, as its last check-in left them.
+    fn demand_profile(&self, profile: &str) -> Result<Option<DemandProfile>> {
+        Ok(self.dbs().demand_profiles.get(self.txn(), profile.as_bytes())?.and_then(DemandProfile::decode))
     }
 
     /// When someone last searched in a state.
@@ -1267,32 +1434,27 @@ impl Writer<'_> {
         Ok(())
     }
 
-    /// A phone's check-in for a cell.
-    pub fn put_demand(&mut self, cell: (i16, i16), kind: DemandKind, profile: &str, at: Time) -> Result<()> {
-        let mut k = cell_key(cell).to_vec();
-        k.push(kind as u8);
-        k.extend_from_slice(profile.as_bytes());
-        self.dbs.demand.put(&mut self.txn, &k, &at.0.to_be_bytes())?;
-        Ok(())
+    /// Replaces a phone's demand record (`None` removes it), moving the cell counts from its old areas to its new
+    /// ones. The work is this one phone's areas, never the table's.
+    pub fn set_demand_profile(&mut self, profile: &str, new: Option<&DemandProfile>) -> Result<()> {
+        set_demand_profile(&mut self.txn, &self.dbs, profile, new)
     }
 
-    /// Drops a phone's cells of one kind (its old home area when it moves), and every cell older than `before`.
-    pub fn clear_demand(&mut self, kind: DemandKind, profile: &str, before: Time) -> Result<()> {
-        let gone: Vec<Vec<u8>> = self
-            .dbs
-            .demand
-            .iter(&self.txn)?
-            .filter_map(|kv| kv.ok())
-            .filter(|(k, v)| {
-                let at = (*v).try_into().map(i64::from_be_bytes).unwrap_or(0);
-                at < before.0 || (k.len() > 5 && k[4] == kind as u8 && &k[5..] == profile.as_bytes())
-            })
-            .map(|(k, _)| k.to_vec())
-            .collect();
-        for k in gone {
-            self.dbs.demand.delete(&mut self.txn, &k)?;
+    /// Drops the phones that haven't checked in since `before`, at most `limit` of them, oldest first (it reads only
+    /// those). Returns how many went.
+    pub fn expire_demand(&mut self, before: Time, limit: usize) -> Result<usize> {
+        let mut gone = Vec::new();
+        for kv in self.dbs.demand_time.iter(&self.txn)? {
+            let (k, _) = kv?;
+            if gone.len() >= limit || k.len() < 8 || i64::from_be_bytes(k[..8].try_into().unwrap()) >= before.0 {
+                break;
+            }
+            gone.push(String::from_utf8_lossy(&k[8..]).into_owned());
         }
-        Ok(())
+        for p in &gone {
+            self.set_demand_profile(p, None)?;
+        }
+        Ok(gone.len())
     }
 
     pub fn put_state_use(&mut self, st: State, at: Time) -> Result<()> {
@@ -1433,6 +1595,38 @@ impl View for Reader<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn old_demand_rows_convert_on_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+        {
+            let store = Store::open(dir.path(), 16 << 20).unwrap();
+            let mut w = store.write().unwrap();
+            let old = |cell: (i16, i16), kind: DemandKind, at: i64| {
+                let mut k = cell_key(cell).to_vec();
+                k.push(kind as u8);
+                k.extend_from_slice(b"old-phone-1");
+                (k, at.to_be_bytes())
+            };
+            for cell in demand_cells_around(36.15, -95.99, 10.0) {
+                let (k, v) = old(cell, DemandKind::Home, now);
+                w.dbs.demand.put(&mut w.txn, &k, &v).unwrap();
+            }
+            let (k, v) = old(demand_cell(35.0, -97.0), DemandKind::Pin, now);
+            w.dbs.demand.put(&mut w.txn, &k, &v).unwrap();
+            w.commit().unwrap();
+        }
+        let store = Store::open(dir.path(), 16 << 20).unwrap();
+        let r = store.read().unwrap();
+        let p = r.demand_profile("old-phone-1").unwrap().unwrap();
+        assert!(p.home.is_some());
+        assert_eq!(p.pins.len(), 1);
+        let cells = r.demand_cells().unwrap();
+        assert!(cells.contains(&demand_cell(36.15, -95.99)));
+        assert!(cells.contains(&demand_cell(35.0, -97.0)));
+        assert_eq!(r.dbs.demand.len(&r.txn).unwrap(), 0);
+    }
+
     use super::*;
     use model::{ProductType, Time};
 
