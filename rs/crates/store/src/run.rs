@@ -142,7 +142,7 @@ fn stable_hours(unchanged: u32) -> f64 {
 fn got_recently(v: &impl View, source: Source, hours: Option<f64>, stable: bool, now: Time) -> StoreResult<HashMap<String, i64>> {
     let Some(hours) = hours.filter(|h| *h > 0.0) else { return Ok(HashMap::new()) };
     // Refresh by demand (POTHOLE_DEMAND=on): stores outside every cell a phone checked in for wait two weeks.
-    let wanted = if stable && crate::demand_on() {
+    let wanted = if stable && crate::demand_on() && v.demand_any()? {
         Some(v.demand_cells()?)
     } else {
         None

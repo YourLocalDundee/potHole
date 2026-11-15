@@ -1052,6 +1052,13 @@ pub trait View {
         Ok(out)
     }
 
+    /// Whether any phone has an area at all. With none, refresh by demand has nothing to go on and every area
+    /// refreshes as if it were off (2026-11-15: with check-ins not yet arriving, it left every Oklahoma menu waiting
+    /// two weeks).
+    fn demand_any(&self) -> Result<bool> {
+        Ok(self.dbs().demand_counts.first(self.txn())?.is_some())
+    }
+
     /// Whether some phone's area covers `cell`.
     fn demand_wanted(&self, cell: (i16, i16)) -> Result<bool> {
         Ok(self.dbs().demand_counts.get(self.txn(), &cell_key(cell))?.is_some())
@@ -1595,6 +1602,22 @@ impl View for Reader<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn demand_any_only_with_a_phone() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), 16 << 20).unwrap();
+        assert!(!store.read().unwrap().demand_any().unwrap());
+        let mut w = store.write().unwrap();
+        let p = DemandProfile { home: Some((36.15, -95.99, 10.0)), pins: vec![], last: 1 };
+        w.set_demand_profile("phone-one", Some(&p)).unwrap();
+        w.commit().unwrap();
+        assert!(store.read().unwrap().demand_any().unwrap());
+        let mut w = store.write().unwrap();
+        w.set_demand_profile("phone-one", None).unwrap();
+        w.commit().unwrap();
+        assert!(!store.read().unwrap().demand_any().unwrap());
+    }
+
     #[test]
     fn old_demand_rows_convert_on_open() {
         let dir = tempfile::tempdir().unwrap();
