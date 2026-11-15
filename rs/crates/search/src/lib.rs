@@ -1467,13 +1467,37 @@ pub fn suggest(f: &ArchivedStateFile, typed: &str, limit: usize) -> Vec<String> 
     };
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
-    for (t, _) in pick(&brands).into_iter().take(3).chain(pick(&names)) {
+    // Product names come without their size and pack count ("3.5g | Blue Dream" -> "Blue Dream"), since the
+    // search matches every size anyway; a name that's nothing but a size keeps it.
+    let bare = |t: String| {
+        let p = normalize::products::split_name(&unhyphen_counts(&t), None, None).product;
+        if !p.is_empty() && fits(&p) { p } else { t }
+    };
+    let names = pick(&names).into_iter().map(|(t, n)| (bare(t), n));
+    for (t, _) in pick(&brands).into_iter().take(3).chain(names) {
         if out.len() >= limit {
             break;
         }
         if seen.insert(t.to_lowercase()) {
             out.push(t);
         }
+    }
+    out
+}
+
+/// "10-Pack" -> "10 Pack" (and -pk, -ct, -count), so the name splitter takes the count off a suggestion too.
+fn unhyphen_counts(t: &str) -> String {
+    let b = t.as_bytes();
+    let mut out = String::with_capacity(t.len());
+    for (i, c) in t.char_indices() {
+        if c == '-' && i > 0 && b[i - 1].is_ascii_digit() {
+            let rest = t[i + 1..].to_ascii_lowercase();
+            if ["pack", "pk", "ct", "count"].iter().any(|w| rest.starts_with(w)) {
+                out.push(' ');
+                continue;
+            }
+        }
+        out.push(c);
     }
     out
 }
@@ -1558,6 +1582,12 @@ pub fn store_page(f: &ArchivedStateFile, store_id: u32, now: i64) -> Option<Valu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn counts_lose_their_hyphen() {
+        assert_eq!(super::unhyphen_counts("10-Pack Diamond Infused Pre-roll"), "10 Pack Diamond Infused Pre-roll");
+        assert_eq!(super::unhyphen_counts("Pre-roll 2-in-1"), "Pre-roll 2-in-1");
+    }
+
     use super::*;
 
     #[test]

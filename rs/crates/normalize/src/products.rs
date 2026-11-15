@@ -364,3 +364,19 @@ pub fn product_key(name: &str, brand: Option<&str>, product_type: &str, thc_mg: 
     };
     format!("{}|{}|{product_type}{dose}", squash_brand(key_brand), unique.join(" "))
 }
+
+#[cfg(test)]
+mod suggest_names {
+    #[test]
+    fn sizes_come_off_product_names() {
+        for (name, want) in [
+            ("3.5g | Blue Dream", "Blue Dream"),
+            ("1g - Wedding Cake Live Resin Cart", "Wedding Cake Live Resin Cart"),
+            ("Gelato 28g", "Gelato"),
+            ("10 Pack Diamond Infused Pre-roll", "Diamond Infused Pre-roll"),
+            ("5pk Pre-Roll Sour Diesel (2.5g)", "Pre-roll Sour Diesel"),
+        ] {
+            assert_eq!(super::split_name(name, None, None).product, want, "{name}");
+        }
+    }
+}

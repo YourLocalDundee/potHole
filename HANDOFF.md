@@ -125,6 +125,11 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
   Call / Website / Navigate, license and services, deals, each source's listing with "Check the menu yourself" and
   when its menu was read, flags, recent changes; from a result's menu and a map pin's. Suggestions under the "What?"
   box (`search::suggest`). Cart's fields labelled; Reports' section titles as headings (`# ` lines in `Ui.Lines`).
+- **App 0.5.6 (on the download page):** suggestions show product names without their size or pack count
+  ("3.5g | Blue Dream" and "10-Pack ..." come up bare; `search::suggest` runs them through `split_name`). **Build
+  note:** cargo-ndk once left the old `libpothole.so` in `jniLibs` (the folders had a future timestamp); check the
+  `.so` times after `build.sh`, or copy from `rs/target/<triple>/phone/` and run `assembleNextRelease` on its own
+  (with `bundlePlayRelease` in the same gradle call it made one unsplit APK).
 - **Checked against the old website's FEATURES.md "Done" list** (Joseph: "finish building everything"): the product
   page, deal reasons, typical price, trust notes, drawing, trip planning, alerts, reports and trackers are in the app;
   the store page and suggestions were the missing ones. Self-crossing shapes are resolved, not refused.
