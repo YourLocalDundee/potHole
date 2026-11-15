@@ -29,6 +29,9 @@ use store::{schedule, Store, View};
 const LOOK_EVERY: Duration = Duration::from_secs(60);
 /// A state is packed at most this often, however many of its areas finish.
 const MIN_GAP_MS: i64 = 30 * 60_000;
+/// A state whose areas keep running back to back (a busy state, or catching up after an outage) is packed anyway once
+/// its last file is this old and something finished since: phones mustn't wait for a quiet moment that may not come.
+const MAX_WAIT_MS: i64 = 2 * 3_600_000;
 /// The zstd level of the full files.
 const LEVEL: i32 = 19;
 /// The full files' long-distance window: 2^26 = 64 MB. On Oklahoma's 145 MB file (2026-11-07, zstd 1.5.7 at 19) it
@@ -154,7 +157,8 @@ fn states(store: &Store, only: Option<&[State]>) -> Result<Vec<State>, String> {
     Ok(State::all().filter(|st| only.is_none_or(|l| l.contains(st))).filter(|st| r.stores_in(*st).is_ok_and(|s| !s.is_empty())).collect())
 }
 
-/// Whether a state wants a new file: one of its areas finished since the last file, none of them is still running,
+/// Whether a state wants a new file: one of its areas finished since the last file, none of them is still running
+/// (or the last file is `MAX_WAIT_MS` old),
 /// and the last file is at least `MIN_GAP_MS` old (a finished fast fill skips both). A state never packed is packed
 /// now. Gives the latest finish.
 fn due(store: &Store, st: State, last: Option<&Entry>) -> Result<Option<i64>, String> {
@@ -176,6 +180,9 @@ fn due(store: &Store, st: State, last: Option<&Entry>) -> Result<Option<i64>, St
     let built = store::save::parse_time(&last.built_at).map_or(0, |t| t.0);
     if now_ms() - built < MIN_GAP_MS {
         return Ok(None);
+    }
+    if now_ms() - built >= MAX_WAIT_MS {
+        return Ok(Some(latest));
     }
     let mut keys: HashSet<(Source, String)> = HashSet::new();
     for a in &areas {
