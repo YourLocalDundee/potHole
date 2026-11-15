@@ -49,7 +49,7 @@ class ReportsActivity : Activity() {
         val out = mutableListOf<String>()
         val where = r.text()
         val start = r.text()
-        out.add("PRICE TREND, $where${if (start.isEmpty()) ": no days worked out yet" else ", 100 on $start"}")
+        out.add("# Price trend, $where${if (start.isEmpty()) ": no days worked out yet" else ", 100 on $start"}")
         var allPoints: List<Pair<Double, Double>> = emptyList()
         repeat(r.u32()) {
             val name = r.text()
@@ -69,7 +69,7 @@ class ReportsActivity : Activity() {
         val medians = List(r.u32()) { listOf(r.text(), r.text(), r.f64(), r.f64(), r.u32(), r.u32()) }
         val compare = List(r.u32()) { listOf(r.text(), r.f64(), r.i64(), r.text(), r.f64(), r.u32(), r.u32()) }
         if (compare.isNotEmpty()) {
-            out.add("MEDIAN EIGHTH: POTHOLE AGAINST WEEDBUDDY (CC BY 4.0)")
+            out.add("# Median eighth: potHole against WeedBuddy (CC BY 4.0)")
             for (c in compare) {
                 out.add(String.format(Locale.US, "%s: ours %s from %,d prices at %d stores; WeedBuddy %s%s as of %s",
                     (c[0] as String).ifEmpty { "Whole state" }, Ui.money(c[4] as Double), c[5], c[6], Ui.money(c[1] as Double),
@@ -77,11 +77,11 @@ class ReportsActivity : Activity() {
             }
         }
         if (medians.isNotEmpty()) {
-            out.add("TYPICAL PRICE PER GRAM (median)")
+            out.add("# Typical price per gram (median)")
             var place = "?"
             for (m in medians) {
                 val city = (m[0] as String).ifEmpty { "Whole state" }
-                if (city != place) { out.add("· $city"); place = city }
+                if (city != place) { out.add("# $city"); place = city }
                 out.add(String.format(Locale.US, "    %s %s g: %s/g (%,d prices, %d stores)", m[1], m[2], Ui.money(m[3] as Double), m[4], m[5]))
             }
         }
@@ -97,13 +97,13 @@ class ReportsActivity : Activity() {
             }
         }
         val asOf = r.text()
-        out.add("STATE PROGRAMS (as of $asOf; laws change, check the state's own site)")
+        out.add("# State programs (as of $asOf; laws change, check the state's own site)")
         repeat(r.u32()) {
             val (code, name, program, note) = List(4) { r.text() }
             val stores = r.u32()
             out.add("$name ($code): $program${if (note.isEmpty()) "" else ", $note"}${if (stores > 0) String.format(Locale.US, " · %,d stores loaded", stores) else ""}")
         }
-        out.add("NEWEST STORE CHANGES")
+        out.add("# Newest store changes")
         repeat(r.u32()) {
             val (kind, detail) = r.text() to r.text()
             val at = r.i64()

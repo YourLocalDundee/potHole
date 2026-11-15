@@ -1437,6 +1437,125 @@ fn initcap(s: &str) -> String {
     out
 }
 
+/// Suggestions for the "What?" box as it's typed: brands, then product names, whose words start with every typed
+/// word, the ones on the most menus first, `limit` in all. Empty under two letters.
+pub fn suggest(f: &ArchivedStateFile, typed: &str, limit: usize) -> Vec<String> {
+    let want: Vec<String> = typed.to_lowercase().split_whitespace().map(str::to_owned).collect();
+    if want.iter().map(|w| w.chars().count()).sum::<usize>() < 2 {
+        return Vec::new();
+    }
+    let (it, strings) = (&f.items, &f.strings);
+    let mut brands: FxMap<u32, u32> = FxMap::default();
+    let mut names: FxMap<u32, u32> = FxMap::default();
+    for i in 0..it.id.len() {
+        *brands.entry(it.brand[i].to_native()).or_default() += 1;
+        *names.entry(it.name[i].to_native()).or_default() += 1;
+    }
+    let fits = |text: &str| {
+        let lower = text.to_lowercase();
+        let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        want.iter().all(|w| words.iter().any(|x| x.starts_with(w.as_str())))
+    };
+    let pick = |counts: &FxMap<u32, u32>| -> Vec<(String, u32)> {
+        let mut out: Vec<(String, u32)> = counts
+            .iter()
+            .filter(|(id, _)| **id != NONE)
+            .filter_map(|(id, n)| strings.opt(*id).filter(|t| !t.is_empty() && fits(t)).map(|t| (t.to_owned(), *n)))
+            .collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        out
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = Vec::new();
+    for (t, _) in pick(&brands).into_iter().take(3).chain(pick(&names)) {
+        if out.len() >= limit {
+            break;
+        }
+        if seen.insert(t.to_lowercase()) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// One store's page from a state file (the website's store panel): its address, phone, website, hours and whether
+/// it's open, license, services, flags, how each source lists it (with its menu link and when the menu was fetched),
+/// its live deals and its events of the last 60 days. None when the store isn't in the file.
+pub fn store_page(f: &ArchivedStateFile, store_id: u32, now: i64) -> Option<Value> {
+    let (s, strings) = (&f.stores, &f.strings);
+    let i = (0..s.id.len()).find(|&i| s.id[i].to_native() == store_id)?;
+    let run = |r: &pack::ArchivedRun| r.start.to_native() as usize..(r.start.to_native() + r.len.to_native()) as usize;
+    let hours = store_hours(f, i);
+    let tz = strings.opt(s.timezone[i].to_native());
+    let sources: Vec<Value> = f.listings[run(&s.listings[i])]
+        .iter()
+        .map(|l| json!({
+            "source": Source::from_code(l.source).map_or("", Source::text),
+            "name": strings.opt(l.name.to_native()),
+            "url": strings.opt(l.menu_url.to_native()),
+            "menuFetchedAt": iso(l.menu_fetched_at.to_native()),
+            "menuFetchedMs": l.menu_fetched_at.to_native(),
+            "menuStatus": strings.opt(l.menu_status.to_native()),
+            "menuNote": strings.opt(l.menu_note.to_native()),
+        }))
+        .collect();
+    let mut deals: Vec<&pack::ArchivedDeal> =
+        f.deals[run(&s.deals[i])].iter().filter(|d| d.ends_at.to_native() == NO_TIME || d.ends_at.to_native() > now).collect();
+    deals.sort_by(|a, b| strings.get(a.title.to_native()).cmp(strings.get(b.title.to_native())));
+    let deals: Vec<Value> = deals
+        .iter()
+        .map(|d| {
+            let elig: Vec<&str> = Eligibility::ALL.iter().filter(|e| d.eligibility.to_native() & (1 << (e.code() - 1)) != 0).map(|e| e.text()).collect();
+            let days: Vec<u8> = (0..7).filter(|x| d.weekdays & (1 << x) != 0).collect();
+            json!({
+                "title": strings.get(d.title.to_native()),
+                "kind": model::DealKind::from_code(d.kind).map(model::DealKind::text),
+                "discountLabel": strings.opt(d.discount_label.to_native()),
+                "eligibility": elig,
+                "weekdays": days,
+                "endsAt": iso(d.ends_at.to_native()),
+                "endsMs": d.ends_at.to_native(),
+                "source": Source::from_code(d.source).map_or("", Source::text),
+                "detail": strings.opt(d.detail.to_native()),
+            })
+        })
+        .collect();
+    let events: Vec<Value> = f.events[run(&s.events[i])]
+        .iter()
+        .filter(|e| e.at.to_native() as f64 > now as f64 - 60.0 * DAY_MS)
+        .map(|e| json!({
+            "kind": strings.get(e.kind.to_native()),
+            "detail": Some(strings.get(e.detail.to_native())).filter(|d| !d.is_empty()),
+            "at": iso(e.at.to_native()),
+            "atMs": e.at.to_native(),
+        }))
+        .collect();
+    let flags: Vec<&str> = f.flags[run(&s.flags[i])].iter().map(|x| strings.get(x.to_native())).collect();
+    let services: Option<Vec<&str>> =
+        (s.services[i] != 0xFF).then(|| Service::ALL.iter().filter(|x| s.services[i] & (1 << (x.code() - 1)) != 0).map(|x| x.text()).collect());
+    Some(json!({
+        "id": store_id,
+        "name": strings.get(s.name[i].to_native()),
+        "address": strings.opt(s.address[i].to_native()),
+        "city": strings.opt(s.city[i].to_native()),
+        "zip": strings.opt(s.zip[i].to_native()),
+        "phone": strings.opt(s.phone[i].to_native()),
+        "website": strings.opt(s.website[i].to_native()),
+        "lat": s.lat[i].to_native(), "lon": s.lon[i].to_native(),
+        "menuItems": s.menu_items[i].to_native(),
+        "flags": flags,
+        "licenseType": License::from_code(s.license[i]).map(License::text),
+        "licenseNumber": strings.opt(s.license_number[i].to_native()),
+        "services": services,
+        "openNow": normalize::hours::is_open_at(hours.as_ref(), tz, now as f64),
+        "status": normalize::hours::status_text(hours.as_ref(), tz, now as f64),
+        "week": normalize::hours::week_text(hours.as_ref()),
+        "sources": sources,
+        "deals": deals,
+        "events": events,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

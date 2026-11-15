@@ -954,6 +954,82 @@ fn eligibility_label(e: Eligibility) -> &'static str {
     }
 }
 
+impl Phone {
+    /// `Core.suggest`: the request is the typed text. The answer: up to 8 suggestions (count, then each).
+    pub fn suggest(&self, request: &[u8]) -> Result<Vec<u8>, String> {
+        let typed = In::new(request).text()?.to_owned();
+        let found = self.file().map_or_else(Vec::new, |f| search::suggest(f, &typed, 8));
+        let mut o = Out::ok();
+        o.u32(found.len() as u32);
+        for s in &found {
+            o.text(s);
+        }
+        Ok(o.finish())
+    }
+}
+
+const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+impl Phone {
+    /// `Core.store`: the request is a store id. The answer: name, address line, phone, website, open now (0 closed,
+    /// 1 open, 2 unknown), the hours status line, the week's hours (count, lines), license line, services line, flags
+    /// (count, lines), sources (count, then source, name, menu link, menu fetched at in ms or i64::MIN, status, note),
+    /// deals (count, then title, kind, label, detail, who it's for, days, ends at in ms or i64::MIN), events (count,
+    /// then kind, detail, at in ms), latitude, longitude and live menu items.
+    pub fn store_page(&self, request: &[u8]) -> Result<Vec<u8>, String> {
+        let id = In::new(request).u32()?;
+        let f = self.file().ok_or("No state is downloaded yet")?;
+        let v = search::store_page(f, id, now_ms()).ok_or("That store isn't in this state's file")?;
+        let t = |x: &Value| x.as_str().unwrap_or("").to_owned();
+        // Times as ms, i64::MIN for none (the file's NO_TIME is the same).
+        let ms = |x: &Value| x.as_i64().filter(|&t| t != NO_TIME).unwrap_or(i64::MIN);
+        let mut o = Out::ok();
+        o.text(&t(&v["name"]));
+        let place = [t(&v["address"]), t(&v["city"]), t(&v["zip"])].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
+        o.text(&place).text(&t(&v["phone"])).text(&t(&v["website"]));
+        o.u8(match v["openNow"].as_bool() { Some(false) => 0, Some(true) => 1, None => 2 }).text(&t(&v["status"]));
+        let week = v["week"].as_array().cloned().unwrap_or_default();
+        o.u32(week.len() as u32);
+        for w in &week {
+            o.text(&t(w));
+        }
+        let license = [t(&v["licenseType"]), t(&v["licenseNumber"]).chars().take(40).collect()]
+            .into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+        o.text(&license);
+        let services = v["services"].as_array().map(|a| a.iter().map(t).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+        o.text(&services);
+        let flags = v["flags"].as_array().cloned().unwrap_or_default();
+        o.u32(flags.len() as u32);
+        for x in &flags {
+            o.text(&t(x));
+        }
+        let sources = v["sources"].as_array().cloned().unwrap_or_default();
+        o.u32(sources.len() as u32);
+        for x in &sources {
+            o.text(&t(&x["source"])).text(&t(&x["name"])).text(&t(&x["url"])).i64(ms(&x["menuFetchedMs"]));
+            o.text(&t(&x["menuStatus"])).text(&t(&x["menuNote"]));
+        }
+        let deals = v["deals"].as_array().cloned().unwrap_or_default();
+        o.u32(deals.len() as u32);
+        for d in &deals {
+            let who: Vec<String> = d["eligibility"].as_array().into_iter().flatten()
+                .filter_map(|e| e.as_str())
+                .map(|e| Eligibility::from_text(e).map_or_else(|| e.to_owned(), |x| eligibility_label(x).to_owned()))
+                .collect();
+            let days: Vec<&str> = d["weekdays"].as_array().into_iter().flatten().filter_map(|x| x.as_u64()).filter_map(|x| WEEKDAYS.get(x as usize).copied()).collect();
+            o.text(&t(&d["title"])).text(d["kind"].as_str().map_or("", kind_label)).text(&t(&d["discountLabel"])).text(&t(&d["detail"]));
+            o.text(&who.join(", ")).text(&days.join(", ")).i64(ms(&d["endsMs"]));
+        }
+        let events = v["events"].as_array().cloned().unwrap_or_default();
+        o.u32(events.len() as u32);
+        for e in &events {
+            o.text(&t(&e["kind"])).text(&t(&e["detail"])).i64(ms(&e["atMs"]));
+        }
+        o.f64(v["lat"].as_f64().unwrap_or(f64::NAN)).f64(v["lon"].as_f64().unwrap_or(f64::NAN)).u32(v["menuItems"].as_u64().unwrap_or(0) as u32);
+        Ok(o.finish())
+    }
+}
+
 /// `DEAL_KIND_LABELS`.
 fn kind_label(k: &str) -> &str {
     match k {

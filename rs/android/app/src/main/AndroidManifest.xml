@@ -36,6 +36,7 @@
             </intent-filter>
         </activity>
         <activity android:name=".ProductActivity" android:label="Product" />
+        <activity android:name=".StoreActivity" android:label="Store" />
         <activity android:name=".DealsActivity" android:label="Store deals" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".CartActivity" android:label="Trip cart" />
         <activity android:name=".TripsActivity" android:label="Trips" />

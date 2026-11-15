@@ -108,6 +108,8 @@ mod jni_api {
     with_bytes!(Java_com_pothole_app_Core_places, Op::Places);
     with_bytes!(Java_com_pothole_app_Core_stateAt, Op::StateAt);
     with_bytes!(Java_com_pothole_app_Core_product, Op::Product);
+    with_bytes!(Java_com_pothole_app_Core_store, Op::Store);
+    with_bytes!(Java_com_pothole_app_Core_suggest, Op::Suggest);
     with_bytes!(Java_com_pothole_app_Core_deals, Op::Deals);
     with_bytes!(Java_com_pothole_app_Core_reports, Op::Reports);
     with_bytes!(Java_com_pothole_app_Core_profile, Op::Profile);

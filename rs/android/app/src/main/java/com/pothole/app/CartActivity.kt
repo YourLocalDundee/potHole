@@ -11,6 +11,8 @@ import android.os.Bundle
 import android.text.InputType
 import android.widget.EditText
 import com.pothole.app.Ui.button
+import com.pothole.app.Ui.field
+import com.pothole.app.Ui.stack
 import com.pothole.app.Ui.column
 import com.pothole.app.Ui.fill
 import com.pothole.app.Ui.list
@@ -51,8 +53,9 @@ class CartActivity : Activity() {
         super.onCreate(saved)
         status = text()
         planText = text()
-        perStop = EditText(this).apply { hint = "Minutes in each store"; setText("15"); inputType = InputType.TYPE_CLASS_NUMBER }
-        leaveAt = EditText(this).apply { hint = "Leave at (14:30; blank now)"; inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_TIME }
+        // Labelled above, so a filled-in box still says what it is (the 15 used to stand alone).
+        perStop = field("15", "15", InputType.TYPE_CLASS_NUMBER)
+        leaveAt = field("14:30, or blank for now", "", InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_TIME)
         lines = Ui.Lines(this)
         val list = list(lines).apply {
             setOnItemClickListener { _, _, i, _ ->
@@ -65,7 +68,8 @@ class CartActivity : Activity() {
             }
         }
         setContentView(column(screens(),
-            row(perStop, leaveAt),
+            row(stack(text("Minutes at each stop").apply { setTextColor(Ui.MUTED) }, perStop),
+                stack(text("Leave at").apply { setTextColor(Ui.MUTED) }, leaveAt)),
             row(button("Plan route") { plan(Double.NaN, Double.NaN, false) }, button("Re-plan from here") { fromHere() }),
             row(button("Next stop") { nextStop() }, button("Whole trip") { wholeTrip() }),
             button("Share route") { shareRoute() },

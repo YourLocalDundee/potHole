@@ -33,6 +33,12 @@ object Core {
     /** A product page: the item, every store's price for it, look-alikes (`screens.rs`, `Phone::product`). */
     @JvmStatic external fun product(request: ByteArray): ByteArray
 
+    /** A store's page: hours, contact, license, deals, sources and events (`screens.rs`, `Phone::store_page`). */
+    @JvmStatic external fun store(request: ByteArray): ByteArray
+
+    /** Suggestions for the "What?" box: the typed text in, a count and texts out (`Phone::suggest`). */
+    @JvmStatic external fun suggest(request: ByteArray): ByteArray
+
     /** The last search's stores' deals, filtered (`Phone::deals`). */
     @JvmStatic external fun deals(request: ByteArray): ByteArray
 

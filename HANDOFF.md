@@ -102,6 +102,28 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 
 ## Next session: where things stand
 
+**2026-11-15: refreshes had stopped for three days; demand that scales; store page, suggestions (app 0.5.5).**
+- **Outage, 2026-11-12 08:43 UTC to 11-15:** every refresh after `b7c08be` finished and then panicked in
+  `flags::flag_prices`: a price compared with a $0 state median gave Infinity, and `pg_round` unwraps a split on
+  "e" that "inf" doesn't have. The panicked task never left `running`, so Weedmaps, Leafly and Dutchie never ran
+  again, the runs stayed "running", and packd (which waits for a state's running areas) published nothing: phones
+  stayed on 11-12's files (OK #58). Found by `docker logs pothole-fetcherd | grep panicked`, after gdb showed the
+  workers idle. Fixed in 33650f7: pg_round gives NaN/Infinity words, the flags skip a $0 median, and fetcherd runs
+  each refresh in its own task so a panic marks the run failed and frees the source. **Check first next time:**
+  `curl -s https://pothole.minijoe.dev/states/index.json` builtAt dates, and `grep panicked` in fetcherd's log.
+- **Check-ins never reached minime** before f4d6955: the listener shared the busy runtime; now its own thread (like
+  the status page). `POTHOLE_DEMAND=on` since 11-14.
+- **Demand table rebuilt to scale** (ccd9f96): one record a phone (`demand_profiles`), a count per 0.07° cell
+  (`demand_counts`), phones by last check-in (`demand_time`). A check-in touches only its phone's cells; a moved home
+  leaves at once; phones quiet 14 days expire 50 per check-in. The old `demand` table converts on open.
+- **App 0.5.5:** a store page (`StoreActivity`, `Phone::store_page`, `search::store_page`): open now, hours, address,
+  Call / Website / Navigate, license and services, deals, each source's listing with "Check the menu yourself" and
+  when its menu was read, flags, recent changes; from a result's menu and a map pin's. Suggestions under the "What?"
+  box (`search::suggest`). Cart's fields labelled; Reports' section titles as headings (`# ` lines in `Ui.Lines`).
+- **Checked against the old website's FEATURES.md "Done" list** (Joseph: "finish building everything"): the product
+  page, deal reasons, typical price, trust notes, drawing, trip planning, alerts, reports and trackers are in the app;
+  the store page and suggestions were the missing ones. Self-crossing shapes are resolved, not refused.
+
 **Paused 2026-11-12 (Joseph: "doc and save for now").** Read the three 2026-11-12 entries below first. In short:
 - **Live:** fetcherd/packd `pothole-fetcherd:b7c08be` (one source per store, stable menus asked less, $1 minimum,
   check-ins at `https://pothole.minijoe.dev/checkin`, fast fill for new pins); maps (`states/maps/`, 51 + index.json)

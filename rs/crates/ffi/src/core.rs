@@ -35,6 +35,10 @@ pub enum Op {
     States = 17,
     Shape = 18,
     Circle = 19,
+    /// A store id: its page (`Phone::store_page`).
+    Store = 20,
+    /// Typed text: suggestions for the "What?" box (`search::suggest`).
+    Suggest = 21,
 }
 
 impl Op {
@@ -42,7 +46,7 @@ impl Op {
         use Op::*;
         [
             Open, ImportState, Search, Places, StateAt, Product, Deals, Reports, Profile, Trip, Update, Trackers, Backup,
-            BackupProgress, UpdateProgress, Layers, States, Shape, Circle,
+            BackupProgress, UpdateProgress, Layers, States, Shape, Circle, Store, Suggest,
         ]
         .into_iter()
         .find(|o| *o as u32 == code)
@@ -114,6 +118,8 @@ pub fn call(op: Op, input: &[u8]) -> Vec<u8> {
         Op::Places => place::places(input),
         Op::StateAt => place::state_at(input),
         Op::Product => with_phone(|p| p.product(input)),
+        Op::Store => with_phone(|p| p.store_page(input)),
+        Op::Suggest => with_phone(|p| p.suggest(input)),
         Op::Deals => with_phone(|p| p.deals(input)),
         Op::Reports => with_phone(|p| p.reports(input)),
         // Checking the alerts and the digest run the saved searches, which may ask the routing server.

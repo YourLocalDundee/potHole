@@ -180,9 +180,22 @@ object Ui {
         ArrayAdapter<String>(context, android.R.layout.simple_list_item_1, mutableListOf()) {
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val v = super.getView(position, convertView, parent) as TextView
-            v.textSize = 14f
+            val line = getItem(position).orEmpty()
+            // A line starting "# " is a section's title, drawn as a heading.
+            val heading = line.startsWith("# ")
+            if (heading) {
+                v.text = line.removePrefix("# ")
+                v.textSize = 16f
+                v.setTextColor(NAV)
+                v.typeface = android.graphics.Typeface.DEFAULT_BOLD
+                v.setPadding(context.dp(4), context.dp(18), context.dp(12), context.dp(4))
+            } else {
+                v.textSize = 14f
+                v.typeface = android.graphics.Typeface.DEFAULT
+                v.setTextColor(context.obtainStyledAttributes(intArrayOf(android.R.attr.textColorPrimary)).run { getColor(0, Color.BLACK).also { recycle() } })
+                v.setPadding(context.dp(12), context.dp(10), context.dp(12), context.dp(10))
+            }
             v.setLineSpacing(0f, 1.1f)
-            v.setPadding(context.dp(12), context.dp(10), context.dp(12), context.dp(10))
             v.setBackgroundColor(tint(position))
             return v
         }

@@ -62,6 +62,54 @@ import java.util.concurrent.Executors
  */
 class MainActivity : Activity() {
     private val work = Executors.newSingleThreadExecutor()
+    /** Suggestions' own thread, so typing never waits behind a search. */
+    private val suggestWork = Executors.newSingleThreadExecutor()
+    private val suggestWait = android.os.Handler(android.os.Looper.getMainLooper())
+    private var suggestSeq = 0
+
+    /**
+     * Brands and product names matching what's typed in [box] (`search::suggest`), a quarter second after the last key;
+     * picking one fills the box.
+     */
+    private fun suggestions(box: android.widget.EditText) {
+        val shown = ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, mutableListOf())
+        var picking = false
+        val popup = android.widget.ListPopupWindow(this).apply {
+            anchorView = box
+            setAdapter(shown)
+            inputMethodMode = android.widget.ListPopupWindow.INPUT_METHOD_NEEDED
+            setOnItemClickListener { _, _, i, _ ->
+                picking = true
+                box.setText(shown.getItem(i))
+                box.setSelection(box.text.length)
+                picking = false
+                dismiss()
+            }
+        }
+        box.setOnFocusChangeListener { _, has -> if (!has) popup.dismiss() }
+        box.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                if (picking) return
+                val typed = s?.toString().orEmpty().trim()
+                val seq = ++suggestSeq
+                suggestWait.removeCallbacksAndMessages(null)
+                if (typed.length < 2) return popup.dismiss()
+                suggestWait.postDelayed({
+                    suggestWork.execute {
+                        val found = answer(Core.suggest(WireOut().text(typed).bytes())).map { r -> List(r.u32()) { r.text() } }.getOrDefault(emptyList())
+                        runOnUiThread {
+                            if (seq != suggestSeq || isFinishing) return@runOnUiThread
+                            shown.clear()
+                            shown.addAll(found.filter { !it.equals(typed, ignoreCase = true) })
+                            if (shown.isEmpty || !box.hasFocus()) popup.dismiss() else popup.show()
+                        }
+                    }
+                }, 250)
+            }
+        })
+    }
     private lateinit var mapView: MapView
     private var map: MapLibreMap? = null
     private lateinit var status: TextView
@@ -135,6 +183,7 @@ class MainActivity : Activity() {
         driveTimes = CheckBox(this).apply { text = "Drive times" }
         size = field("Size g", "", number)
         words = field("What? blue dream, eighth under 40…", "", InputType.TYPE_CLASS_TEXT)
+        suggestions(words)
         group = CheckBox(this).apply { text = "Each product once" }
         onSale = CheckBox(this).apply { text = "On sale" }
         several = CheckBox(this).apply { text = "Several areas" }
@@ -343,16 +392,20 @@ class MainActivity : Activity() {
                 val hit = m.queryRenderedFeatures(m.projection.toScreenLocation(at), "stores-dot").firstOrNull() ?: return false
                 val id = hit.getNumberProperty("id").toInt()
                 val about = listOf(hit.getStringProperty("label"), hit.getStringProperty("matches")).filter { !it.isNullOrEmpty() }.joinToString(" · ")
-                AlertDialog.Builder(this).setTitle(hit.getStringProperty("name")).setMessage(about)
-                    .setPositiveButton("Only this store") { _, _ -> filters["storeIds"] = Filter.Ids(listOf(id)); showFilterCount(); search() }
-                    .setNeutralButton("Hide store") { _, _ ->
-                        val hidden = (filters["excludeStoreIds"] as? Filter.Ids)?.values.orEmpty()
-                        filters["excludeStoreIds"] = Filter.Ids(hidden + id)
-                        showFilterCount()
-                        search()
-                    }
-                    .setNegativeButton("Add to store list") { _, _ ->
-                        Track.addStore(this, id, hit.getStringProperty("name") ?: "The store") { status.text = it }
+                val title = listOf(hit.getStringProperty("name"), about).filter { !it.isNullOrEmpty() }.joinToString("\n")
+                AlertDialog.Builder(this).setTitle(title)
+                    .setItems(arrayOf("Store page", "Only this store", "Hide store", "Add to store list")) { _, i ->
+                        when (i) {
+                            0 -> startActivity(Intent(this, StoreActivity::class.java).putExtra("store", id))
+                            1 -> { filters["storeIds"] = Filter.Ids(listOf(id)); showFilterCount(); search() }
+                            2 -> {
+                                val hidden = (filters["excludeStoreIds"] as? Filter.Ids)?.values.orEmpty()
+                                filters["excludeStoreIds"] = Filter.Ids(hidden + id)
+                                showFilterCount()
+                                search()
+                            }
+                            else -> Track.addStore(this, id, hit.getStringProperty("name") ?: "The store") { status.text = it }
+                        }
                     }.show()
             }
         }
@@ -829,10 +882,11 @@ class MainActivity : Activity() {
     /** A tapped row: its product page, or the cart. */
     private fun rowChoices(r: Row) {
         AlertDialog.Builder(this).setTitle(r.name)
-            .setItems(arrayOf("Product page", "Add to trip", "Navigate to ${r.store}")) { _, i ->
+            .setItems(arrayOf("Product page", "Store page: ${r.store}", "Add to trip", "Navigate to ${r.store}")) { _, i ->
                 when (i) {
                     0 -> startActivity(Intent(this, ProductActivity::class.java).putExtra("item", r.itemId))
-                    1 -> status.text = addToCart(r.itemId, r.tier).fold({ "Added to the trip: ${r.name} at ${r.store}" }, { it.message })
+                    1 -> startActivity(Intent(this, StoreActivity::class.java).putExtra("store", r.storeId))
+                    2 -> status.text = addToCart(r.itemId, r.tier).fold({ "Added to the trip: ${r.name} at ${r.store}" }, { it.message })
                     else -> openStore(r.storeId)
                 }
             }.show()
