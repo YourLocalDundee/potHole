@@ -4,6 +4,14 @@
 /// `round(x::numeric, places)` as text: a float8 becomes numeric at 15 significant digits, then rounds half away from
 /// zero, and the text keeps exactly `places` decimals.
 pub fn pg_round(x: f64, places: usize) -> String {
+    // Postgres's numeric has these three as words; formatting them as digits has no exponent to split (it panicked
+    // the price flags on a $0 median, 2026-11-12).
+    if x.is_nan() {
+        return "NaN".into();
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "Infinity".into() } else { "-Infinity".into() };
+    }
     // The float8-to-numeric step: 15 significant digits.
     let s = format!("{:.*e}", 14, x);
     let (mantissa, exp) = s.split_once('e').unwrap();

@@ -184,8 +184,10 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
             let label = if sub != r.product_type && !sub.is_empty() { format!(" ({sub})") } else { String::new() };
             format!("{} g {}{label}", r.weight_g.map_or(String::new(), pg_float8), r.product_type)
         };
+        // A $0 median (placeholder prices) gives no ratio to compare with.
         if let (Some(n), Some(med), Some(ppg)) = (n, med, r.price_per_g)
             && n >= 5
+            && med > 0.0
         {
             if ppg > 3.0 * med {
                 f.push(format!("price per gram is {}× the state median (${}) for {}", pg_round(ppg / med, 1), pg_round(med, 2), size(r)));
@@ -204,6 +206,7 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
         }
         if let (Some(&(n, med)), Some(pp)) = (dose.get(&(r.product_type.clone(), r.sub.clone())), r.price_per_100mg)
             && n >= 5
+            && med > 0.0
         {
             if pp > 3.0 * med {
                 f.push(format!("price per 100 mg THC is {}× the state median (${})", pg_round(pp / med, 1), pg_round(med, 2)));
@@ -296,6 +299,8 @@ mod tests {
         assert_eq!(pg_round(2.675, 2), "2.68");
         assert_eq!(pg_round(0.05, 1), "0.1");
         assert_eq!(pg_round(99.96, 1), "100.0");
+        assert_eq!(pg_round(f64::INFINITY, 1), "Infinity");
+        assert_eq!(pg_round(f64::NAN, 2), "NaN");
         assert_eq!(pg_float8(3.5), "3.5");
         assert_eq!(pg_float8(28.0), "28");
         assert_eq!(pg_float8(0.875), "0.875");

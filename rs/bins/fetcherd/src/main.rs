@@ -172,7 +172,23 @@ fn tick(app: &Arc<App>) -> Result<(), String> {
         let app = app.clone();
         tokio::spawn(async move {
             let (source, id) = (d.area.source, d.area.id);
-            let result = refresh_area(&app, d).await;
+            // Its own task, so a panic inside comes back as an error here: the source is freed and the run marked
+            // failed, instead of the source staying "running" and every later refresh of it waiting (2026-11-12 to 15:
+            // a price-flag panic held Weedmaps, Leafly and Dutchie for three days).
+            let task = { let app = app.clone(); tokio::spawn(async move { refresh_area(&app, d).await }) };
+            let result = match task.await {
+                Ok(r) => r,
+                Err(join) => {
+                    let why = join.try_into_panic().ok().and_then(|p| {
+                        p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                    });
+                    let err = format!("the refresh panicked: {}", why.unwrap_or_else(|| "no message".into()));
+                    if let Err(e) = mark_failed(&app.store, source, &err) {
+                        eprintln!("fetcherd: area {id}: couldn't mark its run failed: {e}");
+                    }
+                    Err(err)
+                }
+            };
             let mut st = app.state.lock().unwrap();
             st.running.remove(&source);
             match result {
@@ -214,6 +230,21 @@ fn mark_cut_off(store: &Store) -> Result<usize, store::Error> {
     }
     w.commit()?;
     Ok(n)
+}
+
+/// A source's runs still marked running, after its refresh task panicked (only one refresh a source runs at a time).
+fn mark_failed(store: &Store, source: Source, err: &str) -> Result<(), store::Error> {
+    let mut w = store.write()?;
+    for mut run in w.recent_runs(50)? {
+        if run.source != source || w.text(run.status)?.as_deref() != Some("running") {
+            continue;
+        }
+        run.status = w.string("failed")?;
+        run.finished_at = Some(now());
+        run.failures = w.string(&json!([{ "store": "(whole run)", "error": err }]).to_string())?;
+        w.put_run(&run)?;
+    }
+    w.commit()
 }
 
 /// The area's args as the refresh functions take them.
