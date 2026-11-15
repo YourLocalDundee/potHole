@@ -111,6 +111,11 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
   workers idle. Fixed in 33650f7: pg_round gives NaN/Infinity words, the flags skip a $0 median, and fetcherd runs
   each refresh in its own task so a panic marks the run failed and frees the source. **Check first next time:**
   `curl -s https://pothole.minijoe.dev/states/index.json` builtAt dates, and `grep panicked` in fetcherd's log.
+- **Then two more blockers, fixed and live:** with `POTHOLE_DEMAND=on` and no check-in yet, every menu counted as
+  unwanted and waited two weeks (Weedmaps OK: 513 stores, 0 items); refresh by demand now waits for the first phone
+  (2095cb1, `View::demand_any`). And packd waits for a state's areas to be idle, which a busy state (OK after the
+  outage) never was; now it packs anyway once the last file is 2 hours old and something finished (8099a73).
+  Published again on 11-15: OK #59, MI #26, MO #34. Live: fetcherd 2095cb1, packd 8099a73.
 - **Check-ins never reached minime** before f4d6955: the listener shared the busy runtime; now its own thread (like
   the status page). `POTHOLE_DEMAND=on` since 11-14.
 - **Demand table rebuilt to scale** (ccd9f96): one record a phone (`demand_profiles`), a count per 0.07° cell
