@@ -529,11 +529,32 @@ async fn status_page(app: Arc<App>, addr: String) {
     loop {
         let Ok((mut sock, _)) = listener.accept().await else { continue };
         let mut buf = [0u8; 1024];
-        let _ = sock.read(&mut buf).await;
-        let body = status_json(&app).unwrap_or_else(|err| json!({ "error": err })).to_string();
+        let n = sock.read(&mut buf).await.unwrap_or(0);
+        // "GET /run/5144" gives that run's failures and log; anything else, the status.
+        let path = std::str::from_utf8(&buf[..n]).ok().and_then(|t| t.split_whitespace().nth(1)).unwrap_or("/");
+        let body = match path.strip_prefix("/run/").and_then(|id| id.parse::<u32>().ok()) {
+            Some(id) => run_json(&app, id),
+            None => status_json(&app),
+        };
+        let body = body.unwrap_or_else(|err| json!({ "error": err })).to_string();
         let reply = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
         let _ = sock.write_all(reply.as_bytes()).await;
     }
+}
+
+/// One run in full: its counts, failures (as stored, [{store, error}]) and its log's last 400 lines.
+fn run_json(app: &App, id: u32) -> Result<Value, String> {
+    let e = |e: store::Error| e.to_string();
+    let r = app.store.read().map_err(e)?;
+    let run = r.run(id).map_err(e)?.ok_or_else(|| format!("no run {id}"))?;
+    let text = |s| r.text(s).ok().flatten().unwrap_or_default();
+    let failures: Value = serde_json::from_str(&text(run.failures)).unwrap_or(Value::Null);
+    Ok(json!({
+        "id": run.id, "source": run.source.text(), "args": text(run.args), "trigger": text(run.trigger), "status": text(run.status),
+        "started": normalize::deals::iso(run.started_at.0), "finished": run.finished_at.map(|t| normalize::deals::iso(t.0)),
+        "stores": run.stores_total, "storesOk": run.stores_ok, "storesKept": run.stores_kept, "storesFailed": run.stores_failed,
+        "items": run.items, "failures": failures, "log": text(run.log),
+    }))
 }
 
 fn status_json(app: &App) -> Result<Value, String> {
@@ -551,6 +572,7 @@ fn status_json(app: &App) -> Result<Value, String> {
             "id": run.id, "source": run.source.text(), "args": r.text(run.args).ok().flatten(),
             "status": r.text(run.status).ok().flatten(), "started": normalize::deals::iso(run.started_at.0),
             "finished": run.finished_at.map(|t| normalize::deals::iso(t.0)), "stores": run.stores_total, "items": run.items,
+            "storesOk": run.stores_ok, "storesKept": run.stores_kept, "storesFailed": run.stores_failed,
         }))
         .collect();
     let counts = r.counts().map_err(e)?;
