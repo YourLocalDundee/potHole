@@ -124,6 +124,8 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
   repeat "menu N d old". 0.5.6 before it: suggestions without sizes.
 - **Stale-looking states:** AK, HI, AR, OH, PA, RI, SD, UT, VA, VT, WA, WV were last packed 4 to 6 days ago; the
   schedule was still working back through them after the outage (Jane reached PA to WA at 01:50 UTC 11-16).
+- **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
+  (5174) 37 of 37, 8,535 items. No errors in either engine's log since the deploy.
 
 **2026-11-15: refreshes had stopped for three days; demand that scales; store page, suggestions (app 0.5.5).**
 - **Outage, 2026-11-12 08:43 UTC to 11-15:** every refresh after `b7c08be` finished and then panicked in
