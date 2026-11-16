@@ -102,6 +102,29 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 
 ## Next session: where things stand
 
+**2026-11-15 evening: bug sweep (Joseph: "find all bugs, fix them, keep going").** Live: fetcherd and packd on
+`pothole-fetcherd:6481f0e`; app **0.5.7** on the download page. The old Bun worker's stopped container
+(`pothole-worker-1`) is removed; only fetcherd and packd (both the Rust engine, one image) and the two Caddy sites run.
+- **Weedmaps menus had been failing for every store** (CT 29 of 43, CA 658 kept + 209 failed): Weedmaps now answers
+  `menu_items` 406 with an empty body to the browser clients (Chrome, Firefox, Safari) and 200 to OkHttp and curl, on
+  menus not cached at its edge (a cached one answers everyone, which hid it from curl tests). `net` asked the next
+  client only on a bot-check page; now a 403 or 406 tries the next client too, and the one that got through goes first
+  for that host (6481f0e). A 403/406 that every client gets counts as a refusal (slower, then an hour's rest after
+  three in a row; any answer resets the count), and Weedmaps' errors keep the start of the answer. **Check:**
+  `pothole-cli get URL` (in the image: `docker run --rm --entrypoint /usr/local/bin/pothole-cli pothole-fetcherd:TAG
+  get URL`) shows each client's status from minime.
+- **Run logs are visible now:** `curl http://127.0.0.1:8390/run/<id>` on minime gives a run's failures and log; the run
+  list shows storesOk / storesKept / storesFailed.
+- **deploy-rs.sh sent `rs/target` (23 GB) to minime on every build**: tar names files `rs/target/...`, so the exclude
+  `./rs/target` never matched. Fixed (with the Android build folders); a build now uploads about 1 MB.
+- **Two more NaN/Infinity panics like the outage's:** `pg_float8` and `Dec::from_float8` split on "e"; a NaN deal
+  percent in a phone search would have crashed the app. Both guarded; a NaN percent counts as no discount.
+- **App 0.5.7:** an overdue update runs when the app opens (Android held the 3-hour job back for hours: the emulator
+  sat on OK #58 while #60 was out); Saved's empty list no longer takes half the screen; a result's grey notes don't
+  repeat "menu N d old". 0.5.6 before it: suggestions without sizes.
+- **Stale-looking states:** AK, HI, AR, OH, PA, RI, SD, UT, VA, VT, WA, WV were last packed 4 to 6 days ago; the
+  schedule was still working back through them after the outage (Jane reached PA to WA at 01:50 UTC 11-16).
+
 **2026-11-15: refreshes had stopped for three days; demand that scales; store page, suggestions (app 0.5.5).**
 - **Outage, 2026-11-12 08:43 UTC to 11-15:** every refresh after `b7c08be` finished and then panicked in
   `flags::flag_prices`: a price compared with a $0 state median gave Infinity, and `pg_round` unwraps a split on
