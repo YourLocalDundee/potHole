@@ -273,12 +273,15 @@ impl Net {
         std::iter::once(first).chain((0..self.clients.len()).filter(|i| *i != first)).collect()
     }
 
-    /// Sends a request through each client in turn until one isn't met with a bot check.
+    /// Sends a request through each client in turn until one isn't met with a bot check or a refusal.
     async fn fallback(&self, url: &str, body: &Body<'_>, headers: &[(&str, &str)], follow: bool) -> Result<Response> {
         let mut last = None;
         for i in self.order(url) {
             match self.send_once(i, url, body, headers, follow, None).await {
-                Ok(r) if r.is_challenge() => last = Some(Ok(r)),
+                // A bot check, or a plain refusal of this client's look: Weedmaps' menus answer the browser clients
+                // 406 with nothing (2026-11-15) and OkHttp 200, so the next client is asked and, getting through,
+                // goes first for that host from then on.
+                Ok(r) if r.is_challenge() || matches!(r.status, 403 | 406) => last = Some(Ok(r)),
                 Ok(r) => {
                     self.answered_by.lock().unwrap().insert(host_of(url), i);
                     return Ok(r);
