@@ -129,6 +129,7 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
   leave Edibles/Drinks searches without an app update. App **0.5.8** (versionCode 108, on the download page): Saved's
   heading above its empty line; Reports' trend heading reads "since DATE (the line starts at 100)". Every screen
   screenshotted on the emulator first. The pin limit (`MAX_PINS = 3`) was already built.
+- **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
   (5174) 37 of 37, 8,535 items. No errors in either engine's log since the deploy.
 
