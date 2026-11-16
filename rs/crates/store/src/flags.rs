@@ -45,6 +45,8 @@ struct Row {
     infused: Option<bool>,
     pack: Option<i64>,
     piece_g: Option<f64>,
+    /// The name gives a dose in mg ("400 mg"): what edibles, drinks and topicals list.
+    mg_in_name: bool,
     flags: Vec<StrId>,
 }
 
@@ -77,6 +79,29 @@ fn piece_in(name: &str) -> Option<f64> {
         std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)([0-9]*\.?[0-9]+) ?g\b{end}").unwrap());
     let m = RE.captures(name)?;
     m[1].parse().ok()
+}
+
+/// A dose in mg in a name: "400 mg", "250mg:100mg".
+fn mg_in(name: &str) -> bool {
+    static RE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)[0-9]\s*mg\b").unwrap());
+    RE.is_match(name)
+}
+
+/// Over an ounce, a size sold by weight is unusual except for flower (quarter pounds are sold in Oklahoma); with a
+/// dose in mg in the name it's an edible or a topical filed under a weight type ("CBD Infused Beef Wraps 400 mg" as
+/// 272 g), whose price per gram would top every cheapest-per-gram list.
+fn odd_size(product_type: &str, weight_g: Option<f64>, mg_in_name: bool) -> Option<String> {
+    let w = weight_g.filter(|w| *w > 28.5)?;
+    let by_weight = normalize::weights::by_weight(product_type);
+    if !by_weight || (product_type == "Flower" && !mg_in_name) {
+        return None;
+    }
+    Some(if mg_in_name {
+        format!("{} g with a dose in mg in the name: probably not {product_type}, so price per gram may be wrong", pg_float8(w))
+    } else {
+        format!("{} g is over an ounce, unusual for {product_type}, so price per gram may be wrong", pg_float8(w))
+    })
 }
 
 /// Works out the auto flags of every live price in these states, and writes the ones that changed. Returns how many.
@@ -115,6 +140,7 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
             let product_type = it.product_type.map_or(String::new(), |p| p.text().to_owned());
             let sub = w.opt_text(it.subtype)?.unwrap_or_default();
             let (pack, piece_g) = (pack_in(&name), piece_in(&name));
+            let mg_in_name = mg_in(&name);
             for p in w.prices_of(&key)? {
                 rows.push(Row {
                     key: key.clone(),
@@ -134,6 +160,7 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
                     infused: it.infused,
                     pack,
                     piece_g,
+                    mg_in_name,
                     flags: p.auto_flags.clone(),
                 });
             }
@@ -214,6 +241,9 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
             if pp < med / 6.0 {
                 f.push(format!("price per 100 mg THC is under a sixth of the state median (${})", pg_round(med, 2)));
             }
+        }
+        if let Some(odd) = odd_size(&r.product_type, r.weight_g, r.mg_in_name) {
+            f.push(odd);
         }
         let pct = r.thc_unit == Some("%");
         let flower = r.product_type == ProductType::Flower.text();
@@ -315,5 +345,20 @@ mod tests {
         assert_eq!(piece_in("Joints 5pk 0.5g"), Some(0.5));
         assert_eq!(piece_in("Joints 5pk .7 G"), Some(0.7));
         assert_eq!(median(&mut [3.0, 1.0, 2.0, 10.0]), 2.5);
+    }
+}
+
+#[cfg(test)]
+mod odd_sizes {
+    use super::odd_size;
+
+    #[test]
+    fn misfiled_by_size() {
+        assert!(odd_size("Flower", Some(272.0), true).is_some());
+        assert!(odd_size("Flower", Some(112.0), false).is_none());
+        assert!(odd_size("Concentrates", Some(56.0), false).is_some());
+        assert!(odd_size("Vape Pens", Some(1.0), true).is_none());
+        assert!(odd_size("Edibles", Some(272.0), true).is_none());
+        assert!(odd_size("Flower", Some(28.0), true).is_none());
     }
 }

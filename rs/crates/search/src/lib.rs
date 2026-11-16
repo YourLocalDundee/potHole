@@ -1024,7 +1024,11 @@ fn run(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dyn Roads>, hi
                 .then(asc(x.eff_ppg, y.eff_ppg)),
             "thc" => col(opt(it.thc[x.item as usize].to_native()), opt(it.thc[y.item as usize].to_native()), desc).then(asc(x.eff_ppg, y.eff_ppg)),
             "source" => text_col(source_name(x), source_name(y)).then(asc(x.eff_ppg, y.eff_ppg)),
-            _ => col(x.eff_ppg, y.eff_ppg, desc).then(asc(Some(x.eff), Some(y.eff))),
+            // Flagged prices after the clean ones, the order the state file keeps (`store::packing`).
+            _ => (p.auto_flags[x.price as usize].len.to_native() != 0)
+                .cmp(&(p.auto_flags[y.price as usize].len.to_native() != 0))
+                .then(col(x.eff_ppg, y.eff_ppg, desc))
+                .then(asc(Some(x.eff), Some(y.eff))),
         };
         o.then(item_id(x).cmp(&item_id(y))).then(tier(x).cmp(&tier(y)))
     };

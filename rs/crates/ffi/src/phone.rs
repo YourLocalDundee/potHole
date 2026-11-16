@@ -51,7 +51,28 @@ pub struct Phone {
 fn map(path: &Path) -> Result<memmap2::Mmap, String> {
     let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     // Safety: the file is the app's own and is replaced by renaming a new one over it, never written in place.
-    unsafe { memmap2::Mmap::map(&f) }.map_err(|e| format!("{}: {e}", path.display()))
+    let m = unsafe { memmap2::Mmap::map(&f) }.map_err(|e| format!("{}: {e}", path.display()))?;
+    // Start reading the whole file in the background: the first search after opening otherwise waits on storage for
+    // every page it touches (944 to 1,225 ms for Tulsa on the emulator, against 130 to 190 ms once read).
+    #[cfg(unix)]
+    let _ = m.advise(memmap2::Advice::WillNeed);
+    Ok(m)
+}
+
+/// Touches every page of a state file on a background thread, so the first search finds the pages already mapped
+/// instead of faulting them in one by one (Tulsa's first search was 944 to 1,225 ms on the emulator, the next ones
+/// 130 to 190 ms, with the file already in memory either way).
+fn warm(k: Arc<Kept>) -> Arc<Kept> {
+    let held = Arc::clone(&k);
+    let _ = std::thread::Builder::new().name("warm".into()).spawn(move || {
+        let mut sum = 0u8;
+        for page in held.map.chunks(4096) {
+            // Safety: reading a byte of a live map.
+            sum = sum.wrapping_add(unsafe { std::ptr::read_volatile(page.as_ptr()) });
+        }
+        std::hint::black_box(sum);
+    });
+    k
 }
 
 impl Phone {
@@ -63,7 +84,7 @@ impl Phone {
         for st in State::all() {
             let path = dir.join(file_name(st));
             if path.exists() {
-                states.push(Arc::new(Kept { state: st, map: map(&path)? }));
+                states.push(warm(Arc::new(Kept { state: st, map: map(&path)? })));
             }
         }
         Ok(Phone { dir, files_dir: files_dir.to_owned(), states, profile: Profile::load(files_dir), trackers: Trackers::load(files_dir), last: None })
@@ -95,7 +116,7 @@ impl Phone {
         self.states.retain(|k| k.state != st);
         let renamed = std::fs::rename(path, &to).map_err(|e| format!("{}: {e}", to.display()));
         if to.exists() {
-            self.states.push(Arc::new(Kept { state: st, map: map(&to)? }));
+            self.states.push(warm(Arc::new(Kept { state: st, map: map(&to)? })));
         }
         renamed
     }

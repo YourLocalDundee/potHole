@@ -354,7 +354,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
     let mut ids = v.stores_in(st)?;
     ids.sort_unstable();
     // Default order keys, by price row.
-    let mut keys: Vec<(f64, f64, u64, u8)> = Vec::new();
+    let mut keys: Vec<(bool, f64, f64, u64, u8)> = Vec::new();
     let mut group_ids: HashMap<GroupKey, u32> = HashMap::new();
     let mut groups = 0u32;
     // Products merged by hand: an item's key is the one it was merged into (the SQL's COALESCE(pm.to_key, product_key)).
@@ -587,7 +587,6 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
                     }
                 }
                 let (eff, ppg) = default_eff(it.product_type, p.price, p.weight_g);
-                keys.push((ppg.unwrap_or(f64::INFINITY), eff, it.id, p.tier));
                 let ps = &mut f.prices;
                 ps.item.push(irow);
                 ps.tier.push(p.tier);
@@ -601,6 +600,8 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
                 ps.price_per_100mg.push(nan(p.price_per_100mg_thc));
                 ps.flags.push(Run { start: fl, len: al - fl });
                 ps.auto_flags.push(Run { start: al, len: end - al });
+                // Flagged prices after the clean ones, as the search's own price-per-gram sort has them.
+                keys.push((end != al, ppg.unwrap_or(f64::INFINITY), eff, it.id, p.tier));
                 ps.stock.push(p.stock.map_or(-1, |s| s.min(i32::MAX as u32) as i32));
                 ps.tracked_since.push(tracked);
                 ps.min30.push(min30);
@@ -624,7 +625,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
     let mut order: Vec<u32> = (0..keys.len() as u32).collect();
     order.sort_by(|&a, &b| {
         let (x, y) = (&keys[a as usize], &keys[b as usize]);
-        x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)).then(x.2.cmp(&y.2)).then(x.3.cmp(&y.3))
+        x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)).then(x.2.total_cmp(&y.2)).then(x.3.cmp(&y.3)).then(x.4.cmp(&y.4))
     });
     f.order = order;
     f.groups = groups;
