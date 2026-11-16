@@ -69,6 +69,10 @@ pub fn pg_float8(x: f64) -> String {
     if x == 0.0 {
         return "0".into();
     }
+    // NaN and the infinities have no exponent to split; float8's text for them is the word.
+    if !x.is_finite() {
+        return crate::js::num_text(x);
+    }
     let s = format!("{:e}", x);
     let (mantissa, exp) = s.split_once('e').unwrap();
     let exp: i32 = exp.parse().unwrap();
@@ -133,6 +137,11 @@ impl Dec {
 
     /// `x::numeric` for a float8: 15 significant digits.
     pub fn from_float8(x: f64) -> Dec {
+        // A NaN or infinite factor (a deal's percent that came through as NaN) counts as 0, as `parse` treats text it
+        // can't read, instead of panicking the search on the missing exponent.
+        if !x.is_finite() {
+            return Dec { digits: 0, scale: 0 };
+        }
         let s = format!("{:.14e}", x);
         let (mantissa, exp) = s.split_once('e').unwrap();
         let exp: i32 = exp.parse().unwrap();
@@ -218,6 +227,11 @@ mod tests {
         assert_eq!(Dec::stored(-2.5).round(0).to_f64(), -3.0);
         assert_eq!(Dec::stored(3.5).mul(Dec::int(10)).text(), "35");
         assert_eq!(Dec::from_float8(1234567.0).text(), "1234567");
+        assert_eq!(Dec::from_float8(f64::NAN).text(), "0");
+        assert_eq!(Dec::from_float8(f64::INFINITY).text(), "0");
+        assert_eq!(pg_float8(f64::NAN), "NaN");
+        assert_eq!(pg_float8(f64::NEG_INFINITY), "-Infinity");
+        assert_eq!(pg_round(f64::INFINITY, 2), "Infinity");
         assert_eq!(round_f(12.004999999999999, 2), 12.01);
         // The fast path gives what the text path gives.
         let mut x = 0.001f64;

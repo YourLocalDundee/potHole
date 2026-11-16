@@ -29,7 +29,8 @@ tag="${tag:-$(git rev-parse --short HEAD)}"
 image="pothole-fetcherd:$tag"
 if [ "$build" = 1 ]; then
   echo "building $image on minime"
-  tar --exclude=./rs/target -czf - rs | ssh "$host" "mkdir -p ~/docker/pothole-rs && docker run --rm -i --cpus 4 \
+  # Paths as tar names them ("rs/target"; "./rs/target" never matched and sent the 20+ GB build folder).
+  tar --exclude=rs/target --exclude=rs/android/app/build --exclude=rs/android/build --exclude=rs/android/.gradle     --exclude=rs/android/app/src/main/jniLibs -czf - rs | ssh "$host" "mkdir -p ~/docker/pothole-rs && docker run --rm -i --cpus 4 \
     -v pothole-rs-cargo:/usr/local/cargo/registry -v pothole-rs-target:/w/rs/target -v \$HOME/docker/pothole-rs:/out \
     pothole-rs-build sh -c 'mkdir -p /w && tar xzf - -C /w && cd /w/rs && cargo build --release -p fetcherd -p packd -p pothole-cli \
     && cp target/release/fetcherd target/release/packd target/release/pothole-cli /out/'"

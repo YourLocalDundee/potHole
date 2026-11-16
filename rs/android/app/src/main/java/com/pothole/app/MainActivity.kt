@@ -1097,6 +1097,18 @@ class MainActivity : Activity() {
             val ms2 = SystemClock.elapsedRealtime() - t2
             runOnUiThread { showStates(states, "${f.name} loaded in $ms2 ms") }
         }
+        // Android can hold the periodic job back for hours on an idle phone: an update that's due runs on opening,
+        // on its own thread so searches don't wait for the download (the job does the same while the app is open).
+        if (states.getOrNull()?.isNotEmpty() == true && updateInfo().getOrNull()?.let { System.currentTimeMillis() >= it.next } == true) {
+            Thread {
+                CheckIn.send(this)
+                readUpdate(Core.update(updateRequest(true))).onSuccess { o ->
+                    Updates.notifyAlerts(this, o.alerts)
+                    Updates.backupIfStale(this, o)
+                    if (o.results.any { it.to != it.from }) runOnUiThread { showStates(readStates(Core.states()), "updated") }
+                }
+            }.start()
+        }
     }
 
     private fun showStates(states: Result<List<Kept>>, how: String) {

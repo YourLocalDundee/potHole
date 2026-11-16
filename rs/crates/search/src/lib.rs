@@ -856,7 +856,8 @@ fn run(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dyn Roads>, hi
             } else {
                 0.0
             };
-            let factor = if disc_pct == 0.0 { Dec::int(1) } else { Dec::from_float8(1.0 - disc_pct / 100.0) };
+            // A percent that came through as NaN counts as no discount.
+            let factor = if disc_pct == 0.0 || !disc_pct.is_finite() { Dec::int(1) } else { Dec::from_float8(1.0 - disc_pct / 100.0) };
             let thca = opt(it.thca[item].to_native());
             // Total THC: THC plus THCa × 0.877 when the source lists THCa. The SQL works it out as an exact numeric;
             // the f64 is used unless the result lands near a rounding half.
