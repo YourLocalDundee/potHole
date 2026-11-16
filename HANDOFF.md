@@ -124,6 +124,11 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
   repeat "menu N d old". 0.5.6 before it: suggestions without sizes.
 - **Stale-looking states:** AK, HI, AR, OH, PA, RI, SD, UT, VA, VT, WA, WV were last packed 4 to 6 days ago; the
   schedule was still working back through them after the outage (Jane reached PA to WA at 01:50 UTC 11-16).
+- **Later the same night:** snacks and sodas stores file as edibles or drinks (Doritos, Brisk; a household brand,
+  no mg in the name, no THC from the source) pack as Other (`store::packing::kind_of`, 890537f, deployed), so they
+  leave Edibles/Drinks searches without an app update. App **0.5.8** (versionCode 108, on the download page): Saved's
+  heading above its empty line; Reports' trend heading reads "since DATE (the line starts at 100)". Every screen
+  screenshotted on the emulator first. The pin limit (`MAX_PINS = 3`) was already built.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
   (5174) 37 of 37, 8,535 items. No errors in either engine's log since the deploy.
 
@@ -443,7 +448,8 @@ Decisions for him:
 
 ### Small and not built
 
-- At most 3 waiting refresh areas per profile (`PLAN-SCALE.md` 1e): refresh areas don't record a profile.
+- At most 3 waiting refresh areas per profile (`PLAN-SCALE.md` 1e): done in the Rust engine as `MAX_PINS = 3`
+  (`rs/bins/fetcherd/src/checkin.rs`): a check-in's pins past the third are ignored.
 
 ### How to work (from HANDOFF.md, short)
 

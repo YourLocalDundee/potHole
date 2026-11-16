@@ -49,7 +49,7 @@ class ReportsActivity : Activity() {
         val out = mutableListOf<String>()
         val where = r.text()
         val start = r.text()
-        out.add("# Price trend, $where${if (start.isEmpty()) ": no days worked out yet" else ", 100 on $start"}")
+        out.add("# Price trend, $where${if (start.isEmpty()) ": no days worked out yet" else " since $start (the line starts at 100)"}")
         var allPoints: List<Pair<Double, Double>> = emptyList()
         repeat(r.u32()) {
             val name = r.text()

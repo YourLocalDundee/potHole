@@ -36,7 +36,7 @@ class SavedActivity : Activity() {
         savedLines = Ui.Lines(this)
         alertLines = Ui.Lines(this)
         savedList = list(savedLines).apply { setOnItemClickListener { _, _, i, _ -> this@SavedActivity.saved.getOrNull(i)?.let(::open) } }
-        setContentView(column(screens(), status, text("Saved searches", 16f)).apply {
+        setContentView(column(screens(), text("Saved searches", 16f), status).apply {
             fill(savedList)
             addView(row(text("Alerts", 16f), button("Check now") { check() }, button("Clear") { alerts(Core.profile(WireOut().u8(14).bytes())) }))
             addView(row(button("Today's digest") { digest(false) }, button("This week's digest") { digest(true) }))
