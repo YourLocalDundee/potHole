@@ -100,7 +100,10 @@ pub fn tier_of(name: &str) -> Option<&'static str> {
 
 /// The type the search files an item under: Seeds and Clones out of Other (Dutchie, Jane, store websites) and
 /// Cultivation (Weedmaps) by their subtype.
-pub fn kind_of(product_type: Option<ProductType>, subtype: Option<&str>) -> Option<ProductType> {
+pub fn kind_of(product_type: Option<ProductType>, subtype: Option<&str>, name: &str, thc_mg: Option<f64>) -> Option<ProductType> {
+    if matches!(product_type, Some(ProductType::Edibles | ProductType::Drinks)) && is_plain_snack(name, thc_mg) {
+        return Some(ProductType::Other);
+    }
     if matches!(product_type, Some(ProductType::Other | ProductType::Cultivation)) {
         let s = subtype.unwrap_or("").trim().to_lowercase();
         if s == "seed" || s == "seeds" {
@@ -111,6 +114,22 @@ pub fn kind_of(product_type: Option<ProductType>, subtype: Option<&str>) -> Opti
         }
     }
     product_type
+}
+
+/// A store's ordinary snack or soda filed under Edibles or Drinks ("Doritos Nacho Cheese 1oz", "Brisk Lemon Tea"):
+/// a household brand's name with no dose in it and no THC from the source. Infused copies always state their mg.
+fn is_plain_snack(name: &str, thc_mg: Option<f64>) -> bool {
+    static BRANDS: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)\b(?:doritos|cheetos|fritos|funyuns|lays|lay's|ruffles|pringles|takis|tostitos|sun ?chips|cheez[- ]?its?|",
+            r"goldfish|oreos?|chips ahoy|pop[- ]?tarts|rice krispies|snickers|reese'?s|kit ?kat|m&m'?s|twix|hershey'?s|",
+            r"brisk|coca[- ]?cola|coke|pepsi|sprite|fanta|mountain dew|mtn dew|dr\.? ?pepper|red ?bull|monster energy|",
+            r"gatorade|powerade|arizona|snapple|lipton|fiji|dasani|aquafina|smartwater|vitamin ?water|celsius|",
+            r"slim ?jim|jack link'?s|airheads|nerds rope|sour patch|swedish fish|haribo|jolly ranchers?|starburst|warheads)\b"
+        ))
+        .expect("snack brands")
+    });
+    thc_mg.is_none_or(|m| m == 0.0 || m.is_nan()) && normalize::dose::package_mg(name).is_none() && BRANDS.is_match(name)
 }
 
 /// The price that sorts a row with no discounts: `round(price, 2)`, and per gram `round(eff / weight, 2)` for the
@@ -495,7 +514,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             its.brand.push(x.2);
             its.brand_lower.push(x.3);
             its.product_type.push(model::code_of(it.product_type));
-            its.kind.push(model::code_of(kind_of(it.product_type, subtype.as_deref())));
+            its.kind.push(model::code_of(kind_of(it.product_type, subtype.as_deref(), &name, it.thc_mg)));
             its.subtype.push(x.4);
             its.strain.push(model::code_of(it.strain));
             its.strain_source.push(model::code_of(it.strain_source));
@@ -757,9 +776,16 @@ mod tests {
         assert_eq!(tier_of("Top-Shelf OG"), Some("Top shelf"));
         assert_eq!(tier_of("Exotics 3.5g"), Some("Exotic"));
         assert_eq!(tier_of("Midsummer"), None);
-        assert_eq!(kind_of(Some(ProductType::Other), Some("Seeds")), Some(ProductType::Seeds));
-        assert_eq!(kind_of(Some(ProductType::Cultivation), Some("Clone")), Some(ProductType::Clones));
-        assert_eq!(kind_of(Some(ProductType::Flower), Some("Seeds")), Some(ProductType::Flower));
+        assert_eq!(kind_of(Some(ProductType::Other), Some("Seeds"), "", None), Some(ProductType::Seeds));
+        assert_eq!(kind_of(Some(ProductType::Cultivation), Some("Clone"), "", None), Some(ProductType::Clones));
+        assert_eq!(kind_of(Some(ProductType::Flower), Some("Seeds"), "", None), Some(ProductType::Flower));
+        let e = Some(ProductType::Edibles);
+        assert_eq!(kind_of(e, None, "Doritos Nacho Cheese 1oz", None), Some(ProductType::Other));
+        assert_eq!(kind_of(Some(ProductType::Drinks), None, "Brisk Lemon Iced Tea 20oz", None), Some(ProductType::Other));
+        assert_eq!(kind_of(e, None, "Takis Fuego 100mg", None), e);
+        assert_eq!(kind_of(e, None, "Snickers Bar", Some(100.0)), e);
+        assert_eq!(kind_of(e, None, "Wana Sour Gummies", None), e);
+        assert_eq!(kind_of(Some(ProductType::Flower), None, "Doritos OG", None), Some(ProductType::Flower));
     }
 
     #[test]
