@@ -129,6 +129,18 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
   leave Edibles/Drinks searches without an app update. App **0.5.8** (versionCode 108, on the download page): Saved's
   heading above its empty line; Reports' trend heading reads "since DATE (the line starts at 100)". Every screen
   screenshotted on the emulator first. The pin limit (`MAX_PINS = 3`) was already built.
+- **2026-11-16: search times on the emulator (Joseph: "you do it on sim"; x86 emulator on the PC, not an arm64
+  phone, so the plan's targets aren't settled by it).** Tulsa 25 mi, 79,290 offers: first search after opening
+  944 to 1,225 ms, later ones 101 to 290 ms (target 100). Whole Oklahoma (400 mi), 374,735 offers: first 908 ms,
+  later about 430 ms (target 250). "blue dream" in Tulsa: 402 then 98 to 154 ms. The first search's cost was
+  mapping the file's pages (it was the same with the file already in memory), so `ffi::phone::warm` touches every
+  page on a background thread when a state opens: first search 171 to 263 ms with the cache dropped. Warm searches
+  are still over target; format 8 (A1's walk of the kept order with early stop) is what would close that.
+- **Same day, data fixes (ec9ff51, ab9d8a6; engines deployed, app 0.5.9 on the download page):** a price per unit
+  in a name ("$40 oz", "($15/Oz)") is no longer read as the size (it made "Oklafornia | $40 oz" 40 oz at
+  $0.02/g; the parity test skips those names on purpose); a weight type over an ounce is flagged unless it's flower
+  without a mg dose in the name ("CBD Infused Beef Wraps 400 mg" as 272 g topped the $/g list); the $/g order puts
+  flagged prices after clean ones, in packd's kept order and in the search; the keyboard closes on Search.
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
   (5174) 37 of 37, 8,535 items. No errors in either engine's log since the deploy.
