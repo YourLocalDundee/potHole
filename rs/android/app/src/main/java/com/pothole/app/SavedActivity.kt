@@ -24,6 +24,7 @@ class SavedActivity : Activity() {
     private lateinit var savedLines: Ui.Lines
     private lateinit var alertLines: Ui.Lines
     private var saved: List<SavedRow> = emptyList()
+    private lateinit var savedList: android.widget.ListView
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
@@ -34,7 +35,7 @@ class SavedActivity : Activity() {
         status = text()
         savedLines = Ui.Lines(this)
         alertLines = Ui.Lines(this)
-        val savedList = list(savedLines).apply { setOnItemClickListener { _, _, i, _ -> this@SavedActivity.saved.getOrNull(i)?.let(::open) } }
+        savedList = list(savedLines).apply { setOnItemClickListener { _, _, i, _ -> this@SavedActivity.saved.getOrNull(i)?.let(::open) } }
         setContentView(column(screens(), status, text("Saved searches", 16f)).apply {
             fill(savedList)
             addView(row(text("Alerts", 16f), button("Check now") { check() }, button("Clear") { alerts(Core.profile(WireOut().u8(14).bytes())) }))
@@ -65,6 +66,8 @@ class SavedActivity : Activity() {
         savedLines.clear()
         savedLines.addAll(saved.map { it.text })
         status.text = if (saved.isEmpty()) "Nothing saved yet: Save search on the Search screen." else "Tap a saved search to run it or remove it."
+        // An empty list would still take half the screen from the alerts.
+        savedList.visibility = if (saved.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
     }
 
     private fun alerts(bytes: ByteArray) {

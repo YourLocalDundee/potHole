@@ -875,7 +875,10 @@ class MainActivity : Activity() {
         if (tax.isNotEmpty()) add("\n$tax", android.text.style.ForegroundColorSpan(Ui.MUTED))
         add(others, android.text.style.ForegroundColorSpan(Ui.MUTED))
         if (r.reasons.isNotEmpty()) add("\n${r.reasons}", android.text.style.ForegroundColorSpan(0xffc2410c.toInt()))
-        if (r.notes.isNotEmpty()) add("\n${r.notes}", android.text.style.ForegroundColorSpan(Ui.MUTED), android.text.style.RelativeSizeSpan(0.9f))
+        // The notes repeat the menu's age that the reasons already give ("menu 4 d old" twice on one card).
+        val said = r.reasons.split("; ").toSet()
+        val notes = r.notes.split("; ").filter { it.isNotEmpty() && it !in said }.joinToString("; ")
+        if (notes.isNotEmpty()) add("\n$notes", android.text.style.ForegroundColorSpan(Ui.MUTED), android.text.style.RelativeSizeSpan(0.9f))
         return out
     }
 
