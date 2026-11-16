@@ -106,6 +106,7 @@ fn matches_the_typescript() {
     // products.ts and the product half of normalize.ts
     let brands: Vec<&str> = fx_brands(&fx);
     let finder = products::BrandFinder::new(brands);
+    let unit_price = regex::Regex::new(r"(?i)\$\s*\d*\.?\d+\s*(?:/|per|an?|each)?\s*(?:oz|ounces?|g|gr|grams?)\b").unwrap();
     for case in fx["items"].as_array().unwrap() {
         let it = &case["in"];
         let (name, brand, ptype, subtype) = (s(&it["name"]).unwrap(), s(&it["brand"]), s(&it["productType"]), s(&it["subtype"]));
@@ -115,7 +116,10 @@ fn matches_the_typescript() {
         let tier = |price: f64| {
             vec![products::Tier { price, weight_g: Some(pack.map_or(1.0, |p| p.piece_g)), weight_source: "size option".into() }]
         };
-        c.eq("weightFromName", it, json!(weights::weight_from_name(name)), &case["weightFromName"]);
+        // Changed on purpose (2026-11-16): "$40 oz" is a price per ounce, not 40 ounces, which the TypeScript read.
+        if !unit_price.is_match(name) {
+            c.eq("weightFromName", it, json!(weights::weight_from_name(name)), &case["weightFromName"]);
+        }
         c.eq("packSize", it, opt(pack, |p| json!({ "count": p.count, "pieceG": p.piece_g, "totalG": p.total_g })), &case["packSize"]);
         c.eq("packTier cheap", it, tiers_json(&products::pack_tier(tier(1.0), pack)), &case["packTierCheap"]);
         c.eq("packTier dear", it, tiers_json(&products::pack_tier(tier(40.0), pack)), &case["packTierDear"]);

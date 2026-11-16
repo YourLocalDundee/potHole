@@ -691,6 +691,11 @@ class MainActivity : Activity() {
     // ---- searching ----
 
     private fun search() {
+        // The keyboard would cover the results.
+        currentFocus?.let { v ->
+            (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(v.windowToken, 0)
+            v.clearFocus()
+        }
         val area = when {
             shapes.isNotEmpty() -> Area.Shapes(shapes.toList())
             pin != null -> Area.Point(pin!!.latitude, pin!!.longitude)

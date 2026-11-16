@@ -67,6 +67,9 @@ pub fn weight_from_name(name: &str) -> Option<f64> {
     static ONE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| js::re(&format!(r"{NUMBER}{GRAMS}"), "i"));
     static OZ: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| js::re(&format!(r"{NUMBER}\s*oz\b"), "i"));
 
+    // "$40 oz", "($15/Oz)", "$5 per g": a price for a unit, not the size sold.
+    let unpriced = js_re!(r"\$\s*\d*\.?\d+\s*(?:/|per|an?|each)?\s*(?:oz|ounces?|g|gr|grams?)\b", "i").replace_all(name, " ");
+    let name: &str = &unpriced;
     // "1g+1g", "0.5g + 0.5g": the sum.
     if let Some(m) = find_number(&SUM, name) {
         return Some(n(&m, 1) + n(&m, 2));
@@ -175,5 +178,17 @@ mod pack_thc {
         assert_eq!(piece_count("Midnight Berries 15mg 4pk Seltzers"), Some(4.0));
         assert_eq!(mg_from_name("Bar 1.5mg"), Some(1.5));
         assert_eq!(mg_from_name("Eighth Brother"), None);
+    }
+}
+
+#[cfg(test)]
+mod unit_prices {
+    #[test]
+    fn a_price_per_unit_is_not_the_size() {
+        assert_eq!(super::weight_from_name("Oklafornia | $40 oz | Boss Cake"), None);
+        assert_eq!(super::weight_from_name("Flower/Shake ($15/Oz)"), None);
+        assert_eq!(super::weight_from_name("$5/g Pre-roll 1g"), Some(1.0));
+        assert_eq!(super::weight_from_name("Boss Cake 1oz $40"), Some(28.0));
+        assert_eq!(super::weight_from_name("Gelato 3.5g"), Some(3.5));
     }
 }
