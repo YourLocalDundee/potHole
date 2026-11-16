@@ -222,13 +222,16 @@ impl Net {
                 }
             }
             Some(_) => {}
+            // An answer that gets through ends the run of refusals (one store's own refusal shouldn't add up to a
+            // pause over a whole state's refresh).
             None if s.slowdown > 1.0 => {
+                s.refusals.clear();
                 s.slowdown *= EASE;
                 if s.slowdown <= 1.0 {
                     s.slowdown = 0.0;
                 }
             }
-            None => {}
+            None => s.refusals.clear(),
         }
     }
 
@@ -310,6 +313,10 @@ impl Net {
             }
             if res.status == 429 {
                 self.note(url, Some("rate limit"));
+            } else if matches!(res.status, 403 | 406) && !res.is_challenge() {
+                // A plain refusal (Weedmaps answered every menu 406 for hours on 2026-11-15 while each refresh kept
+                // asking): slow down, and rest the site after three in a row.
+                self.note(url, Some(if res.status == 403 { "403 refused" } else { "406 refused" }));
             } else if res.is_challenge() {
                 self.note(url, Some("bot check"));
             } else if res.ok() {

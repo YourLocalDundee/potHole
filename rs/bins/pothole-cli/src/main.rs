@@ -28,6 +28,7 @@ async fn main() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["probe"] => probe().await,
+        ["get", url] => get_each(url).await,
         ["capture", source, bbox, out] => capture(source, bbox, out).await,
         ["migrate", dir] => migrate(dir),
         ["registry", rest @ ..] => registry(rest).await,
@@ -57,7 +58,7 @@ async fn main() {
             refresh(source, area, dir, rest).await
         }
         _ => {
-            eprintln!("usage: pothole-cli probe | capture SOURCE BBOX OUT.gz | migrate LMDB_DIR < pg_restore output | registry [ST ...] | clear-flags PREFIX LMDB_DIR | refresh SOURCE AREA LMDB_DIR [IN_STATE]");
+            eprintln!("usage: pothole-cli probe | get URL | capture SOURCE BBOX OUT.gz | migrate LMDB_DIR < pg_restore output | registry [ST ...] | clear-flags PREFIX LMDB_DIR | refresh SOURCE AREA LMDB_DIR [IN_STATE]");
             std::process::exit(2);
         }
     }
@@ -839,6 +840,22 @@ fn jane_settings(html: &str) -> Option<(String, String)> {
     let st = block("jane-app-settings")?;
     let sec = block("jane-app-secrets")?;
     Some((st["algoliaAppId"].as_str()?.to_owned(), sec["algoliaApiKey"].as_str()?.to_owned()))
+}
+
+/// One GET through each client, its status and the start of the answer: what a source says to fetcherd's own
+/// clients from this address (Weedmaps' 406s on 2026-11-15 came only to fetcherd, never to curl).
+async fn get_each(url: &str) {
+    let net = Net::new().expect("clients");
+    for client in Net::client_names() {
+        match net.probe(client, url, Body::None, &[]).await {
+            Ok(r) => {
+                let head: String = r.text().chars().filter(|c| !c.is_control()).take(120).collect();
+                println!("{client:<8} {:>4}  {} bytes  {head}", r.status, r.body.len());
+            }
+            Err(e) => println!("{client:<8}    -  error: {e}"),
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
 }
 
 /// One request per source per client, so a refresh can know which clients get through from here. This is the

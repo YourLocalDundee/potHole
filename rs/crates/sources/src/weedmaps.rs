@@ -25,7 +25,9 @@ const DELAY: Duration = Duration::from_millis(1000);
 async fn get_json(net: &Net, url: &str) -> Result<Value, Error> {
     let res = net.get(url, DELAY).await?;
     if !res.ok() {
-        return Err(Error(format!("{} from {url}", res.status)));
+        // The start of the answer says why (a block page, or a message from the API).
+        let why: String = res.text().chars().filter(|c| !c.is_control()).take(160).collect();
+        return Err(Error(format!("{} from {url}{}", res.status, if why.trim().is_empty() { String::new() } else { format!(": {}", why.trim()) })));
     }
     res.json().map_err(|e| Error(format!("Weedmaps: {e}")))
 }
