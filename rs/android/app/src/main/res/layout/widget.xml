@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The home screen widget (CheapestWidget): the cheapest eighth near home. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="10dp"
+    android:background="@drawable/widget_bg">
+    <TextView android:id="@+id/widget_title" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="Cheapest eighth near home" android:textColor="#c8ebd3" android:textSize="12sp" />
+    <TextView android:id="@+id/widget_price" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="Open potHole to set your home ZIP" android:textColor="#ffffff" android:textSize="18sp" android:textStyle="bold"
+        android:maxLines="1" android:ellipsize="end" />
+    <TextView android:id="@+id/widget_where" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:textColor="#e6f0e9" android:textSize="13sp" android:maxLines="2" android:ellipsize="end" />
+</LinearLayout>

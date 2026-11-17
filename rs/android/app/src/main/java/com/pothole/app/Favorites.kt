@@ -37,21 +37,23 @@ object Favorites {
     }
 
     /** A store's deal titles from its page (`Core.store`), or null when it isn't in a state on the phone. */
-    private fun deals(id: Int): List<String>? {
+    private fun deals(id: Int): List<String>? = runCatching {
         val r = answer(Core.store(WireOut().u32(id).bytes())).getOrNull() ?: return null
-        repeat(6) { r.text() }
+        // As StoreActivity reads it: name, place, phone, website, open, status, the week, license, services, flags,
+        // the sources, then the deals.
+        repeat(4) { r.text() }
         r.u8(); r.text()
         repeat(r.u32()) { r.text() }
         r.text(); r.text()
         repeat(r.u32()) { r.text() }
         repeat(r.u32()) { r.text(); r.text(); r.text(); r.i64(); r.text(); r.text() }
-        return List(r.u32()) {
+        List(r.u32()) {
             val title = r.text()
             repeat(5) { r.text() }
             r.i64()
             title
         }
-    }
+    }.getOrNull()
 
     /** From the update job: new deals at favorite stores since last time, one notification each store. */
     fun check(context: Context) {

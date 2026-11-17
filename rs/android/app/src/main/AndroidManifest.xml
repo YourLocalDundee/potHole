@@ -46,6 +46,13 @@
         <activity android:name=".SettingsActivity" android:label="Settings" />
         <activity android:name=".TrackersActivity" android:label="Price trackers" />
         <activity android:name=".TrackerActivity" android:label="Price tracker" />
+        <!-- The home screen widget: the cheapest eighth near home (CheapestWidget). -->
+        <receiver android:name=".CheapestWidget" android:exported="false" android:label="Cheapest eighth near home">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info" />
+        </receiver>
         <!-- State updates on their own (JobScheduler). -->
         <service android:name=".UpdateJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
         <!-- The phone's own refresh from the sources when minime can't be reached, in slices. -->

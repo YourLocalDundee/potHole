@@ -1244,6 +1244,7 @@ class MainActivity : Activity() {
                 AppUpdate.check(this)
             }
             Thread { Sponsors.refresh(this) }.start()
+            work.execute { runCatching { CheapestWidget.refresh(this) } }
             // A new phone: ask its home ZIP once, then offer the state it's in to download.
             val offer = {
                 if (states.getOrNull()?.isEmpty() == true) {
