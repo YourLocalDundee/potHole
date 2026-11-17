@@ -217,7 +217,8 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
   2. His phone's search times (Settings > "Show search step times") decide A8 / format 8.
   3. Deletions he still has to run himself (refused as irreversible): the 10.2 GB `lmdb-ok-only-2026-11-06`,
      image `pothole-fetcherd:673535a`, volume `rs-cargo-registry`.
-  4. Stage 6: his Cloudflare account, then `deploy/minime/r2/publish.sh setup ...` and a build with POTHOLE_HOSTED_URL.
+  4. Stage 6 is off (2026-11-17, Joseph: R2 isn't free past a point and is risky without security in place): minime
+     keeps serving the state files; nothing to set up.
   5. His calls: D1/D4 (drop or move "Refresh from the sources myself"), stage 8 (ad network, where accounts live).
   6. Worth a look: low $/100mg rows that look real (Kush Drops 1000mg $2.25 at 8 stores), snacks stores list as edibles.
 - **Working notes:** deploys and deletions on minime need Joseph's explicit go-ahead in the chat (the session's
@@ -276,7 +277,9 @@ What was built (commits e0cad16 to the minPrice one, all local):
   "a few percent more at 9 to 12" was wrong (68% more); no dictionary (B4).
 - **Stage 2:** A8 and format 8 wait on Joseph's phone times (Settings > "Show search step times"), as the plan says;
   the PC's Tulsa search is 22 ms against the 100 ms target.
-- **Stage 6, ready for the account:** `deploy/minime/r2/publish.sh setup ACCOUNT_ID KEY_ID SECRET` and
+- **Stage 6, off for now (Joseph, 2026-11-17: "its not free after a certain amount and cant have that for now its
+  risky without security"). minime keeps serving `/states/`; the app builds without POTHOLE_HOSTED_URL. Kept for
+  later:** `deploy/minime/r2/publish.sh setup ACCOUNT_ID KEY_ID SECRET` and
   `POTHOLE_HOSTED_URL=... bash rs/android/build.sh`; the app asks the bucket first and minime when it can't
   (`updates::HOSTED_URL`). A custom domain for the bucket needs a zone on Cloudflare (minijoe.dev's DNS is at
   Porkbun); the r2.dev address works but Cloudflare rate-limits it.
