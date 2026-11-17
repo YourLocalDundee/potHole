@@ -321,6 +321,9 @@ pub fn normalize_item(i: &Value, store_slug: &str, brands: Option<&BrandFinder>)
             let unit = t.pointer("/weight/unit").and_then(Value::as_str);
             let value = t.pointer("/weight/value").and_then(Value::as_f64);
             let grams = match unit {
+                // A vape or concentrate is never 100 g: the store typed its milligrams ("850" for an 850 mg pod, Ethos
+                // in Ohio, 2026-11-17), so it's read as mg.
+                Some("g") if matches!(product_type, "Vape Pens" | "Concentrates") && value.is_some_and(|v| v >= 100.0) => value.map(|v| v / 1000.0),
                 Some("g") => value,
                 Some("oz") => value.map(|v| v * GRAMS_PER_OUNCE),
                 _ => None,
