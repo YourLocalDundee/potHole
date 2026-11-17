@@ -257,7 +257,10 @@ pub async fn fetch_menu(net: &Net, store: &Value) -> Result<Vec<Value>, Error> {
         }
     }
     let unique: std::collections::HashSet<String> = items.iter().map(|i| string_of(i.get("id"))).collect();
-    if (unique.len() as f64) < total * 0.98 {
+    // Dutchie's count runs a few percent over what it pages out (sold-out items, it seems): 704 of 732, 108 of 119.
+    // Under 90% is a broken answer; at 98% a whole state's menus were kept weeks old over a few missing items
+    // (Colorado, 2026-11-17).
+    if (unique.len() as f64) < total * 0.9 {
         return Err(Error(format!("{}: got {} menu items, Dutchie says {}", string_of(store.get("cName")), unique.len(), js::num_text(total))));
     }
     Ok(items)
