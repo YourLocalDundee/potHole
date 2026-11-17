@@ -23,12 +23,24 @@ object Ui {
 
     fun Context.dp(x: Int) = (x * resources.displayMetrics.density).toInt()
 
-    /** The old web app's colors (src/app/globals.css). */
-    const val NAV = 0xff1f4d33.toInt()
+    /** The phone is in dark mode (`PotHoleApp` keeps it current): the colors below follow it. */
+    @Volatile var dark = false
+
+    /** The old web app's colors (src/app/globals.css), and their dark-mode twins. */
+    val NAV get() = if (dark) 0xff9fd8b3.toInt() else 0xff1f4d33.toInt()
     const val GREEN = 0xff2f7d4f.toInt()
-    const val SOFT = 0xffe6f0e9.toInt()
-    const val LINE = 0xffd5dbd7.toInt()
-    const val MUTED = 0xff5b6670.toInt()
+    /** The header bar: dark green in both modes. */
+    const val BAR = 0xff1f4d33.toInt()
+    /** A price on a card: green, lighter in dark mode so it reads on the dark tints. */
+    val PRICE get() = if (dark) 0xff8fe0aa.toInt() else GREEN
+    val SOFT get() = if (dark) 0xff24332b.toInt() else 0xffe6f0e9.toInt()
+    val LINE get() = if (dark) 0xff3a4640.toInt() else 0xffd5dbd7.toInt()
+    val MUTED get() = if (dark) 0xffa3aea8.toInt() else 0xff5b6670.toInt()
+    /** Cards, fields and the chosen tab: white, or a dark grey-green. */
+    val SURFACE get() = if (dark) 0xff1b221e.toInt() else Color.WHITE
+
+    fun isDark(context: Context) =
+        context.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK == android.content.res.Configuration.UI_MODE_NIGHT_YES
 
     fun Context.rounded(fill: Int, stroke: Int = 0, radius: Int = 10) = android.graphics.drawable.GradientDrawable().apply {
         cornerRadius = dp(radius).toFloat()
@@ -118,7 +130,7 @@ object Ui {
         inputType = input
         textSize = 15f
         isSingleLine = true
-        background = rounded(Color.WHITE, LINE)
+        background = rounded(SURFACE, LINE)
         setPadding(dp(10), dp(8), dp(10), dp(8))
     }
 
@@ -144,7 +156,7 @@ object Ui {
     fun Activity.screens(): View {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(NAV)
+            setBackgroundColor(BAR)
             setPadding(dp(4), dp(6), dp(4), dp(6))
             tag = HEADER
         }
@@ -158,11 +170,11 @@ object Ui {
                 text = label
                 gravity = android.view.Gravity.CENTER
                 maxLines = 1
-                setTextColor(if (here) NAV else Color.WHITE)
+                setTextColor(if (here && !dark) NAV else Color.WHITE)
                 typeface = android.graphics.Typeface.DEFAULT_BOLD
                 setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
                 setPadding(dp(2), dp(7), dp(2), dp(7)); height = dp(34)
-                if (here) background = rounded(Color.WHITE, radius = 16)
+                if (here) background = rounded(if (dark) GREEN else Color.WHITE, radius = 16)
                 setOnClickListener {
                     if (!here) startActivity(Intent(this@screens, screen).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
                 }

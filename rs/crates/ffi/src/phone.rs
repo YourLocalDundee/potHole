@@ -249,7 +249,9 @@ impl Phone {
         } else {
             // No state named: the one the spot is in (a search in Phoenix searches Arizona, not the first state kept).
             let inside = at.and_then(|[lon, lat]| self.states.iter().find(|k| outline_of(k).contains(lon, lat)));
-            inside.or_else(|| self.states.first()).ok_or("No state is downloaded yet")?
+            // The whole state with none named (a brand page): the last search's state.
+            let last = self.last.as_ref().and_then(|l| self.states.iter().find(|k| k.state == l.state));
+            inside.or(if mode == 2 { last } else { None }).or_else(|| self.states.first()).ok_or("No state is downloaded yet")?
         };
         let area = if mode == 2 {
             // The whole state (a price tracker of stores, a product or a brand): its outline.

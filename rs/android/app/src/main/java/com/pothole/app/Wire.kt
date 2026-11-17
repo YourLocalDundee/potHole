@@ -94,6 +94,8 @@ sealed class Filter {
 sealed class Area {
     class Point(val lat: Double, val lon: Double) : Area()
     class Shapes(val rings: List<List<DoubleArray>>) : Area()
+    /** The whole state of the last search (a brand page). */
+    object WholeState : Area()
 }
 
 /** What to search for. [minutes] grows the area by drive time (0 for none); [driveTimes] asks each store's. */
@@ -142,6 +144,7 @@ object Search {
         val w = WireOut().text(state)
         when (area) {
             is Area.Point -> w.u8(0).f64(area.lat).f64(area.lon)
+            is Area.WholeState -> w.u8(2)
             is Area.Shapes -> {
                 w.u8(1).u32(area.rings.size)
                 for (ring in area.rings) {

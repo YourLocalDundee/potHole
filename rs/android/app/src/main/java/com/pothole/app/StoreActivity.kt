@@ -50,7 +50,7 @@ class StoreActivity : Activity() {
         body.addView(text(name, 20f))
         val openLine = when (open) { 1 -> "Open now"; 0 -> "Closed now"; else -> "" }
         body.addView(text(listOf(openLine, status.takeIf { it != "Hours unknown" || open == 2 }.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")).apply {
-            setTextColor(if (open == 1) Ui.GREEN else Ui.MUTED)
+            setTextColor(if (open == 1) Ui.PRICE else Ui.MUTED)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
         })
         if (place.isNotEmpty()) body.addView(text(place))
@@ -114,7 +114,7 @@ class StoreActivity : Activity() {
     }
 
     private fun card(s: String) = text(s).apply {
-        background = Ui.run { context.rounded(0xfff1f5f2.toInt(), radius = 10) }
+        background = Ui.run { context.rounded(if (Ui.dark) 0xff222b26.toInt() else 0xfff1f5f2.toInt(), radius = 10) }
         setPadding(Ui.run { context.dp(10) }, Ui.run { context.dp(8) }, Ui.run { context.dp(10) }, Ui.run { context.dp(8) })
         layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
     }

@@ -8,9 +8,10 @@
         <item name="android:colorControlActivated">#2f7d4f</item>
         <item name="android:statusBarColor">#1f4d33</item>
         <item name="android:navigationBarColor">#1f4d33</item>
-        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:windowBackground">@color/page</item>
         <item name="android:textColorPrimary">#171717</item>
         <item name="android:textColorSecondary">#5b6670</item>
         <item name="android:editTextBackground">@drawable/field</item>
     </style>
+    <color name="page">#ffffff</color>
 </resources>

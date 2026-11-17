@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dark mode (the phone's setting): the same greens on a dark page; Ui's colors switch with it (PotHoleApp). -->
+<resources>
+    <style name="PotHole" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:colorPrimary">#1f4d33</item>
+        <item name="android:colorPrimaryDark">#1f4d33</item>
+        <item name="android:colorAccent">#4caf72</item>
+        <item name="android:colorControlActivated">#4caf72</item>
+        <item name="android:statusBarColor">#163826</item>
+        <item name="android:navigationBarColor">#121614</item>
+        <item name="android:windowBackground">@color/page</item>
+        <item name="android:textColorPrimary">#e8ece9</item>
+        <item name="android:textColorSecondary">#a3aea8</item>
+        <item name="android:editTextBackground">@drawable/field</item>
+    </style>
+    <color name="page">#121614</color>
+</resources>

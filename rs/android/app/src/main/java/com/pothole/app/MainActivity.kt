@@ -198,7 +198,7 @@ class MainActivity : Activity() {
                 v.setLineSpacing(0f, 1.15f)
                 v.setPadding(dp(14), dp(12), dp(14), dp(12))
                 val tint = with(Ui) { licenseTint(shown.getOrNull(position)?.license ?: "") }
-                v.background = rounded(if (tint != 0) tint else android.graphics.Color.WHITE, Ui.LINE, 12)
+                v.background = rounded(if (tint != 0) tint else Ui.SURFACE, Ui.LINE, 12)
                 return v
             }
         }
@@ -235,7 +235,7 @@ class MainActivity : Activity() {
             )) addView(button(label, onClick = go).apply {
                 textSize = 22f
                 setPadding(0, 0, 0, 0)
-                background = rounded(android.graphics.Color.WHITE, Ui.NAV, 24)
+                background = rounded(Ui.SURFACE, Ui.NAV, 24)
                 elevation = dp(3).toFloat()
             }, LinearLayout.LayoutParams(dp(48), dp(48)).apply { setMargins(0, dp(6), 0, 0) })
         }
@@ -922,7 +922,7 @@ class MainActivity : Activity() {
         add(r.name, android.text.style.StyleSpan(android.graphics.Typeface.BOLD), android.text.style.RelativeSizeSpan(1.12f))
         add("\n")
         add(money(r.effPrice), android.text.style.StyleSpan(android.graphics.Typeface.BOLD), android.text.style.RelativeSizeSpan(1.35f),
-            android.text.style.ForegroundColorSpan(Ui.GREEN))
+            android.text.style.ForegroundColorSpan(Ui.PRICE))
         add(was, android.text.style.StrikethroughSpan(), android.text.style.ForegroundColorSpan(Ui.MUTED))
         add(unit)
         add("\n$who${if (r.brand.isEmpty()) "" else "${r.brand} · "}$size$thc$stock")
@@ -939,15 +939,77 @@ class MainActivity : Activity() {
 
     /** A tapped row: its product page, or the cart. */
     private fun rowChoices(r: Row) {
-        AlertDialog.Builder(this).setTitle(r.name)
-            .setItems(arrayOf("Product page", "Store page: ${r.store}", "Add to trip", "Navigate to ${r.store}")) { _, i ->
-                when (i) {
-                    0 -> startActivity(Intent(this, ProductActivity::class.java).putExtra("item", r.itemId))
-                    1 -> startActivity(Intent(this, StoreActivity::class.java).putExtra("store", r.storeId))
-                    2 -> status.text = addToCart(r.itemId, r.tier).fold({ "Added to the trip: ${r.name} at ${r.store}" }, { it.message })
-                    else -> openStore(r.storeId)
+        val choices = mutableListOf<Pair<String, () -> Unit>>(
+            "Product page" to { startActivity(Intent(this, ProductActivity::class.java).putExtra("item", r.itemId)) },
+            "Store page: ${r.store}" to { startActivity(Intent(this, StoreActivity::class.java).putExtra("store", r.storeId)) },
+            "Add to trip" to { status.text = addToCart(r.itemId, r.tier).fold({ "Added to the trip: ${r.name} at ${r.store}" }, { it.message }) },
+            "Navigate to ${r.store}" to { openStore(r.storeId) },
+            "Share this deal" to { shareDeal(r) },
+        )
+        if (r.brand.isNotEmpty()) choices += "Every ${r.brand} price in the state" to { brandPage(r.brand) }
+        if (lastPins.size > 1) choices += "Compare ${r.store} with another store" to { compareStores(r) }
+        AlertDialog.Builder(this).setTitle(r.name).setItems(choices.map { it.first }.toTypedArray()) { _, i -> choices[i].second() }.show()
+    }
+
+    /** Sends one offer as text (a message to a friend): what, the price, where, and its menu page. */
+    private fun shareDeal(r: Row) {
+        val was = if (!r.original.isNaN() && r.original > r.effPrice) String.format(Locale.US, " (was $%.2f)", r.original) else ""
+        val size = r.label.ifEmpty { if (r.weightG.isNaN()) "" else "${num(r.weightG)} g" }
+        val text = String.format(Locale.US, "%s%s: $%.2f%s at %s, %s (%.1f mi). Found with potHole.", r.name,
+            if (size.isEmpty()) "" else " $size", r.effPrice, was, r.store, r.city, r.miles)
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }, "Share this deal"))
+    }
+
+    /** A brand's page: every price of it in the last search's state, cheapest per gram first. */
+    private fun brandPage(brand: String) {
+        filters.clear()
+        filters["brands"] = Filter.Texts(listOf(brand.lowercase()))
+        chosenType = ""
+        size.setText("")
+        words.setText("")
+        showFilterCount()
+        status.text = "Every $brand price in the state…"
+        run(Search.request("", Area.WholeState, Wants(0.0, 0, false, "", "", LinkedHashMap(filters)), LIMIT))
+    }
+
+    /**
+     * Store against store: the products both carry, each with both prices, the cheaper one first in the list. The
+     * other store comes from the last search's stores.
+     */
+    private fun compareStores(a: Row) {
+        val others = lastPins.filter { it.id != a.storeId }.sortedBy { it.name }
+        AlertDialog.Builder(this).setTitle("Compare ${a.store} with").setItems(others.map { it.name }.toTypedArray()) { _, i ->
+            val b = others[i]
+            status.text = "Comparing ${a.store} and ${b.name}…"
+            work.execute {
+                val req = Search.request("", Area.WholeState, Wants(0.0, 0, false, "", "price:asc", mapOf("storeIds" to Filter.Ids(listOf(a.storeId, b.id)))), 5000)
+                val found = Search.read(Core.search(req))
+                runOnUiThread {
+                    found.onFailure { status.text = it.message }.onSuccess { f -> showComparison(a.storeId, a.store, b.id, b.name, f.rows) }
                 }
-            }.show()
+            }
+        }.show()
+    }
+
+    private fun showComparison(aId: Int, aName: String, bId: Int, bName: String, rows: List<Row>) {
+        fun key(r: Row) = r.name.lowercase().replace(Regex("[^a-z0-9.]+"), " ").trim() + "|" + r.label.lowercase()
+        val a = rows.filter { it.storeId == aId }.groupBy(::key).mapValues { e -> e.value.minOf { it.effPrice } }
+        val b = rows.filter { it.storeId == bId }.groupBy(::key).mapValues { e -> e.value.minOf { it.effPrice } }
+        val both = a.keys.intersect(b.keys).map { k -> Triple(k, a.getValue(k), b.getValue(k)) }.sortedByDescending { kotlin.math.abs(it.second - it.third) }
+        val aWins = both.count { it.second < it.third }
+        val bWins = both.count { it.third < it.second }
+        val lines = both.joinToString("\n") { (k, pa, pb) ->
+            val (name, label) = k.substringBefore('|') to k.substringAfter('|')
+            String.format(Locale.US, "%s%s: %s $%.2f · %s $%.2f", name, if (label.isEmpty()) "" else " ($label)", aName, pa, bName, pb)
+        }
+        val head = if (both.isEmpty()) "No products found at both stores." else
+            String.format(Locale.US, "%d products at both. %s is cheaper on %d, %s on %d, the same on %d. Biggest differences first.\n\n",
+                both.size, aName, aWins, bName, bWins, both.size - aWins - bWins)
+        val view = android.widget.ScrollView(this).apply {
+            addView(android.widget.TextView(this@MainActivity).apply { text = head + lines; textSize = 15f; setTextColor(Ui.NAV); setPadding(dp(16), dp(8), dp(16), dp(8)) })
+        }
+        AlertDialog.Builder(this).setTitle("$aName and $bName").setView(view).setPositiveButton("Close", null).show()
+        status.text = ""
     }
 
     private fun openStore(storeId: Int) {
