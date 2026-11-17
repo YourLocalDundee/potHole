@@ -146,7 +146,11 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
                 continue;
             }
             let name = w.text(it.name)?.unwrap_or_default();
-            let product_type = it.product_type.map_or(String::new(), |p| p.text().to_owned());
+            // The type and dose the app shows (packing's type fix; an edible's dose from its name first, as the
+            // search does), so a "1000mg" pack the source calls 100 mg is checked at 1000 mg.
+            let ty = crate::packing::type_of(it.product_type, &name);
+            let product_type = ty.map_or(String::new(), |p| p.text().to_owned());
+            let name_mg = ty.filter(|t| t.by_dose()).and_then(|_| normalize::dose::package_mg(&name)).filter(|m| *m > 0.0);
             let sub = w.opt_text(it.subtype)?.unwrap_or_default();
             let (pack, piece_g) = (pack_in(&name), piece_in(&name));
             let mg_in_name = mg_in(&name);
@@ -161,7 +165,7 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
                     original_price: p.original_price,
                     on_sale: p.on_sale,
                     price_per_g: p.price_per_g,
-                    price_per_100mg: p.price_per_100mg_thc,
+                    price_per_100mg: name_mg.map(|mg| (p.price / mg * 100.0 * 100.0).round() / 100.0).or(p.price_per_100mg_thc),
                     thc: it.thc.map(|t| t.value),
                     thc_unit: it.thc.and_then(|t| t.unit).map(|u| u.text()),
                     cbd: it.cbd.map(|c| c.value),
