@@ -55,6 +55,7 @@ async fn main() {
         ["searches", st, dir, rest @ ..] => searches(st, dir, rest.first().copied()),
         ["kept", st, dir] => kept(st, dir),
         ["areas", dir] => list_areas(dir),
+        ["sponsor-stats", id, dir, rest @ ..] => sponsor_stats(id, dir, rest.first().copied()),
         ["set-area", id, hours, args, dir] => set_area(id, hours, args, dir),
         ["bench", file, queries, at, out_dir] => bench(file, queries, at, out_dir),
         ["keycheck", file] => keycheck(file),
@@ -541,6 +542,26 @@ fn pack_state(st: &str, dir: &str, out: &str, at: Option<&str>, base: Option<&st
 }
 
 /// A search on a state file (`search FILE QUERY.json AT OUT.json`): the search API's body, at an ISO time.
+/// A sponsored store's numbers for the last `days` (30): each day's times shown and tapped, then the totals.
+fn sponsor_stats(id: &str, dir: &str, days: Option<&str>) {
+    use store::View;
+    let id: u32 = id.parse().expect("a store id");
+    let days: u32 = days.and_then(|d| d.parse().ok()).unwrap_or(30);
+    let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("can't open the store");
+    let r = store.read().expect("read");
+    let today = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() / 86_400_000) as u32;
+    let name = r.store(id).ok().flatten().and_then(|s| r.text(s.name).ok().flatten()).unwrap_or_default();
+    let rows = r.sponsor_stats(id, today.saturating_sub(days)).expect("stats");
+    println!("{name} (store {id}), sponsored spot, last {days} days");
+    let (mut s, mut t) = (0u64, 0u64);
+    for (d, shown, tapped) in &rows {
+        println!("{}	shown {shown}	tapped {tapped}", normalize::deals::iso(*d as i64 * 86_400_000).get(..10).unwrap_or(""));
+        s += *shown as u64;
+        t += *tapped as u64;
+    }
+    println!("total	shown {s}	tapped {t}");
+}
+
 /// Every refresh area: id, source, state, enabled, hours between runs, last run and last request, and its args.
 fn list_areas(dir: &str) {
     use store::View;

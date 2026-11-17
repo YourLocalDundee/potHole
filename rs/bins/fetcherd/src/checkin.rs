@@ -92,6 +92,15 @@ pub fn handle(store: &Store, body: &[u8]) -> Result<Value, String> {
             filling += fill(&mut w, st, lat, lon, t).map_err(e)?;
         }
     }
+    // Sponsored spots this phone showed and had tapped since its last check-in: {"sponsor": {"273": [12, 1]}}
+    // (counts only; at most 50 stores and 10,000 a store a check-in).
+    if let Some(sp) = v.get("sponsor").and_then(Value::as_object) {
+        for (id, n) in sp.iter().take(50) {
+            let (Ok(id), Some(n)) = (id.parse::<u32>(), n.as_array()) else { continue };
+            let get = |i: usize| n.get(i).and_then(Value::as_u64).unwrap_or(0).min(10_000) as u32;
+            w.add_sponsor_stat(t, id, get(0), get(1)).map_err(e)?;
+        }
+    }
     if p.home.is_some() || !p.pins.is_empty() {
         p.last = t.0;
         w.set_demand_profile(profile, Some(&p)).map_err(e)?;
@@ -225,6 +234,10 @@ mod tests {
         assert_eq!(searched.len(), 1);
         assert_eq!((searched[0].1, searched[0].2.as_str(), searched[0].3), (store::demand_cell(36.15, -95.99), "test-phone-1", 1));
         drop(r);
+        let body = br#"{"profile":"test-phone-1","sponsor":{"273":[12,1],"x":[1,1]}}"#;
+        assert_eq!(handle(&store, body).unwrap()["ok"], true);
+        let stats = store.read().unwrap().sponsor_stats(273, 0).unwrap();
+        assert_eq!(stats.iter().map(|x| (x.1, x.2)).collect::<Vec<_>>(), vec![(12, 1)]);
         // A moved home replaces the old cells.
         handle(&store, br#"{"profile":"test-phone-1","home":{"lat":42.33,"lon":-83.05,"miles":10}}"#).unwrap();
         let cells = store.read().unwrap().demand_cells().unwrap();

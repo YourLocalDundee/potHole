@@ -330,7 +330,12 @@ class MainActivity : Activity() {
         resultsList = ListView(this).apply {
             adapter = rows
             divider = android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT); dividerHeight = dp(6)
-            setOnItemClickListener { _, _, i, _ -> shown.getOrNull(i)?.let(::rowChoices) }
+            setOnItemClickListener { _, _, i, _ ->
+                shown.getOrNull(i)?.let { r ->
+                    if (i == 0 && r.storeId in Sponsors.ids()) Sponsors.count(this@MainActivity, r.storeId, true)
+                    rowChoices(r)
+                }
+            }
         }
         sortBar = hscroll(sortRow)
         sizeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -756,6 +761,7 @@ class MainActivity : Activity() {
             // One sponsored store's best offer at the top, labeled (Sponsors.kt); the rest in the search's order.
             val (arranged, sponsored) = Sponsors.arrange(Hidden.filter(this, f.rows))
             shown = arranged
+            if (sponsored >= 0) Sponsors.count(this, arranged[sponsored].storeId, false)
             val sq = if (f.squareMiles.isNaN()) "" else String.format(Locale.US, ", %,.0f sq mi", f.squareMiles)
             status.text = String.format(Locale.US, "%,d offers at %d stores%s", f.offers, f.stores, sq) +
                 (if (Search.times(this)) String.format(Locale.US, ": search %.0f ms, %d ms in all", f.ms, ms) else "") +

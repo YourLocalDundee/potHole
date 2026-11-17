@@ -50,6 +50,23 @@ object Sponsors {
         }
     }
 
+    /** Counts a sponsored spot shown (or tapped) for the sponsor's numbers; sent with the next check-in. */
+    fun count(context: Context, storeId: Int, tapped: Boolean) {
+        val p = context.getSharedPreferences("sponsor-counts", Context.MODE_PRIVATE)
+        val k = (if (tapped) "t-" else "s-") + storeId
+        p.edit().putInt(k, p.getInt(k, 0) + 1).apply()
+    }
+
+    /** The counts waiting to go up, as the check-in's "sponsor" JSON ({"273":[12,1]}), or null for none. */
+    fun pending(context: Context): String? {
+        val all = context.getSharedPreferences("sponsor-counts", Context.MODE_PRIVATE).all
+        val ids = all.keys.mapNotNull { it.substring(2).toIntOrNull() }.toSet()
+        if (ids.isEmpty()) return null
+        return ids.joinToString(",", "{", "}") { id -> "\"$id\":[${all["s-$id"] as? Int ?: 0},${all["t-$id"] as? Int ?: 0}]" }
+    }
+
+    fun sent(context: Context) = context.getSharedPreferences("sponsor-counts", Context.MODE_PRIVATE).edit().clear().apply()
+
     /** The results with one sponsored store's best row moved to the top (the first of its rows, in the search's own
      *  order), and that row's index there; the rows unchanged and -1 when none of the stores pays. */
     fun arrange(rows: List<Row>, ids: Set<Int> = active): Pair<List<Row>, Int> {

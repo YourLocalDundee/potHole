@@ -34,9 +34,11 @@ object CheckIn {
             if (p.getString("pinCell", "") == cell && now - p.getLong("pinAt", 0) < PIN_EVERY_MS) return
             p.edit().putString("pinCell", cell).putLong("pinAt", now).apply()
             parts += String.format(Locale.US, "\"pins\":[{\"lat\":%.4f,\"lon\":%.4f}]", pin.first, pin.second)
-        } else if (Roads.home(context) == null) {
-            return
         }
+        // Sponsored spots shown and tapped since the last check-in (counts only).
+        val sponsor = Sponsors.pending(context)
+        if (sponsor != null) parts += "\"sponsor\":$sponsor"
+        if (pin == null && Roads.home(context) == null && sponsor == null) return
         runCatching {
             val c = URL(URL_CHECKIN).openConnection() as HttpURLConnection
             c.requestMethod = "POST"
@@ -45,8 +47,9 @@ object CheckIn {
             c.doOutput = true
             c.setRequestProperty("content-type", "application/json")
             c.outputStream.use { it.write("{${parts.joinToString(",")}}".toByteArray()) }
-            c.responseCode
+            val ok = c.responseCode == 200
             c.disconnect()
+            if (ok && sponsor != null) Sponsors.sent(context)
         }
     }
 }

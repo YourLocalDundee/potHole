@@ -137,6 +137,8 @@ pub struct Dbs {
     /// Searches, for the sponsored-spot numbers: day (u32 days since 1970) + cell key + profile -> u32 count. A phone
     /// sends a searched spot at most hourly per cell, so a count is "searches", roughly.
     searches: Db,
+    /** Sponsored spots: day (u32) + store id (u32) -> shown (u32) + tapped (u32), from phones' check-ins. */
+    sponsor_stats: Db,
 }
 
 /// Room for a few more tables; LMDB only reserves slots for them.
@@ -585,6 +587,7 @@ impl Store {
             demand_profiles: db("demand_profiles")?,
             demand_time: db("demand_time")?,
             searches: db("searches")?,
+            sponsor_stats: db("sponsor_stats")?,
         };
         let version = match dbs.meta.get(&wtxn, b"format_version")? {
             None => FORMAT_VERSION,
@@ -1043,6 +1046,22 @@ pub trait View {
         }))
     }
 
+    /// A sponsored store's daily numbers since `day`: (day, shown, tapped).
+    fn sponsor_stats(&self, store_id: u32, day: u32) -> Result<Vec<(u32, u32, u32)>> {
+        let mut out = Vec::new();
+        for kv in self.dbs().sponsor_stats.iter(self.txn())? {
+            let (k, v) = kv?;
+            if k.len() != 8 || v.len() != 8 {
+                continue;
+            }
+            let d = u32::from_be_bytes(k[..4].try_into().unwrap());
+            if d >= day && u32::from_be_bytes(k[4..].try_into().unwrap()) == store_id {
+                out.push((d, u32::from_be_bytes(v[..4].try_into().unwrap()), u32::from_be_bytes(v[4..].try_into().unwrap())));
+            }
+        }
+        Ok(out)
+    }
+
     /// The searches since `day` (days since 1970): (day, cell, profile, count).
     fn searches_since(&self, day: u32) -> Result<Vec<(u32, (i16, i16), String, u32)>> {
         let mut out = Vec::new();
@@ -1482,6 +1501,19 @@ impl Writer<'_> {
             self.set_demand_profile(p, None)?;
         }
         Ok(gone.len())
+    }
+
+    /// Adds a phone's sponsored-spot counts for a store today.
+    pub fn add_sponsor_stat(&mut self, at: Time, store_id: u32, shown: u32, tapped: u32) -> Result<()> {
+        let day = (at.0.max(0) / 86_400_000) as u32;
+        let mut k = day.to_be_bytes().to_vec();
+        k.extend_from_slice(&store_id.to_be_bytes());
+        let (s0, t0) = self.dbs.sponsor_stats.get(&self.txn, &k)?.filter(|v| v.len() == 8)
+            .map_or((0, 0), |v| (u32::from_be_bytes(v[..4].try_into().unwrap()), u32::from_be_bytes(v[4..].try_into().unwrap())));
+        let mut v = (s0.saturating_add(shown)).to_be_bytes().to_vec();
+        v.extend_from_slice(&t0.saturating_add(tapped).to_be_bytes());
+        self.dbs.sponsor_stats.put(&mut self.txn, &k, &v)?;
+        Ok(())
     }
 
     /// Counts a searched spot for the sponsored-spot numbers, and drops days older than 180 (a few at a time).
