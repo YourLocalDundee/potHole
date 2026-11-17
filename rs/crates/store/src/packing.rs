@@ -123,8 +123,17 @@ pub fn type_of(product_type: Option<ProductType>, name: &str) -> Option<ProductT
     static NOT_BY_WEIGHT: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(r"(?i)\b(?:tinctures?|capsules?|softgels?|topicals?|lotions?|salves?|transdermal|fl\.? ?oz)\b").expect("wellness words")
     });
+    // Food filed by weight (a CBG honey stick as a concentrate, Portland) is an edible; pet treats (Baltimore's
+    // "Gruffies ... Joint & Hip Treats" as pre-rolls) aren't cannabis for people at all.
+    static FOOD: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)\b(?:gumm(?:y|ies)|honey ?sticks?|chews|lozenges?|mints)\b").expect("food words"));
+    // Strains named for animals ("Cat Piss", "Dog Walker") stay: only words that mean a pet product.
+    static PETS: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)\b(?:for (?:dogs|cats|pets)|(?:dog|pet|cat|hip) treats?|canine|k9)\b").expect("pet words"));
     match product_type {
+        Some(_) if PETS.is_match(name) => Some(ProductType::Other),
         Some(t) if t.by_weight() && NOT_BY_WEIGHT.is_match(name) => Some(ProductType::Wellness),
+        Some(t) if t.by_weight() && FOOD.is_match(name) => Some(ProductType::Edibles),
         t => t,
     }
 }
@@ -716,6 +725,10 @@ mod tests {
         assert_eq!(type_of(c, "Full Spectrum RSO 1g"), c);
         assert_eq!(type_of(Some(ProductType::Flower), "Blue Dream 3.5g"), Some(ProductType::Flower));
         assert_eq!(type_of(Some(ProductType::Edibles), "Tincture 1000mg"), Some(ProductType::Edibles));
+        assert_eq!(type_of(Some(ProductType::PreRolls), "Gruffies 1oz Peanut Butter Joint & Hip Treats"), Some(ProductType::Other));
+        assert_eq!(type_of(c, "CBG Honey Stick - Dr. Funny's Medicated Honey"), Some(ProductType::Edibles));
+        assert_eq!(type_of(Some(ProductType::PreRolls), "Dog Walker OG 1g"), Some(ProductType::PreRolls));
+        assert_eq!(type_of(Some(ProductType::Flower), "Cat Piss 3.5g"), Some(ProductType::Flower));
     }
     use super::*;
 
