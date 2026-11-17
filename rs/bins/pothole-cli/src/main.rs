@@ -54,6 +54,7 @@ async fn main() {
         ["search", file, query, at, out] => search_file(file, query, at, out),
         ["searches", st, dir, rest @ ..] => searches(st, dir, rest.first().copied()),
         ["kept", st, dir] => kept(st, dir),
+        ["areas", dir] => list_areas(dir),
         ["bench", file, queries, at, out_dir] => bench(file, queries, at, out_dir),
         ["keycheck", file] => keycheck(file),
         ["refresh", source @ ("dutchie" | "weedmaps" | "jane" | "websites" | "leafly" | "registry"), area, dir, rest @ ..] => {
@@ -539,6 +540,19 @@ fn pack_state(st: &str, dir: &str, out: &str, at: Option<&str>, base: Option<&st
 }
 
 /// A search on a state file (`search FILE QUERY.json AT OUT.json`): the search API's body, at an ISO time.
+/// Every refresh area: id, source, state, enabled, hours between runs, last run and last request, and its args.
+fn list_areas(dir: &str) {
+    use store::View;
+    let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("can't open the store");
+    let r = store.read().expect("read");
+    let iso = |t: Option<model::Time>| t.map_or("-".to_string(), |t| normalize::deals::iso(t.0));
+    for a in r.areas().expect("areas") {
+        let args = r.text(a.args).ok().flatten().unwrap_or_default();
+        println!("{}	{}	{}	{}	{}	{}	{}	{args}", a.id, a.source.text(), a.state.map_or("-", model::State::usps),
+            if a.enabled { "on" } else { "off" }, a.every_hours, iso(a.last_run_at), iso(a.requested_at));
+    }
+}
+
 /// Menus kept back in a state: each listing whose last refresh was kept (failed, empty or shrunk), with its source,
 /// the menu's age and why, oldest first; then the reasons counted.
 fn kept(st: &str, dir: &str) {
