@@ -301,7 +301,7 @@ What was built (commits e0cad16 to the minPrice one, all local):
 5. Once 0.5.2 is on phones and they've checked in: `bash deploy/minime/deploy-rs.sh --no-build TAG --env POTHOLE_DEMAND=on`.
 6. Stage 5's pruning (each was listed for his yes): `docker builder prune -f`, `docker image prune -a` (old tags),
    `docker volume rm pothole_pgdata pothole-rs-lmdb2 pothole-parity-pg`; later the `lmdb-ok-only-2026-11-06` folder.
-7. Stage 6: the Cloudflare account, bucket and token, then the setup line above.
+7. Stage 6 (R2): off for now, by Joseph's call on 2026-11-17; minime serves the files.
 8. Stage 8 (accounts, ads, the one-time fee) is after the rebuild and needs his calls first: which ad network allows
    cannabis content, and where accounts live (a server again, since R2 is files only).
 
