@@ -92,7 +92,6 @@ class SettingsActivity : Activity() {
             button("Save settings") { save() }, status,
             text("States on this phone", 16f), statesText,
             row(button("Update now") { update(emptyList()) }, button("Add a state") { addState() }),
-            button("Refresh from the sources myself") { refreshMyself() },
             text("When minime can't be reached, the phone refreshes this many miles around it in the state it's in (0 for the whole state; it takes much longer)"),
             row(backupMiles, button("Save miles") { saveMiles() }),
             timerText, updateText,
@@ -259,13 +258,6 @@ class SettingsActivity : Activity() {
             else -> "Last updated ${ago(i.lastCheck)}."
         }
         showTimer()
-    }
-
-    /** Starts the phone's own refresh from the sources, as when minime can't be reached; it runs in the background. */
-    private fun refreshMyself() {
-        Updates.scheduleBackup(this)
-        updateText.text = "Refreshing the area around you from the sources, in the background (the miles below; 0 for the whole " +
-            "state). The progress shows above, and the new data replaces the old when it's done."
     }
 
     /** Counts down to the next update on its own, or says what the running one is doing. */

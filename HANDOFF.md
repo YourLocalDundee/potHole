@@ -219,7 +219,9 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
      image `pothole-fetcherd:673535a`, volume `rs-cargo-registry`.
   4. Stage 6 is off (2026-11-17, Joseph: R2 isn't free past a point and is risky without security in place): minime
      keeps serving the state files; nothing to set up.
-  5. His calls: D1/D4 (drop or move "Refresh from the sources myself"), stage 8 (ad network, where accounts live).
+  5. D1/D4 decided (2026-11-17, Joseph: "drop its auto now right?"): the Settings button "Refresh from the sources
+     myself" is gone in app 0.6.2; the automatic refresh when minime is unreachable or stale stays, with its miles
+     setting. Stage 8 (ad network, where accounts live) is still his call.
   6. Worth a look: low $/100mg rows that look real (Kush Drops 1000mg $2.25 at 8 stores), snacks stores list as edibles.
 - **Working notes:** deploys and deletions on minime need Joseph's explicit go-ahead in the chat (the session's
   permission check refuses them otherwise). Windows cargo: `rs\cargo-win.cmd` (MSVC 14.52; clear
