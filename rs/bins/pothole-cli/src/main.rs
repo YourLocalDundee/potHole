@@ -558,7 +558,7 @@ fn list_areas(dir: &str) {
 fn set_area(id: &str, hours: &str, args: &str, dir: &str) {
     let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("can't open the store");
     let id: u32 = id.parse().expect("an area id");
-    let _: Value = serde_json::from_str(args).expect("args as JSON");
+    let _: serde_json::Value = serde_json::from_str(args).expect("args as JSON");
     let mut w = store.write().expect("write");
     let mut a = w.area(id).expect("read").unwrap_or_else(|| panic!("no area {id}"));
     a.every_hours = hours.parse().expect("hours");
