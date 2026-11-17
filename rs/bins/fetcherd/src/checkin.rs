@@ -68,6 +68,8 @@ pub fn handle(store: &Store, body: &[u8]) -> Result<Value, String> {
     for pin in v.get("pins").and_then(Value::as_array).into_iter().flatten().take(MAX_PINS) {
         let Some((lat, lon)) = point(pin) else { continue };
         let cell = store::demand_cell(lat, lon);
+        // Counted for the sponsored-spot numbers (`pothole-cli searches`).
+        w.add_search(t, cell, profile).map_err(e)?;
         let known = w.demand_wanted(cell).map_err(e)?;
         match p.pins.iter().position(|q| store::demand_cell(q.0, q.1) == cell) {
             Some(i) => p.pins[i].2 = t.0,
@@ -218,6 +220,10 @@ mod tests {
         assert!(cells.contains(&store::demand_cell(36.15, -95.99)));
         assert!(!cells.contains(&store::demand_cell(40.0, -100.0)));
         assert_eq!(r.demand_profile("test-phone-1").unwrap().unwrap().pins.len(), 1);
+        // The pin counts as a search near Tulsa; the home doesn't.
+        let searched = r.searches_since(0).unwrap();
+        assert_eq!(searched.len(), 1);
+        assert_eq!((searched[0].1, searched[0].2.as_str(), searched[0].3), (store::demand_cell(36.15, -95.99), "test-phone-1", 1));
         drop(r);
         // A moved home replaces the old cells.
         handle(&store, br#"{"profile":"test-phone-1","home":{"lat":42.33,"lon":-83.05,"miles":10}}"#).unwrap();

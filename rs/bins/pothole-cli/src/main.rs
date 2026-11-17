@@ -52,6 +52,7 @@ async fn main() {
         ["check-states", dir] => check_states(dir),
         ["repack", file, dir, out] => repack(file, dir, out),
         ["search", file, query, at, out] => search_file(file, query, at, out),
+        ["searches", st, dir, rest @ ..] => searches(st, dir, rest.first().copied()),
         ["bench", file, queries, at, out_dir] => bench(file, queries, at, out_dir),
         ["keycheck", file] => keycheck(file),
         ["refresh", source @ ("dutchie" | "weedmaps" | "jane" | "websites" | "leafly" | "registry"), area, dir, rest @ ..] => {
@@ -537,6 +538,43 @@ fn pack_state(st: &str, dir: &str, out: &str, at: Option<&str>, base: Option<&st
 }
 
 /// A search on a state file (`search FILE QUERY.json AT OUT.json`): the search API's body, at an ISO time.
+/// The sponsored-spot numbers: for each store in a state, the searches and the phones that searched within 25 miles of
+/// it in the last `days` (30 by default), most first. A search is a phone's searched spot, sent at most hourly per
+/// area (CheckIn.kt).
+fn searches(st: &str, dir: &str, days: Option<&str>) {
+    use store::View;
+    let days: u32 = days.and_then(|d| d.parse().ok()).unwrap_or(30);
+    let state = model::State::parse(st).expect("a state code");
+    let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("can't open the store");
+    let r = store.read().expect("read");
+    let today = (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() / 86_400_000) as u32;
+    let rows = r.searches_since(today.saturating_sub(days)).expect("searches");
+    let mid = |c: (i16, i16)| ((c.0 as f64 + 0.5) * store::DEMAND_CELL, (c.1 as f64 + 0.5) * store::DEMAND_CELL);
+    let mut out: Vec<(u32, usize, String)> = Vec::new();
+    for id in r.stores_in(state).expect("stores") {
+        let Some(s) = r.store(id).expect("store") else { continue };
+        let (lat, lon) = (s.lat_e6 as f64 / 1e6, s.lon_e6 as f64 / 1e6);
+        let (mut n, mut phones) = (0u32, std::collections::HashSet::new());
+        for (_, cell, profile, count) in &rows {
+            let (a, b) = mid(*cell);
+            if store::miles_between(lat, lon, a, b) <= 25.0 {
+                n += count;
+                phones.insert(profile.as_str());
+            }
+        }
+        if n > 0 {
+            let name = r.text(s.name).ok().flatten().unwrap_or_default();
+            let city = s.city.and_then(|c| r.text(c).ok().flatten()).unwrap_or_default();
+            out.push((n, phones.len(), format!("{id}	{name}, {city}")));
+        }
+    }
+    out.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    println!("searches within 25 mi, last {days} days, {}: {} stores", state.usps(), out.len());
+    for (n, p, who) in out {
+        println!("{n}	{p} phones	{who}");
+    }
+}
+
 fn search_file(file: &str, query: &str, at: &str, out: &str) {
     let raw = std::fs::read(file).expect("can't read the state file");
     let raw = if file.ends_with(".zst") { zstd::decode_all(&raw[..]).expect("zstd") } else { raw };

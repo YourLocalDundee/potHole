@@ -134,6 +134,9 @@ pub struct Dbs {
     demand_profiles: Db,
     /// The phones by when they last checked in: (time, profile) -> (), so expiry reads only the expired.
     demand_time: Db,
+    /// Searches, for the sponsored-spot numbers: day (u32 days since 1970) + cell key + profile -> u32 count. A phone
+    /// sends a searched spot at most hourly per cell, so a count is "searches", roughly.
+    searches: Db,
 }
 
 /// Room for a few more tables; LMDB only reserves slots for them.
@@ -581,6 +584,7 @@ impl Store {
             demand_counts: db("demand_counts")?,
             demand_profiles: db("demand_profiles")?,
             demand_time: db("demand_time")?,
+            searches: db("searches")?,
         };
         let version = match dbs.meta.get(&wtxn, b"format_version")? {
             None => FORMAT_VERSION,
@@ -1039,6 +1043,22 @@ pub trait View {
         }))
     }
 
+    /// The searches since `day` (days since 1970): (day, cell, profile, count).
+    fn searches_since(&self, day: u32) -> Result<Vec<(u32, (i16, i16), String, u32)>> {
+        let mut out = Vec::new();
+        let from = day.to_be_bytes();
+        let from: &[u8] = &from;
+        for kv in self.dbs().searches.range(self.txn(), &(std::ops::Bound::Included(from), std::ops::Bound::Unbounded))? {
+            let (k, v) = kv?;
+            if k.len() < 8 {
+                continue;
+            }
+            let n = v.try_into().map_or(0, u32::from_be_bytes);
+            out.push((u32::from_be_bytes(k[..4].try_into().unwrap()), cell_of_key(&k[4..8]), String::from_utf8_lossy(&k[8..]).into_owned(), n));
+        }
+        Ok(out)
+    }
+
     /// Every cell some phone's home or searched pin covers. Expired phones are taken out at check-in
     /// (`Writer::expire_demand`), so this reads one row per wanted cell, however many phones there are.
     fn demand_cells(&self) -> Result<std::collections::HashSet<(i16, i16)>> {
@@ -1462,6 +1482,30 @@ impl Writer<'_> {
             self.set_demand_profile(p, None)?;
         }
         Ok(gone.len())
+    }
+
+    /// Counts a searched spot for the sponsored-spot numbers, and drops days older than 180 (a few at a time).
+    pub fn add_search(&mut self, at: Time, cell: (i16, i16), profile: &str) -> Result<()> {
+        let day = (at.0.max(0) / 86_400_000) as u32;
+        let mut k = day.to_be_bytes().to_vec();
+        k.extend_from_slice(&cell_key(cell));
+        k.extend_from_slice(profile.as_bytes());
+        let n = self.dbs.searches.get(&self.txn, &k)?.and_then(|v| v.try_into().ok()).map_or(0, u32::from_be_bytes);
+        self.dbs.searches.put(&mut self.txn, &k, &(n + 1).to_be_bytes())?;
+        let cutoff = day.saturating_sub(180).to_be_bytes();
+        let old: Vec<Vec<u8>> = self
+            .dbs
+            .searches
+            .iter(&self.txn)?
+            .take(20)
+            .filter_map(|kv| kv.ok())
+            .take_while(|(k, _)| k.len() >= 4 && k[..4] < cutoff[..])
+            .map(|(k, _)| k.to_vec())
+            .collect();
+        for k in old {
+            self.dbs.searches.delete(&mut self.txn, &k)?;
+        }
+        Ok(())
     }
 
     pub fn put_state_use(&mut self, st: State, at: Time) -> Result<()> {
