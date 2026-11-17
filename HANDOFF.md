@@ -209,6 +209,12 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
   brand page, home screen widget, dark mode, share a deal, map shaded by price, "wrong price" button, old menus faded
   on the map, a sponsor stats page. From the old web app: remove a trip, saved per month on Trips, mark alerts read.
   Ticked off below as each lands.
+  - **Old Colorado menus, done:** CO's Dutchie and Weedmaps areas (5, 6) were still weekly from the October tiers
+    (and had no inState), so Weedmaps' last CO run was before the 406 fix and 314 menus stayed kept. Both are now 12
+    hours with inState CO, like every state (refresh by demand decides which menus are re-read). Weedmaps refreshes
+    asked for CO, CA (743 kept on 406), CT (33), DE (4), NJ (1). New CLI: `pothole-cli kept ST DIR` (kept menus by
+    reason), `areas DIR`, `set-area ID HOURS ARGS DIR`. A CLI-only change deploys with `--packd-only`, which doesn't
+    cut off fetcherd's refreshes (a full deploy does).
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
   (5174) 37 of 37, 8,535 items. No errors in either engine's log since the deploy.
