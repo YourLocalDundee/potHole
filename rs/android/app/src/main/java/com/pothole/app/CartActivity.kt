@@ -67,14 +67,18 @@ class CartActivity : Activity() {
                 true
             }
         }
-        setContentView(column(screens(),
-            row(stack(text("Minutes at each stop").apply { setTextColor(Ui.MUTED) }, perStop),
-                stack(text("Leave at").apply { setTextColor(Ui.MUTED) }, leaveAt)),
-            row(button("Plan route") { plan(Double.NaN, Double.NaN, false) }, button("Re-plan from here") { fromHere() }),
-            row(button("Next stop") { nextStop() }, button("Whole trip") { wholeTrip() }),
-            button("Share route") { shareRoute() },
-            row(button("Finish trip") { finishTrip() }, button("Empty cart") { op(WireOut().u8(6)); clearPlan() }),
-            planText, status).apply { fill(list) })
+        // The cart first (what's in it, the total, the limits), the trip's controls under it.
+        setContentView(column(screens(), status).apply {
+            fill(list)
+            for (v in listOf(
+                planText,
+                row(stack(text("Minutes at each stop").apply { setTextColor(Ui.MUTED) }, perStop),
+                    stack(text("Leave at").apply { setTextColor(Ui.MUTED) }, leaveAt)),
+                row(button("Plan route") { plan(Double.NaN, Double.NaN, false) }, button("Next stop") { nextStop() }, button("Whole trip") { wholeTrip() }),
+                row(button("Re-plan from here") { fromHere() }, button("Share route") { shareRoute() }),
+                row(button("Finish trip") { finishTrip() }, button("Empty cart") { op(WireOut().u8(6)); clearPlan() }),
+            )) addView(v)
+        })
     }
 
     override fun onResume() {

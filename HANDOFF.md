@@ -194,6 +194,14 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
     counts; a size over the state's purchase limit for that type is marked ("over the limit", or "over the medical
     limit" when only one license's is lower; `ffi::phone::mark_limits`). Tapping one filters; changing type clears
     it. Size is now a counted facet in the search (`FM_SIZE`). Tulsa concentrates: 1 g 6,131, 28 g 638, 112 g over.
+  - **Screens (app 0.6.6), checked on the emulator:** Cart shows the cart first and the trip's controls under it;
+    Saved's "Alerts" heading on its own line; Reports' chart has room, its 95/100/105 values written, at least 95
+    to 105 shown (a 3% move had looked like a crash) and what each line is; Product's name as the title, the details
+    in plain text, and "Open the store's menu page" instead of the raw address. Deals, Trips, Store were fine.
+    (A Weedmaps link whose address names another product is Weedmaps' own: the store renamed the item.)
+  - **App size:** the engine libraries are compressed in the APK (`useLegacyPackaging`): arm64 30.6 to 12.6 MB,
+    32-bit 23.3 to 11.5 MB; about 11 MB more once installed. The startup profile (D5) was already in. D1's library
+    split stays out: Play's on-demand modules don't reach a sideloaded APK.
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
   (5174) 37 of 37, 8,535 items. No errors in either engine's log since the deploy.

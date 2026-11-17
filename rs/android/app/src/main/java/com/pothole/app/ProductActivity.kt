@@ -43,14 +43,21 @@ class ProductActivity : Activity() {
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
         val id = intent.getLongExtra("item", 0)
-        val head = text(size = 16f)
+        // The name as the title; what it is and where it was opened from in plain text; the menu page as a button
+        // (the raw address was a wall of bold green).
+        val head = text(size = 18f)
+        val details = text()
+        var menuLink = ""
+        val menuPage = button("Open the store's menu page") {
+            if (menuLink.isNotEmpty()) runCatching { startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(menuLink))) }
+        }
         status = text()
         val lines = Ui.Lines(this)
         val similar = text()
         val chart = HistoryChart(this)
         val history = text()
         val list = list(lines).apply { setOnItemClickListener { _, _, i, _ -> offers.getOrNull(i)?.let(::choose) } }
-        setContentView(column(screens(), head, status,
+        setContentView(column(screens(), head, details, menuPage, status,
             row(button("Add the cheapest") { offers.getOrNull(cheapest)?.let(::add) }, button("Add the closest") { offers.getOrNull(closest)?.let(::add) }),
             row(button("Track this product") { trackProduct(id) }, button("Track this brand") { trackBrand() })).apply {
             addView(history)
@@ -63,8 +70,11 @@ class ProductActivity : Activity() {
         val (store, city, link, _) = List(4) { r.text() }
         productName = name
         brandName = brand
-        head.text = listOf(name, listOf(brand, type, subtype, form, strain, thc).filter { it.isNotEmpty() }.joinToString(" · "),
-            "Opened from $store${if (city.isEmpty()) "" else ", $city"}", link).filter { it.isNotEmpty() }.joinToString("\n")
+        head.text = name
+        details.text = listOf(listOf(brand, type, subtype, form, strain, thc).filter { it.isNotEmpty() }.joinToString(" · "),
+            "Opened from $store${if (city.isEmpty()) "" else ", $city"}").filter { it.isNotEmpty() }.joinToString("\n")
+        menuLink = link
+        menuPage.visibility = if (link.isEmpty()) android.view.View.GONE else android.view.View.VISIBLE
         cheapest = r.u32()
         closest = r.u32()
         offers = List(r.u32()) {

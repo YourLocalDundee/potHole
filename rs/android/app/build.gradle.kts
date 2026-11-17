@@ -15,8 +15,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Above today's app (0.4.10 is 25), so at the cutover Play's build updates it in place, signed with the same key.
-        versionCode = 115
-        versionName = "0.6.5"
+        versionCode = 116
+        versionName = "0.6.6"
         // The three ABIs the plan ships ("Native library rules"); MapLibre would add 32-bit x86 too.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
@@ -62,6 +62,11 @@ android {
             }
         }
     }
+
+    // The engine libraries compressed in the APK (2026-11-17): the arm64 download 30 MB to about 13 MB (28.6 MB of
+    // libraries deflate to 10.6), for the download page and the in-app updates. Android unpacks them on install,
+    // so they take about 11 MB more on the phone.
+    packaging { jniLibs { useLegacyPackaging = true } }
 
     buildTypes {
         release {

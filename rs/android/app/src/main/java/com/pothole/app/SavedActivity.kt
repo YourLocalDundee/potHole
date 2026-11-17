@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import com.pothole.app.Ui.button
 import com.pothole.app.Ui.column
+import com.pothole.app.Ui.dp
 import com.pothole.app.Ui.fill
 import com.pothole.app.Ui.list
 import com.pothole.app.Ui.row
@@ -38,7 +39,8 @@ class SavedActivity : Activity() {
         savedList = list(savedLines).apply { setOnItemClickListener { _, _, i, _ -> this@SavedActivity.saved.getOrNull(i)?.let(::open) } }
         setContentView(column(screens(), text("Saved searches", 16f), status).apply {
             fill(savedList)
-            addView(row(text("Alerts", 16f), button("Check now") { check() }, button("Clear") { alerts(Core.profile(WireOut().u8(14).bytes())) }))
+            addView(text("Alerts", 16f).apply { setPadding(0, dp(12), 0, 0) })
+            addView(row(button("Check now") { check() }, button("Clear") { alerts(Core.profile(WireOut().u8(14).bytes())) }))
             addView(row(button("Today's digest") { digest(false) }, button("This week's digest") { digest(true) }))
             fill(list(alertLines))
         })

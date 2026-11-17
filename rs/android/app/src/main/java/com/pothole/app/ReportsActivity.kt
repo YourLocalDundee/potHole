@@ -38,7 +38,7 @@ class ReportsActivity : Activity() {
         setContentView(column(screens(),
             row(button("This state") { show(0) }, button("Whole US") { show(1) }, button("Price trackers") { startActivity(android.content.Intent(this, TrackersActivity::class.java)) }),
             status).apply {
-            addView(chart, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(160)))
+            addView(chart, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(190)).apply { setMargins(0, dp(8), 0, dp(4)) })
             fill(list(lines))
         })
         show(0)
@@ -122,14 +122,23 @@ class ReportsActivity : Activity() {
         private val shelf = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.GRAY; strokeWidth = 3f; style = Paint.Style.STROKE }
         private val base = Paint().apply { color = Color.DKGRAY; strokeWidth = 2f; pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f, 10f), 0f) }
 
+        private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.GRAY; textSize = 28f }
+
+        /**
+         * Room above and below, the top, 100 and bottom values written at the left, and at least 95 to 105 shown, so
+         * a 3% move doesn't look like a crash. Under it: what each line is.
+         */
         override fun onDraw(canvas: Canvas) {
             if (points.size < 2) return
             val values = points.flatMap { listOf(it.first, it.second) } + 100.0
-            val (lo, hi) = values.min() to values.max()
-            val span = (hi - lo).takeIf { it > 0 } ?: 1.0
-            fun x(i: Int) = i * (width - 1f) / (points.size - 1)
-            fun y(v: Double) = (height - 1f) - ((v - lo) / span * (height - 1f)).toFloat()
-            canvas.drawLine(0f, y(100.0), width.toFloat(), y(100.0), base)
+            val lo = minOf(values.min(), 95.0)
+            val hi = maxOf(values.max(), 105.0)
+            val span = hi - lo
+            val (left, top, bottom) = Triple(label.measureText("100.0") + 12f, 16f, height - 44f)
+            fun x(i: Int) = left + i * (width - 1f - left) / (points.size - 1)
+            fun y(v: Double) = bottom - ((v - lo) / span * (bottom - top)).toFloat()
+            for (v in listOf(hi, 100.0, lo)) canvas.drawText(String.format(java.util.Locale.US, "%.0f", v), 0f, y(v) + 10f, label)
+            canvas.drawLine(left, y(100.0), width.toFloat(), y(100.0), base)
             for ((regular, paint) in listOf(true to shelf, false to paid)) {
                 val path = Path()
                 points.forEachIndexed { i, p ->
@@ -138,6 +147,7 @@ class ReportsActivity : Activity() {
                 }
                 canvas.drawPath(path, paint)
             }
+            canvas.drawText("green: prices paid · grey: regular prices · dashed: 100", left, height - 8f, label)
         }
     }
 }
