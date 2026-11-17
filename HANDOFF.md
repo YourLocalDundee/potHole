@@ -141,6 +141,34 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
   $0.02/g; the parity test skips those names on purpose); a weight type over an ounce is flagged unless it's flower
   without a mg dose in the name ("CBD Infused Beef Wraps 400 mg" as 272 g topped the $/g list); the $/g order puts
   flagged prices after clean ones, in packd's kept order and in the search; the keyboard closes on Search.
+- **2026-11-17: random cities across the US (Joseph: "test random cities all over america from now on"; on the
+  emulator, a different state each time).** Phoenix, Detroit, Denver, Las Vegas, Seattle, Boston, Albuquerque,
+  Chicago, St. Louis. What they found, all fixed (2909377, bdf9553; engines deployed, app **0.6.1**, versionCode 111,
+  on the download page):
+  - **A search always ran in the first state on the phone** (`ffi::phone::prepare` took `states.first()` when the
+    request named none): Phoenix with OK and AZ downloaded found 0 offers. It now picks the kept state whose outline
+    holds the spot (a shape's middle), and the Search screen offers the state when it isn't on the phone
+    ("Download AZ? 8.0 MB", `Updates.offerFor`; "Search anyway" skips).
+  - **"Boston, MA" went to East Boston Street in Seattle**: Photon leaned toward the map's spot. A state at the end
+    of the text ("Boston, MA", "Miami OK", "Portland, Maine") is now asked as its full name with no lean, and that
+    state's places come first (`ffi::place::named_state`).
+  - **Wrong $/g at the top of the cheapest lists:** a 1 oz THC tincture filed as a concentrate ($0.43/g; a tincture,
+    capsule, softgel, topical or lotion filed under a weight type packs as Wellness, `packing::type_of`); a Dutchie
+    size option that dropped the name's decimal ("1875g" for "3pk 1.875g"; 100 or 1,000 times the name's size reads
+    as the name's); "1 1/4 Cone" papers read as a quarter ounce; "Preroll | 6-14pk | 3.5g | ... | 10pk" (a range or
+    two different counts is no pack); "7pk | 3.5g" read as 7 x 3.5 g (an eighth with a pack count is the total).
+    A new flag: under 10 cents a gram on a weight type ("too low to be real"; Colorado trim at 20 cents and
+    Washington CBD shake at 37 are real, so not higher). Parity tests skip those names on purpose.
+  - Type and flag fixes show at each state's next repack; name-reading fixes at each store's next menu fetch.
+- **App updates (Joseph: "a thing that has a new update is available when theres new updates available"):** the
+  site's `version.json` (`deploy/minime/site/version.json`: versionCode, versionName, apk, apk32) names the newest
+  APK. The app checks it on opening (a dialog, "Later" waits a day) and in the background update job (one
+  notification per version); Download opens the APK for the phone's ABI. The Play build skips it. **Every upload
+  now also updates `version.json`** (copied to `~/docker/pothole-site/` with `index.html`). Tested on the emulator
+  with a temporary versionCode 999.
+- **A stray folder from a bad build copy:** `D:\d\Projects\potHolesndroidpp\src\main\jniLibs` (three
+  `libpothole.so` copies; MSYS path conversion was off in that shell). The safety check wouldn't let me remove
+  `D:\d`; Joseph deletes it.
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
   (5174) 37 of 37, 8,535 items. No errors in either engine's log since the deploy.
