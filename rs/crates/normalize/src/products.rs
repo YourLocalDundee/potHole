@@ -94,6 +94,10 @@ pub fn pack_size(name: &str) -> Option<Pack> {
         let Some(m) = re.captures(name) else { continue };
         let (a, b) = (js::number(&m[1]), js::number(&m[2]));
         let (count, piece_g) = if *count_first { (a, b) } else { (b, a) };
+        // "7pk | 3.5g": an eighth is the pack's total, not each joint's (St. Louis, 2026-11-17).
+        if count > 2.0 && count <= 100.0 && piece_g == 3.5 {
+            return Some(Pack { count: count as u32, piece_g: js::round(piece_g / count * 1000.0) / 1000.0, total_g: piece_g });
+        }
         if count > 1.0 && count <= 100.0 && piece_g > 0.0 && piece_g <= 3.5 {
             return Some(Pack { count: count as u32, piece_g, total_g: js::round(count * piece_g * 1000.0) / 1000.0 });
         }
@@ -414,6 +418,8 @@ mod ambiguous_packs {
         assert!(ambiguous_pack("6-14pk"));
         assert!(!ambiguous_pack("10pk 3.5g"));
         assert!(!ambiguous_pack("Area 52 - 5 Pack 1g Prerolls"));
+        assert_eq!(pack_size("Gush Mints Pre-Roll 7pk | 3.5g").map(|p| (p.count, p.total_g)), Some((7, 3.5)));
+        assert_eq!(pack_size("Joints 2pk 3.5g").map(|p| p.total_g), Some(7.0));
         assert!(!ambiguous_pack("Cali Vibes 2g Rice 3pk 8ct"));
     }
 }

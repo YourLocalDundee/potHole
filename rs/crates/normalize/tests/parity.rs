@@ -108,6 +108,7 @@ fn matches_the_typescript() {
     let finder = products::BrandFinder::new(brands);
     let unit_price = regex::Regex::new(r"(?i)\$\s*\d*\.?\d+\s*(?:/|per|an?|each)?\s*(?:oz|ounces?|g|gr|grams?)\b").unwrap();
     let paper_size = regex::Regex::new(r"(?i)\b(?:cones?|papers?|rolling|wraps?)\b").unwrap();
+    let eighth_pack = regex::Regex::new(r"(?i)\b\d+\s*(?:pk|pack)\b.*\b3\.5\s*g|\b3\.5\s*g\b.*\b\d+\s*(?:pk|pack)\b").unwrap();
     for case in fx["items"].as_array().unwrap() {
         let it = &case["in"];
         let (name, brand, ptype, subtype) = (s(&it["name"]).unwrap(), s(&it["brand"]), s(&it["productType"]), s(&it["subtype"]));
@@ -122,12 +123,16 @@ fn matches_the_typescript() {
         if !unit_price.is_match(name) && !paper_size.is_match(name) {
             c.eq("weightFromName", it, json!(weights::weight_from_name(name)), &case["weightFromName"]);
         }
-        c.eq("packSize", it, opt(pack, |p| json!({ "count": p.count, "pieceG": p.piece_g, "totalG": p.total_g })), &case["packSize"]);
-        c.eq("packTier cheap", it, tiers_json(&products::pack_tier(tier(1.0), pack)), &case["packTierCheap"]);
-        c.eq("packTier dear", it, tiers_json(&products::pack_tier(tier(40.0), pack)), &case["packTierDear"]);
+        // Changed on purpose (2026-11-17): "7pk 3.5g" is 3.5 g in all, not 7 × 3.5 g; "6-14pk ... 10pk" is no pack.
+        let packs_changed = eighth_pack.is_match(name) || products::ambiguous_pack(name);
+        if !packs_changed {
+            c.eq("packSize", it, opt(pack, |p| json!({ "count": p.count, "pieceG": p.piece_g, "totalG": p.total_g })), &case["packSize"]);
+            c.eq("packTier cheap", it, tiers_json(&products::pack_tier(tier(1.0), pack)), &case["packTierCheap"]);
+            c.eq("packTier dear", it, tiers_json(&products::pack_tier(tier(40.0), pack)), &case["packTierDear"]);
+        }
         c.eq("strainFromName", it, json!(products::strain_from_name(name).map(|x| x.text())), &case["strainFromName"]);
         c.eq("BrandFinder", it, json!(finder.find(name)), &case["brandFound"]);
-        c.eq("splitName", it, parts_json(&products::split_name(name, key_brand, ptype)), &case["splitName"]);
+        if !packs_changed { c.eq("splitName", it, parts_json(&products::split_name(name, key_brand, ptype)), &case["splitName"]); }
         let ptype = ptype.unwrap_or("Other");
         c.eq("productKey", it, json!(products::product_key(name, key_brand, ptype, thc_mg)), &case["productKey"]);
         c.eq("productForm", it, json!(forms::product_form(ptype, subtype, name).map(|x| x.text())), &case["productForm"]);

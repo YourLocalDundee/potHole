@@ -321,7 +321,11 @@ fn websites_match_the_typescript() {
 /// ("1875g" for "1.875g", 2026-11-17).
 fn changed_on_purpose(got: &Value) -> bool {
     let re = regex::Regex::new(r"(?i)\b(?:cones?|papers?|rolling|wraps?)\b|\$\s*\d*\.?\d+\s*(?:/|per|an?|each)?\s*(?:oz|ounces?|g|gr|grams?)\b").unwrap();
-    let one = |v: &Value| v.get("name").and_then(Value::as_str).is_some_and(|n| re.is_match(n));
+    // "7pk 3.5g" is 3.5 g in all (2026-11-17); "6-14pk ... 10pk" is no pack.
+    let eighth = regex::Regex::new(r"(?i)\b\d+\s*(?:pk|pack)\b.*\b3\.5\s*g|\b3\.5\s*g\b.*\b\d+\s*(?:pk|pack)\b").unwrap();
+    let one = |v: &Value| {
+        v.get("name").and_then(Value::as_str).is_some_and(|n| re.is_match(n) || eighth.is_match(n) || normalize::products::ambiguous_pack(n))
+    };
     match got {
         Value::Array(a) => a.iter().any(one),
         v => one(v),
