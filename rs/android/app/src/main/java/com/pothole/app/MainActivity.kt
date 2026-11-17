@@ -745,12 +745,14 @@ class MainActivity : Activity() {
         rows.clear()
         shown = emptyList()
         found.onSuccess { f ->
-            shown = f.rows
+            // One sponsored store's best offer at the top, labeled (Sponsors.kt); the rest in the search's order.
+            val (arranged, sponsored) = Sponsors.arrange(f.rows)
+            shown = arranged
             val sq = if (f.squareMiles.isNaN()) "" else String.format(Locale.US, ", %,.0f sq mi", f.squareMiles)
             status.text = String.format(Locale.US, "%,d offers at %d stores%s", f.offers, f.stores, sq) +
                 (if (Search.times(this)) String.format(Locale.US, ": search %.0f ms, %d ms in all", f.ms, ms) else "") +
                 f.warnings.joinToString("") { "\n⚠ $it" }
-            rows.addAll(f.rows.map(::card))
+            rows.addAll(arranged.mapIndexed { i, r -> card(r, i == sponsored) })
             showPins(f.pins)
             lastPins = f.pins
             facets = f.facets
@@ -845,7 +847,7 @@ class MainActivity : Activity() {
      * Edibles and drinks show their pieces and total THC ("10 ct · 100 mg THC, 10 mg each") and price per 100 mg, never
      * a weight in grams or a THC percent.
      */
-    private fun card(r: Row): CharSequence {
+    private fun card(r: Row, sponsored: Boolean = false): CharSequence {
         fun money(x: Double) = String.format(Locale.US, "$%.2f", x)
         val dose = r.type == "Edibles" || r.type == "Drinks"
         val who = when (r.license) { "medical" -> "Medical · "; "recreational" -> "Rec · "; else -> "" }
@@ -880,6 +882,8 @@ class MainActivity : Activity() {
             out.append(text)
             for (sp in spans) out.setSpan(sp, start, out.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
+        if (sponsored) add("Sponsored\n", android.text.style.StyleSpan(android.graphics.Typeface.BOLD), android.text.style.RelativeSizeSpan(0.85f),
+            android.text.style.ForegroundColorSpan(0xffb45309.toInt()))
         add(r.name, android.text.style.StyleSpan(android.graphics.Typeface.BOLD), android.text.style.RelativeSizeSpan(1.12f))
         add("\n")
         add(money(r.effPrice), android.text.style.StyleSpan(android.graphics.Typeface.BOLD), android.text.style.RelativeSizeSpan(1.35f),
@@ -950,6 +954,8 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         intent.getByteArrayExtra("request")?.let(::run)
+        // The update notification tapped while the app is open.
+        if (intent.getBooleanExtra(AppUpdate.EXTRA_INSTALL, false)) AppUpdate.installFromNotice(this)
     }
 
     // ---- the Filters dialog ----
@@ -1099,7 +1105,14 @@ class MainActivity : Activity() {
             showLayers()
             reportFullyDrawn()
             // A newer app on the download page: say so (once a day while it's out).
-            AppUpdate.check(this)
+            // The update notification was tapped: install it; else say when one is out.
+            if (intent?.getBooleanExtra(AppUpdate.EXTRA_INSTALL, false) == true) {
+                intent.removeExtra(AppUpdate.EXTRA_INSTALL)
+                AppUpdate.installFromNotice(this)
+            } else {
+                AppUpdate.check(this)
+            }
+            Thread { Sponsors.refresh(this) }.start()
             // A new phone: ask its home ZIP once, then offer the state it's in to download.
             val offer = {
                 if (states.getOrNull()?.isEmpty() == true) {
@@ -1170,8 +1183,7 @@ class MainActivity : Activity() {
     // ---- the map's lifecycle ----
 
     override fun onStart() { super.onStart(); mapView.onStart() }
-    override fun onResume() { super.onResume(); mapView.onResume(); Search.withTimes = Search.times(this) }
-    override fun onPause() { mapView.onPause(); super.onPause() }
+    override fun onResume() { super.onResume(); mapView.onResume(); Search.withTimes = Search.times(this); AppUpdate.resume(this) }    override fun onPause() { mapView.onPause(); super.onPause() }
     override fun onStop() { mapView.onStop(); super.onStop() }
     override fun onDestroy() { mapView.onDestroy(); super.onDestroy() }
     override fun onLowMemory() { super.onLowMemory(); mapView.onLowMemory() }

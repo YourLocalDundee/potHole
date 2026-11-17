@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The "next" build updates itself from the download page (AppUpdate.kt); the Play build is left to the Play Store,
+     which doesn't allow this permission for apps like it. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <application>
+        <!-- Android's answer to an update install: shows its Install screen, or says what went wrong. -->
+        <receiver android:name=".UpdateInstalled" android:exported="false" />
+    </application>
+</manifest>

@@ -169,6 +169,19 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 - **A stray folder from a bad build copy:** `D:\d\Projects\potHole\rs\android\app\src\main\jniLibs` (three
   `libpothole.so` copies; MSYS path conversion was off in that shell). The safety check wouldn't let me remove
   `D:\d`; Joseph deleted it the same day.
+- **2026-11-17, later: money and self-updates.** Joseph said "sure" to: apply to Mantis (his), sponsored spots
+  sold to dispensaries directly (built), no accounts for now. `PROFIT.md` has the research, ranked.
+  - **Sponsored spots (app 0.6.3, `Sponsors.kt`):** `deploy/minime/site/sponsors.json` (copied to
+    `~/docker/pothole-site/`) lists `{"storeId", "name", "until"}`; store ids are the same across states. The app
+    reads it every 6 hours; a search moves the first row of one sponsored store to the top, labeled "Sponsored".
+    Tested with Elite, Denver (273); the file is `[]` now.
+  - **App updates install themselves (0.6.4):** the update dialog's Download button, the link in its message and the
+    notification download the APK inside the app and hand it to Android's installer (PackageInstaller session,
+    `UpdateInstalled` receiver, `REQUEST_INSTALL_PACKAGES` in the next flavor's own manifest only, since Play
+    doesn't allow it). Android shows its own "Do you want to update this app?" and, the first time, asks to allow
+    potHole to install apps. Any failure falls back to the browser. Tested end to end on the emulator.
+  - **Pushing to GitHub** was refused by the permission check ("then 3" wasn't clear enough); Joseph pushes, or
+    says "push to GitHub".
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
   (5174) 37 of 37, 8,535 items. No errors in either engine's log since the deploy.
