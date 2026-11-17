@@ -215,6 +215,27 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
     asked for CO, CA (743 kept on 406), CT (33), DE (4), NJ (1). New CLI: `pothole-cli kept ST DIR` (kept menus by
     reason), `areas DIR`, `set-area ID HOURS ARGS DIR`. A CLI-only change deploys with `--packd-only`, which doesn't
     cut off fetcherd's refreshes (a full deploy does).
+  - **Data, done (engines 2ba6338):** flags check edibles at the dose the app shows (name first) and the corrected
+    type, so "Kush Drops 1000mg" at $2.25 (the source says 100 mg) is flagged and sorted last; Weedmaps gram tiers of
+    100+ on a vape or concentrate are milligrams (Ethos, Lebanon OH: pods at 590 g); food filed by weight (honey
+    sticks, gummies, chews) is Edibles and pet treats ("Gruffies ... Hip Treats") are Other; Dutchie accepts a menu
+    with 90% of the items it counts (98% kept 16 CO menus weeks old over a few sold-out items). Weedmaps CO after the
+    area fix: 476 ok, 0 kept (from 314).
+  - **App 0.6.7, checked on the emulator:** Deals searches 25 miles around home when nothing's searched; a "$/g THC"
+    sort (price per gram over the THC share; the card shows it); a morning notification of the 3 best deals near
+    home (`Morning.kt`, Settings switch, from 8 AM in the update job); favorite stores (star on the Store page, a
+    list on Saved, new deals as a notification, `Favorites.kt`); a row's menu: Share this deal, every price of its
+    brand in the state (a whole-state search, area mode 2 now uses the last search's state), compare its store with
+    another (products both carry by name and size, both prices), "This price is wrong: hide it" (on the phone only,
+    `Hidden.kt`; Settings brings them back); dark mode following the phone (`PotHoleApp`, res/values-night,
+    `Ui` colors switch); pins faded for menus over a week old with a key under the map; a home screen widget with the
+    cheapest eighth near home (`CheapestWidget`, refreshed by the update job and on opening; not placed on the
+    emulator, which can't add widgets from the shell); from the old app: alerts marked read (tap one, or Mark all
+    read), saved against typical prices per month on Trips, Remove this trip.
+  - **Sponsor numbers:** phones count each sponsored spot shown and tapped and send the counts with their check-in
+    (`"sponsor": {"273": [12, 1]}`); `pothole-cli sponsor-stats STORE DIR [days]` lists them by day. A page on the
+    site per sponsor isn't built; the CLI's output is what to send a store for now.
+  - **Random cities, round 2:** Columbus, Philadelphia, Miami, Portland OR, Baltimore (fixes above).
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
   (5174) 37 of 37, 8,535 items. No errors in either engine's log since the deploy.
