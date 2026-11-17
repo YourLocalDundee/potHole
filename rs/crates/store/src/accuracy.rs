@@ -109,6 +109,9 @@ pub async fn check_store(net: &Net, store: &Store, store_id: u32, source: Source
     let (mut matched, mut changed) = (0u32, 0u32);
     let (mut missing, mut extra, mut price, mut sales) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut seen = HashSet::new();
+    // Against the live menu now, whatever changed when: the price a shopper sees at the store against potHole's.
+    let (mut same_now, mut differ_now) = (0u32, 0u32);
+    let mut differ_samples = Vec::new();
     let regular = |price: f64, original: Option<f64>| original.filter(|o| *o > price).unwrap_or(price);
     for it in &theirs {
         // Changed at the source after potHole's copy: not potHole's mistake.
@@ -117,6 +120,16 @@ pub async fn check_store(net: &Net, store: &Store, store_id: u32, source: Source
             let key = format!("{}|{}", it.source_item_id, p.tier);
             seen.insert(key.clone());
             let label = p.label.as_str();
+            if let Some(o) = ours.get(&key) {
+                if (o.price - p.price).abs() <= 0.01 {
+                    same_now += 1;
+                } else {
+                    differ_now += 1;
+                    if differ_samples.len() < 3 {
+                        differ_samples.push(format!("{} {}: potHole ${} live ${}", it.name, size(p.weight_g, label), num_text(o.price), num_text(p.price)));
+                    }
+                }
+            }
             if later {
                 changed += 1;
                 continue;
@@ -168,9 +181,12 @@ pub async fn check_store(net: &Net, store: &Store, store_id: u32, source: Source
     };
     w.add_accuracy_check(&check).map_err(e)?;
     w.commit().map_err(e)?;
+    let live = theirs.iter().map(|i| i.prices.len()).sum::<usize>();
     Ok(format!(
-        "{label} ({}): {matched} match, {} gone, {} new, {} price, {changed} changed since",
-        source.text(), missing.len(), extra.len(), price.len()
+        "{label} ({}): {matched} match, {} gone, {} new, {} price, {changed} changed since | now: {same_now} same, {differ_now} differ, {} live not in potHole, {} in potHole not live, {live} live, menu {:.1} h old | {}",
+        source.text(), missing.len(), extra.len(), price.len(),
+        live - (same_now + differ_now) as usize, missing.len(),
+        (now.0 - fetched_at.0) as f64 / 3_600_000.0, differ_samples.join("; ")
     ))
 }
 
