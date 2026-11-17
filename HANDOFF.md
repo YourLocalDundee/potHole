@@ -168,7 +168,7 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
   with a temporary versionCode 999.
 - **A stray folder from a bad build copy:** `D:\d\Projects\potHole\rs\android\app\src\main\jniLibs` (three
   `libpothole.so` copies; MSYS path conversion was off in that shell). The safety check wouldn't let me remove
-  `D:\d`; Joseph deletes it.
+  `D:\d`; Joseph deleted it the same day.
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
   (5174) 37 of 37, 8,535 items. No errors in either engine's log since the deploy.
