@@ -586,7 +586,8 @@ fn kept(st: &str, dir: &str) {
             }
             let age = l.menu_fetched_at.map_or(f64::NAN, |m| (now - m.0) as f64 / 86_400_000.0);
             let note = t(l.menu_note);
-            let short: String = note.split(':').next().unwrap_or("").chars().take(40).collect();
+            // The reason without its address or numbers: "refresh failed: 406", "came back empty".
+            let short: String = note.split(" from ").next().unwrap_or("").chars().filter(|c| !c.is_ascii_digit() || note.contains(" 40")).take(60).collect();
             *reasons.entry(format!("{} {short}", l.source.text())).or_default() += 1;
             let name = r.store(id).ok().flatten().map(|s| t(Some(s.name))).unwrap_or_default();
             rows.push((age, format!("{age:.1} d	{}	{id}	{name}	{sid}	{note}", l.source.text())));
