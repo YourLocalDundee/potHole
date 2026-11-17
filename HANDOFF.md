@@ -202,6 +202,13 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
   - **App size:** the engine libraries are compressed in the APK (`useLegacyPackaging`): arm64 30.6 to 12.6 MB,
     32-bit 23.3 to 11.5 MB; about 11 MB more once installed. The startup profile (D5) was already in. D1's library
     split stays out: Play's on-demand modules don't reach a sideloaded APK.
+- **2026-11-17, queue (Joseph: "All them that you can do and add thats still missing that the og had"; search speed
+  still waits for the desktop):** data: old Colorado menus ("last refresh was kept back"), too-cheap edibles
+  (Kush Drops 1000mg $2.25), Deals near home when nothing's searched, more random cities. New: price per gram of
+  THC sort, a morning "best deals near home" notification, favorite stores with deal alerts, store against store,
+  brand page, home screen widget, dark mode, share a deal, map shaded by price, "wrong price" button, old menus faded
+  on the map, a sponsor stats page. From the old web app: remove a trip, saved per month on Trips, mark alerts read.
+  Ticked off below as each lands.
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
   (5174) 37 of 37, 8,535 items. No errors in either engine's log since the deploy.

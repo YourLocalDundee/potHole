@@ -53,6 +53,7 @@ async fn main() {
         ["repack", file, dir, out] => repack(file, dir, out),
         ["search", file, query, at, out] => search_file(file, query, at, out),
         ["searches", st, dir, rest @ ..] => searches(st, dir, rest.first().copied()),
+        ["kept", st, dir] => kept(st, dir),
         ["bench", file, queries, at, out_dir] => bench(file, queries, at, out_dir),
         ["keycheck", file] => keycheck(file),
         ["refresh", source @ ("dutchie" | "weedmaps" | "jane" | "websites" | "leafly" | "registry"), area, dir, rest @ ..] => {
@@ -538,6 +539,40 @@ fn pack_state(st: &str, dir: &str, out: &str, at: Option<&str>, base: Option<&st
 }
 
 /// A search on a state file (`search FILE QUERY.json AT OUT.json`): the search API's body, at an ISO time.
+/// Menus kept back in a state: each listing whose last refresh was kept (failed, empty or shrunk), with its source,
+/// the menu's age and why, oldest first; then the reasons counted.
+fn kept(st: &str, dir: &str) {
+    use store::View;
+    let state = model::State::parse(st).expect("a state code");
+    let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("can't open the store");
+    let r = store.read().expect("read");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let t = |id: Option<model::StrId>| id.and_then(|i| r.text(i).ok().flatten()).unwrap_or_default();
+    let mut rows: Vec<(f64, String)> = Vec::new();
+    let mut reasons: std::collections::BTreeMap<String, usize> = Default::default();
+    for id in r.stores_in(state).expect("stores") {
+        for (sid, l) in r.sources_of(id).expect("sources") {
+            if t(l.menu_status) != "kept" {
+                continue;
+            }
+            let age = l.menu_fetched_at.map_or(f64::NAN, |m| (now - m.0) as f64 / 86_400_000.0);
+            let note = t(l.menu_note);
+            let short: String = note.split(':').next().unwrap_or("").chars().take(40).collect();
+            *reasons.entry(format!("{} {short}", l.source.text())).or_default() += 1;
+            let name = r.store(id).ok().flatten().map(|s| t(Some(s.name))).unwrap_or_default();
+            rows.push((age, format!("{age:.1} d	{}	{id}	{name}	{sid}	{note}", l.source.text())));
+        }
+    }
+    rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+    println!("{} menus kept back in {}", rows.len(), state.usps());
+    for (_, line) in rows.iter().take(40) {
+        println!("{line}");
+    }
+    for (k, n) in reasons {
+        println!("{n}	{k}");
+    }
+}
+
 /// The sponsored-spot numbers: for each store in a state, the searches and the phones that searched within 25 miles of
 /// it in the last `days` (30 by default), most first. A search is a phone's searched spot, sent at most hourly per
 /// area (CheckIn.kt).
