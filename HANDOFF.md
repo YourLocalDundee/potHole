@@ -166,7 +166,7 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
   notification per version); Download opens the APK for the phone's ABI. The Play build skips it. **Every upload
   now also updates `version.json`** (copied to `~/docker/pothole-site/` with `index.html`). Tested on the emulator
   with a temporary versionCode 999.
-- **A stray folder from a bad build copy:** `D:\d\Projects\potHolesndroidpp\src\main\jniLibs` (three
+- **A stray folder from a bad build copy:** `D:\d\Projects\potHole\rs\android\app\src\main\jniLibs` (three
   `libpothole.so` copies; MSYS path conversion was off in that shell). The safety check wouldn't let me remove
   `D:\d`; Joseph deletes it.
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
