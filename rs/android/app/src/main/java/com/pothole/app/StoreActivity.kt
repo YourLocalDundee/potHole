@@ -61,6 +61,9 @@ class StoreActivity : Activity() {
         if (website.isNotEmpty()) actions += button("Website") { view(if (website.startsWith("http")) website else "https://$website") }
         if (!lat.isNaN()) actions += button("Navigate", primary = true) { Nav.one(this, Nav.Place(id, name, lat, lon)) }
         if (actions.isNotEmpty()) body.addView(row(*actions.toTypedArray()))
+        // A favorite: listed on the Saved screen, and its new deals come as a notification.
+        fun favLabel() = if (Favorites.has(this, id)) "★ Favorite (tap to remove)" else "☆ Add to favorites"
+        body.addView(button(favLabel()) {}.apply { setOnClickListener { Favorites.toggle(this@StoreActivity, id, name); text = favLabel() } })
 
         if (week.isNotEmpty()) {
             body.addView(text("Hours", 16f))

@@ -25,6 +25,9 @@ class SavedActivity : Activity() {
     private lateinit var savedLines: Ui.Lines
     private lateinit var alertLines: Ui.Lines
     private var saved: List<SavedRow> = emptyList()
+    private var alertCount = 0
+    private lateinit var favLines: Ui.Lines
+    private var favs: List<Favorites.Fav> = emptyList()
     private lateinit var savedList: android.widget.ListView
 
     override fun onCreate(saved: Bundle?) {
@@ -36,13 +39,24 @@ class SavedActivity : Activity() {
         status = text()
         savedLines = Ui.Lines(this)
         alertLines = Ui.Lines(this)
+        favLines = Ui.Lines(this)
         savedList = list(savedLines).apply { setOnItemClickListener { _, _, i, _ -> this@SavedActivity.saved.getOrNull(i)?.let(::open) } }
         setContentView(column(screens(), text("Saved searches", 16f), status).apply {
             fill(savedList)
             addView(text("Alerts", 16f).apply { setPadding(0, dp(12), 0, 0) })
-            addView(row(button("Check now") { check() }, button("Clear") { alerts(Core.profile(WireOut().u8(14).bytes())) }))
+            addView(row(button("Check now") { check() }, button("Mark all read") { alerts(Core.profile(WireOut().u8(25).u32(-1).bytes())) },
+                button("Clear") { alerts(Core.profile(WireOut().u8(14).bytes())) }))
             addView(row(button("Today's digest") { digest(false) }, button("This week's digest") { digest(true) }))
-            fill(list(alertLines))
+            fill(list(alertLines).apply {
+                setOnItemClickListener { _, _, i, _ -> if (i < alertCount) alerts(Core.profile(WireOut().u8(25).u32(i).bytes())) }
+            })
+            // Favorite stores (starred on a store's page): a tap opens the store.
+            addView(text("Favorite stores", 16f).apply { setPadding(0, dp(12), 0, 0) })
+            fill(list(favLines).apply {
+                setOnItemClickListener { _, _, i, _ ->
+                    favs.getOrNull(i)?.let { startActivity(android.content.Intent(this@SavedActivity, StoreActivity::class.java).putExtra("store", it.id)) }
+                }
+            })
         })
     }
 
@@ -50,6 +64,9 @@ class SavedActivity : Activity() {
         super.onResume()
         show(Core.profile(WireOut().u8(9).bytes()))
         alerts(Core.profile(WireOut().u8(13).bytes()))
+        favs = Favorites.all(this)
+        favLines.clear()
+        favLines.addAll(favs.map { it.name }.ifEmpty { listOf("None yet: tap \"Add to favorites\" on a store's page. Their new deals come as a notification.") })
     }
 
     private fun show(bytes: ByteArray) {
@@ -76,8 +93,12 @@ class SavedActivity : Activity() {
         val r = answer(bytes).getOrElse { status.text = it.message; return }
         val list = List(r.u32()) {
             val (_, title, body) = Triple(r.text(), r.text(), r.text())
-            "$title\n$body\n${Ui.date(r.i64())}"
+            val at = r.i64()
+            val read = r.u8() == 1
+            // Unread ones marked, as the old web app did; a tap marks one read.
+            "${if (read) "" else "● "}$title\n$body\n${Ui.date(at)}"
         }
+        alertCount = list.size
         alertLines.clear()
         alertLines.addAll(list.ifEmpty { listOf("No alerts.") })
     }

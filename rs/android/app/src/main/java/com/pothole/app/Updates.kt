@@ -252,6 +252,8 @@ class UpdateJob : JobService() {
             Updates.open(this)
             CheckIn.send(this)
             AppUpdate.notifyIfNewer(this)
+            runCatching { Morning.maybeNotify(this) }
+            runCatching { Favorites.check(this) }
             readUpdate(Core.update(updateRequest(true))).onSuccess {
                 Updates.notifyAlerts(this, it.alerts)
                 Updates.backupIfStale(this, it)

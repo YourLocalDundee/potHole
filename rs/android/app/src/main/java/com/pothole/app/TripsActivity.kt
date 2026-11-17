@@ -64,7 +64,9 @@ class TripsActivity : Activity() {
         val months = List(r.u32()) {
             val (month, n) = r.text() to r.u32()
             val (total, paid) = r.f64() to r.f64()
-            String.format(Locale.US, "%s: %d trip%s, %s with tax%s", month, n, if (n > 1) "s" else "", Ui.money(total), if (paid > 0) ", ${Ui.money(paid)} paid" else "")
+            val saved = r.f64()
+            String.format(Locale.US, "%s: %d trip%s, %s with tax%s%s", month, n, if (n > 1) "s" else "", Ui.money(total),
+                if (paid > 0) ", ${Ui.money(paid)} paid" else "", if (saved > 0) ", saved ${Ui.money(saved)} against typical prices" else "")
         }
         status.text = if (trips.isEmpty()) "No trips yet: finish one from the cart." else "By month:\n" + months.joinToString("\n") + "\nTap a trip to fill in what you paid or add a receipt photo."
         lines.clear()
@@ -73,11 +75,14 @@ class TripsActivity : Activity() {
 
     private fun open(t: TripRow) {
         val choices = t.stops.map { "What I paid at ${it.title.substringBefore(':')}" } + "Add a receipt photo" +
-            t.photos.mapIndexed { i, _ -> "Receipt photo ${i + 1}" }
+            t.photos.mapIndexed { i, _ -> "Receipt photo ${i + 1}" } + "Remove this trip"
         AlertDialog.Builder(this).setItems(choices.toTypedArray()) { _, i ->
             when {
                 i < t.stops.size -> paid(t.stops[i])
                 i == t.stops.size -> photo(t.index)
+                i == choices.size - 1 -> AlertDialog.Builder(this).setMessage("Remove this trip and its totals? Receipt photos stay in the photo library.")
+                    .setPositiveButton("Remove") { _, _ -> show(Core.profile(WireOut().u8(26).u32(t.index).bytes())) }
+                    .setNegativeButton("Cancel", null).show()
                 else -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(t.photos[i - t.stops.size - 1])).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
             }
         }.show()

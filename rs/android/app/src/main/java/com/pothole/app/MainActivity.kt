@@ -902,7 +902,9 @@ class MainActivity : Activity() {
         val unit = if (dose) {
             if (r.per100.isNaN()) "" else " · ${money(r.per100)}/100mg" + if (r.typicalPer100.isNaN()) "" else " (typical ${money(r.typicalPer100)})"
         } else {
-            if (r.pricePerG.isNaN()) "" else " · ${money(r.pricePerG)}/g" + if (r.typicalPerG.isNaN()) "" else " (typical ${money(r.typicalPerG)})"
+            (if (r.pricePerG.isNaN()) "" else " · ${money(r.pricePerG)}/g" + if (r.typicalPerG.isNaN()) "" else " (typical ${money(r.typicalPerG)})") +
+                // What a gram of THC costs, when that's the sort.
+                if (sortKey == "price_per_g_thc" && !r.pricePerG.isNaN() && r.thcUnit == "%" && r.thc > 1 && r.thc <= 100) " · ${money(r.pricePerG / (r.thc / 100))}/g THC" else ""
         }
         val was = if (!r.original.isNaN() && r.original > r.effPrice) "  was ${money(r.original)}" else ""
         val tax = if (r.afterTax.isNaN()) "" else "${money(r.afterTax)} after tax"
@@ -1257,7 +1259,8 @@ class MainActivity : Activity() {
         val SERVICES = listOf("storefront", "pickup", "delivery", "curbside")
         /** The sort buttons: label, the search's column, and whether a first tap sorts high to low. */
         val SORTS = listOf(
-            Triple("\$/g", "", false), Triple("Price", "price", false), Triple("\$/100mg", "price_per_100mg_thc", false),
+            Triple("\$/g", "", false), Triple("\$/g THC", "price_per_g_thc", false), Triple("Price", "price", false),
+            Triple("\$/100mg", "price_per_100mg_thc", false),
             Triple("Size", "size", true), Triple("THC", "thc", true), Triple("Distance", "distance", false),
             Triple("Drive", "drive", false), Triple("Deal", "deal_score", false), Triple("Store", "store", false),
         )

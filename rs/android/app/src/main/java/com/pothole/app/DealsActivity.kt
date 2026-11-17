@@ -28,6 +28,8 @@ class DealsActivity : Activity() {
     private lateinit var status: android.widget.TextView
     private lateinit var lines: Ui.Lines
     private var deals: List<Deal> = emptyList()
+    /** The home search for the deals ran (once per screen). */
+    private var searchedHome = false
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
@@ -62,7 +64,22 @@ class DealsActivity : Activity() {
         picked.forEach(req::text)
         req.u8(if (everyone.isChecked) 1 else 0)
         lines.clear()
-        val r = answer(Core.deals(req.bytes())).getOrElse { status.text = it.message; deals = emptyList(); return }
+        val r = answer(Core.deals(req.bytes())).getOrElse {
+            deals = emptyList()
+            // Nothing searched yet: the deals 25 miles around home, from a search run here (once).
+            val home = Roads.home(this)
+            if (home != null && !searchedHome) {
+                searchedHome = true
+                status.text = "Finding the deals around home…"
+                Ui.work.execute {
+                    Core.search(Search.request("", Area.Point(home.lat, home.lon), Wants(25.0, 0, false, "", "", emptyMap()), 50))
+                    runOnUiThread { show() }
+                }
+            } else {
+                status.text = if (home == null) "Search first, or set your home ZIP in Settings: the deals are the searched stores'." else it.message
+            }
+            return
+        }
         val (total, stores, n) = Triple(r.u32(), r.u32(), r.u32())
         deals = List(n) {
             val (store, city) = r.text() to r.text()

@@ -524,7 +524,13 @@ impl Phone {
                         paid: b.paid,
                     })
                     .collect();
-                self.profile.trips.push(Trip { at: now_ms(), stops, photos: vec![] });
+                let saved: f64 = self
+                    .profile
+                    .cart
+                    .iter()
+                    .filter_map(|l| l.typical_price.or(l.original_price).filter(|t| t.is_finite() && *t > l.price).map(|t| t - l.price))
+                    .sum();
+                self.profile.trips.push(Trip { at: now_ms(), stops, photos: vec![], saved: (saved * 100.0).round() / 100.0 });
                 self.profile.cart.clear();
                 self.profile.cart_paid.clear();
                 self.profile.cart_order.clear();
@@ -563,6 +569,27 @@ impl Phone {
             24 => {
                 let (id, lat, lon) = (r.u32()?, r.f64()?, r.f64()?);
                 self.store_address(id, lat, lon)
+            }
+            // Mark one alert read (its place in the list as shown, newest first), or all of them (25 with u32::MAX).
+            25 => {
+                let i = r.u32()?;
+                let n = self.profile.alerts.len();
+                for (k, a) in self.profile.alerts.iter_mut().enumerate() {
+                    if i == u32::MAX || n - 1 - k == i as usize {
+                        a.read = true;
+                    }
+                }
+                self.save_profile()?;
+                self.alerts_answer()
+            }
+            // Remove a finished trip (its index as `trips_answer` gives it).
+            26 => {
+                let i = r.u32()? as usize;
+                if i < self.profile.trips.len() {
+                    self.profile.trips.remove(i);
+                }
+                self.save_profile()?;
+                self.trips_answer()
             }
             19 => {
                 let weekly = r.u8()? == 1;
@@ -762,7 +789,7 @@ impl Phone {
         let mut o = Out::ok();
         o.u32(self.profile.alerts.len() as u32);
         for a in self.profile.alerts.iter().rev() {
-            o.text(&a.kind).text(&a.title).text(&a.body).i64(a.at);
+            o.text(&a.kind).text(&a.title).text(&a.body).i64(a.at).u8(u8::from(a.read));
         }
         o.finish()
     }
@@ -825,7 +852,7 @@ impl Phone {
             let last = s.last_best;
             let (mut new_best, mut new_label, mut seen) = (last, s.last_best_label.clone(), s.seen_keys.clone());
             let mut add = |kind: &str, title: String, body: String| {
-                self.profile.alerts.push(Alert { saved_id: s.id, kind: kind.into(), title, body, at: now });
+                self.profile.alerts.push(Alert { saved_id: s.id, kind: kind.into(), title, body, at: now, read: false });
                 raised += 1;
             };
             match (s.alert.as_str(), best) {
@@ -913,7 +940,7 @@ impl Phone {
                 o.text(p);
             }
         }
-        let mut months: Vec<(String, u32, f64, f64)> = Vec::new();
+        let mut months: Vec<(String, u32, f64, f64, f64)> = Vec::new();
         for t in trips {
             let month = jiff::Timestamp::from_millisecond(t.at).map(|x| x.to_string()[..7].to_owned()).unwrap_or_default();
             let total: f64 = t.stops.iter().map(|s| s.subtotal + s.tax).sum();
@@ -923,14 +950,15 @@ impl Phone {
                     m.1 += 1;
                     m.2 += total;
                     m.3 += if paid.is_nan() { 0.0 } else { paid };
+                    m.4 += t.saved;
                 }
-                None => months.push((month, 1, total, if paid.is_nan() { 0.0 } else { paid })),
+                None => months.push((month, 1, total, if paid.is_nan() { 0.0 } else { paid }, t.saved)),
             }
         }
         months.sort_by(|a, b| b.0.cmp(&a.0));
         o.u32(months.len() as u32);
-        for (m, n, total, paid) in &months {
-            o.text(m).u32(*n).f64(*total).f64(*paid);
+        for (m, n, total, paid, saved) in &months {
+            o.text(m).u32(*n).f64(*total).f64(*paid).f64(*saved);
         }
         o.finish()
     }

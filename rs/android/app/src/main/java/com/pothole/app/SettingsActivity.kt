@@ -102,6 +102,11 @@ class SettingsActivity : Activity() {
                 isChecked = Search.times(this@SettingsActivity)
                 setOnCheckedChangeListener { _, on -> Search.setTimes(this@SettingsActivity, on) }
             },
+            CheckBox(this).apply {
+                text = "Today's best deals near home (a notification each morning)"
+                isChecked = Morning.on(this@SettingsActivity)
+                setOnCheckedChangeListener { _, on -> Morning.set(this@SettingsActivity, on) }
+            },
             text("Directions", 16f),
             text("potHole plans the trip; your map app drives it. MapQuest shows plate-reader cameras with its Surveillance Layer on; DeFlock and FlockHopper route around them."),
             navText,

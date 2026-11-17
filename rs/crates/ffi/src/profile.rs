@@ -106,6 +106,8 @@ pub struct Alert {
     pub title: String,
     pub body: String,
     pub at: i64,
+    /// Marked read on the Saved screen (the old web app's "Mark read").
+    pub read: bool,
 }
 
 /// One store of a finished trip: what was bought there, its subtotal, estimated tax and what was paid.
@@ -129,6 +131,9 @@ pub struct Trip {
     pub stops: Vec<TripStop>,
     /// Receipt photos kept in the app's folder.
     pub photos: Vec<String>,
+    /// What the trip saved against the typical prices nearby (or the regular price when on sale), when it was
+    /// finished: the old web app's "Saved" by month.
+    pub saved: f64,
 }
 
 /// State updates from minime (`updates`).

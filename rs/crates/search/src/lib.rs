@@ -1026,6 +1026,19 @@ fn run(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dyn Roads>, hi
             "size" => col(opt(p.weight_g[x.price as usize].to_native()), opt(p.weight_g[y.price as usize].to_native()), desc)
                 .then(asc(x.eff_ppg, y.eff_ppg)),
             "thc" => col(opt(it.thc[x.item as usize].to_native()), opt(it.thc[y.item as usize].to_native()), desc).then(asc(x.eff_ppg, y.eff_ppg)),
+            // Price per gram of THC: per gram over the THC share, so a $25 eighth at 30% beats a $20 one at 15%.
+            // Flagged prices after the clean ones; no THC percent goes last.
+            "price_per_g_thc" => {
+                let v = |r: &Row| {
+                    let thc = opt(it.thc[r.item as usize].to_native()).filter(|t| *t > 1.0 && *t <= 100.0);
+                    let pct = PotencyUnit::from_code(it.thc_unit[r.item as usize]) == Some(PotencyUnit::Percent);
+                    r.eff_ppg.zip(thc.filter(|_| pct)).map(|(g, t)| g / (t / 100.0))
+                };
+                (p.auto_flags[x.price as usize].len.to_native() != 0)
+                    .cmp(&(p.auto_flags[y.price as usize].len.to_native() != 0))
+                    .then(col(v(x), v(y), desc))
+                    .then(asc(Some(x.eff), Some(y.eff)))
+            }
             "source" => text_col(source_name(x), source_name(y)).then(asc(x.eff_ppg, y.eff_ppg)),
             // Flagged prices after the clean ones, the order the state file keeps (`store::packing`).
             _ => (p.auto_flags[x.price as usize].len.to_native() != 0)
