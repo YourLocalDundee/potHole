@@ -55,6 +55,7 @@ async fn main() {
         ["searches", st, dir, rest @ ..] => searches(st, dir, rest.first().copied()),
         ["kept", st, dir] => kept(st, dir),
         ["areas", dir] => list_areas(dir),
+        ["set-area", id, hours, args, dir] => set_area(id, hours, args, dir),
         ["bench", file, queries, at, out_dir] => bench(file, queries, at, out_dir),
         ["keycheck", file] => keycheck(file),
         ["refresh", source @ ("dutchie" | "weedmaps" | "jane" | "websites" | "leafly" | "registry"), area, dir, rest @ ..] => {
@@ -551,6 +552,20 @@ fn list_areas(dir: &str) {
         println!("{}	{}	{}	{}	{}	{}	{}	{args}", a.id, a.source.text(), a.state.map_or("-", model::State::usps),
             if a.enabled { "on" } else { "off" }, a.every_hours, iso(a.last_run_at), iso(a.requested_at));
     }
+}
+
+/// Changes a refresh area's hours between runs and its args (JSON, as `areas` prints them).
+fn set_area(id: &str, hours: &str, args: &str, dir: &str) {
+    let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("can't open the store");
+    let id: u32 = id.parse().expect("an area id");
+    let _: Value = serde_json::from_str(args).expect("args as JSON");
+    let mut w = store.write().expect("write");
+    let mut a = w.area(id).expect("read").unwrap_or_else(|| panic!("no area {id}"));
+    a.every_hours = hours.parse().expect("hours");
+    a.args = w.string(args).expect("string");
+    w.put_area(&a).expect("write");
+    w.commit().expect("commit");
+    println!("area {id} ({}): every {} h, {args}", a.source.text(), a.every_hours);
 }
 
 /// Menus kept back in a state: each listing whose last refresh was kept (failed, empty or shrunk), with its source,
