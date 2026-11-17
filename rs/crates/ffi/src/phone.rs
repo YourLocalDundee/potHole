@@ -434,7 +434,19 @@ fn answer(result: &Value, took: f64, square_miles: f64) -> Vec<u8> {
             let matches = x["matches"].as_u64().unwrap_or(0) as u32;
             let ppg = x["bestPricePerG"].as_f64();
             let colour = if matches > 0 { price_colour(ppg, lo, hi) } else { GREY };
-            let label = ppg.map_or(String::new(), |v| format!("${v:.2}/g"));
+            let mut label = ppg.map_or(String::new(), |v| format!("${v:.2}/g"));
+            // A store whose newest menu is over a week old fades on the map and says how old (its prices may be gone).
+            let newest = x["sources"].as_array().into_iter().flatten()
+                .filter_map(|l| l["menuFetchedAt"].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok()).map(|t| t.as_millisecond()))
+                .max();
+            let days = newest.map(|t| (crate::screens::now_ms() - t) as f64 / 86_400_000.0);
+            let colour = match days {
+                Some(d) if d > 7.0 => {
+                    label = format!("{label}{}menu {d:.0} d old", if label.is_empty() { "" } else { " · " });
+                    (colour & 0x00FF_FFFF) | 0x5500_0000
+                }
+                _ => colour,
+            };
             o.u32(x["id"].as_u64().unwrap_or(0) as u32);
             o.f64(num(&x["lat"])).f64(num(&x["lon"])).text(&text(&x["name"])).u32(matches).u32(colour).text(&label);
         }

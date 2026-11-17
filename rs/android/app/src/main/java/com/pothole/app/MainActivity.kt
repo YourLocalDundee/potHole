@@ -629,6 +629,8 @@ class MainActivity : Activity() {
         val features = pins.map { p ->
             Feature.fromGeometry(Point.fromLngLat(p.lon, p.lat)).apply {
                 addStringProperty("color", String.format("#%06X", p.argb and 0xFFFFFF))
+                // Faded: a store whose newest menu is over a week old (Rust lowers its alpha).
+                addNumberProperty("opacity", if ((p.argb ushr 24) < 0xFF) 0.35f else 1f)
                 addStringProperty("name", p.name)
                 addNumberProperty("id", p.id)
                 addStringProperty("label", p.label)
@@ -688,6 +690,7 @@ class MainActivity : Activity() {
         style.addLayer(LineLayer("stroke-line", "stroke").withProperties(PropertyFactory.lineColor(Color.rgb(124, 58, 237)), PropertyFactory.lineWidth(3f)))
         style.addLayer(CircleLayer("stores-dot", "stores").withProperties(
             PropertyFactory.circleRadius(7f), PropertyFactory.circleColor(Expression.toColor(Expression.get("color"))),
+            PropertyFactory.circleOpacity(Expression.get("opacity")), PropertyFactory.circleStrokeOpacity(Expression.get("opacity")),
             PropertyFactory.circleStrokeColor(Color.WHITE), PropertyFactory.circleStrokeWidth(1.5f)))
         style.addLayer(CircleLayer("handles-dot", "handles").withProperties(PropertyFactory.circleRadius(6f),
             PropertyFactory.circleColor(Color.WHITE), PropertyFactory.circleStrokeColor(Color.rgb(47, 125, 79)), PropertyFactory.circleStrokeWidth(2f)))
@@ -751,7 +754,7 @@ class MainActivity : Activity() {
         shown = emptyList()
         found.onSuccess { f ->
             // One sponsored store's best offer at the top, labeled (Sponsors.kt); the rest in the search's order.
-            val (arranged, sponsored) = Sponsors.arrange(f.rows)
+            val (arranged, sponsored) = Sponsors.arrange(Hidden.filter(this, f.rows))
             shown = arranged
             val sq = if (f.squareMiles.isNaN()) "" else String.format(Locale.US, ", %,.0f sq mi", f.squareMiles)
             status.text = String.format(Locale.US, "%,d offers at %d stores%s", f.offers, f.stores, sq) +
@@ -797,6 +800,9 @@ class MainActivity : Activity() {
         (resultsList.layoutParams as LinearLayout.LayoutParams).weight = if (on) 1f else 1.6f
         mapBox.requestLayout()
         mapButton.text = if (on) "Hide map" else "Show map"
+        // What the pins' colors mean, once, when the map comes up over the results.
+        val key = "\nPins: green the cheapest per gram, red the dearest; faded, a menu over a week old."
+        if (on && !status.text.contains(key.trim())) status.append(key)
     }
 
     /** One pill: green when chosen. */
@@ -945,6 +951,10 @@ class MainActivity : Activity() {
             "Add to trip" to { status.text = addToCart(r.itemId, r.tier).fold({ "Added to the trip: ${r.name} at ${r.store}" }, { it.message }) },
             "Navigate to ${r.store}" to { openStore(r.storeId) },
             "Share this deal" to { shareDeal(r) },
+            "This price is wrong: hide it" to {
+                Hidden.hide(this, r.itemId, r.tier)
+                lastRequest?.let(::run)
+            },
         )
         if (r.brand.isNotEmpty()) choices += "Every ${r.brand} price in the state" to { brandPage(r.brand) }
         if (lastPins.size > 1) choices += "Compare ${r.store} with another store" to { compareStores(r) }

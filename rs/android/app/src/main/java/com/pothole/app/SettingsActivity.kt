@@ -102,6 +102,9 @@ class SettingsActivity : Activity() {
                 isChecked = Search.times(this@SettingsActivity)
                 setOnCheckedChangeListener { _, on -> Search.setTimes(this@SettingsActivity, on) }
             },
+            button("Show the prices I hid again (${Hidden.all(this).size})") { Hidden.clear(this) }.apply {
+                setOnClickListener { Hidden.clear(this@SettingsActivity); text = "Show the prices I hid again (0)" }
+            },
             CheckBox(this).apply {
                 text = "Today's best deals near home (a notification each morning)"
                 isChecked = Morning.on(this@SettingsActivity)
