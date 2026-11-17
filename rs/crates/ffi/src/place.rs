@@ -50,7 +50,12 @@ pub fn url_for(q: &str, near: Option<(f64, f64)>) -> Option<(bool, String)> {
     if text.len() == 5 && text.bytes().all(|b| b.is_ascii_digit()) {
         return Some((true, format!("https://api.zippopotam.us/us/{text}")));
     }
-    let mut params = vec![("q", text.to_owned()), ("limit", "6".into()), ("lang", "en".into())];
+    // "Boston, MA": ask for "Boston, Massachusetts" and don't lean toward the map's spot, which put Seattle's East
+    // Boston Street first.
+    let named = named_state(text);
+    let q = named.map_or_else(|| text.to_owned(), |(base, st)| format!("{base}, {}", st.name()));
+    let near = if named.is_some() { None } else { near };
+    let mut params = vec![("q", q), ("limit", "6".into()), ("lang", "en".into())];
     if let Some((lat, lon)) = near {
         params.push(("lat", normalize::js::num_text(lat)));
         params.push(("lon", normalize::js::num_text(lon)));
@@ -59,6 +64,18 @@ pub fn url_for(q: &str, near: Option<(f64, f64)>) -> Option<(bool, String)> {
     params.push(("bbox", "-170,15,-60,72".into()));
     let qs: Vec<String> = params.iter().map(|(k, v)| format!("{k}={}", query_part(v))).collect();
     Some((false, format!("https://photon.komoot.io/api/?{}", qs.join("&"))))
+}
+
+/// A state named at the end of the text: "Boston, MA", "Portland, Maine", "Miami OK" (a code after a space). The text
+/// before it and the state.
+fn named_state(text: &str) -> Option<(&str, model::State)> {
+    if let Some((base, last)) = text.rsplit_once(',') {
+        let base = base.trim();
+        return model::State::parse(last).filter(|_| !base.is_empty()).map(|st| (base, st));
+    }
+    let (base, last) = text.rsplit_once(' ')?;
+    let base = base.trim();
+    (last.len() == 2 && !base.is_empty()).then(|| model::State::parse(last)).flatten().map(|st| (base, st))
 }
 
 /// The places in an answer from zippopotam.us (`zip`) or Photon.
@@ -117,6 +134,10 @@ pub fn places(request: &[u8]) -> Result<Vec<u8>, String> {
         let res = runtime()?.block_on(net()?.get(&url, Duration::from_millis(0))).map_err(|e| e.to_string())?;
         if res.ok() {
             found = places_in(zip, normalize::js::trim(&text), &res.json().map_err(|e| e.to_string())?);
+            // The named state's places first.
+            if let Some((_, st)) = named_state(normalize::js::trim(&text)) {
+                found.sort_by_key(|p| !p.label.ends_with(st.name()) && !p.label.contains(&format!("{}, ", st.name())));
+            }
         }
     }
     let mut o = Out::ok();
@@ -167,7 +188,13 @@ mod tests {
         assert_eq!(url_for("7", None), None);
         assert_eq!(url_for(" 74354 ", None).unwrap(), (true, "https://api.zippopotam.us/us/74354".into()));
         let (_, u) = url_for("Miami OK", Some((36.15, -95.99))).unwrap();
-        assert_eq!(u, "https://photon.komoot.io/api/?q=Miami+OK&limit=6&lang=en&lat=36.15&lon=-95.99&bbox=-170%2C15%2C-60%2C72");
+        assert_eq!(u, "https://photon.komoot.io/api/?q=Miami%2C+Oklahoma&limit=6&lang=en&bbox=-170%2C15%2C-60%2C72");
+        let (_, u) = url_for("Boston, MA", Some((47.6, -122.3))).unwrap();
+        assert_eq!(u, "https://photon.komoot.io/api/?q=Boston%2C+Massachusetts&limit=6&lang=en&bbox=-170%2C15%2C-60%2C72");
+        let (_, u) = url_for("Tulsa", Some((36.15, -95.99))).unwrap();
+        assert!(u.contains("&lat=36.15"));
+        assert_eq!(named_state("Main St, Springfield"), None);
+        assert_eq!(named_state("123 Main St"), None);
         let zip = places_in(true, "74354", &json!({ "places": [{ "place name": "Miami", "state": "Oklahoma", "latitude": "36.88", "longitude": "-94.87" }] }));
         assert_eq!((zip[0].label.as_str(), zip[0].lat), ("74354 · Miami, Oklahoma", 36.88));
         let photon = places_in(false, "", &json!({ "features": [{ "geometry": { "coordinates": [-94.87, 36.87] },

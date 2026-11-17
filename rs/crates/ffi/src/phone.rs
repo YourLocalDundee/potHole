@@ -59,6 +59,17 @@ fn map(path: &Path) -> Result<memmap2::Mmap, String> {
     Ok(m)
 }
 
+/// A kept state's outline from its file.
+fn outline_of(k: &Kept) -> model::Outline {
+    let polygons = k
+        .file()
+        .outline
+        .iter()
+        .map(|p| p.iter().map(|r| r.iter().map(|x| [x[0].to_native(), x[1].to_native()]).collect()).collect())
+        .collect();
+    model::Outline { polygons }
+}
+
 /// Touches every page of a state file on a background thread, so the first search finds the pages already mapped
 /// instead of faulting them in one by one (Tulsa's first search was 944 to 1,225 ms on the emulator, the next ones
 /// 130 to 190 ms, with the file already in memory either way).
@@ -211,25 +222,12 @@ impl Phone {
     pub fn prepare(&self, request: &[u8], over: Option<(&str, usize, bool)>) -> Result<Prepared, String> {
         let mut r = In::new(request);
         let state = r.text()?;
-        let kept = if state.is_empty() {
-            self.states.first().ok_or("No state is downloaded yet")?
-        } else {
-            self.states.iter().find(|k| k.state.usps().eq_ignore_ascii_case(state)).ok_or_else(|| format!("{state} isn't downloaded"))?
-        };
-        let (area, shapes) = match r.u8()? {
-            // The whole state (a price tracker of stores, a product or a brand): its outline.
-            2 => {
-                let outline: Vec<Vec<Vec<[f64; 2]>>> = kept
-                    .file()
-                    .outline
-                    .iter()
-                    .map(|p| p.iter().map(|r| r.iter().map(|x| [x[0].to_native(), x[1].to_native()]).collect()).collect())
-                    .collect();
-                (serde_json::json!({ "type": "MultiPolygon", "coordinates": outline }), None)
-            }
+        let mode = r.u8()?;
+        let (area, shapes, at) = match mode {
+            2 => (Value::Null, None, None),
             0 => {
                 let (lat, lon) = (r.f64()?, r.f64()?);
-                (serde_json::json!({ "type": "Point", "coordinates": [lon, lat] }), None)
+                (serde_json::json!({ "type": "Point", "coordinates": [lon, lat] }), None, Some([lon, lat]))
             }
             _ => {
                 let mut polys: Vec<Vec<[f64; 2]>> = Vec::new();
@@ -237,9 +235,27 @@ impl Phone {
                     let n = r.u32()?;
                     polys.push((0..n).map(|_| Ok([r.f64()?, r.f64()?])).collect::<Result<_, String>>()?);
                 }
+                let pts: Vec<[f64; 2]> = polys.iter().flatten().copied().collect();
+                let mid = (!pts.is_empty()).then(|| {
+                    let n = pts.len() as f64;
+                    [pts.iter().map(|p| p[0]).sum::<f64>() / n, pts.iter().map(|p| p[1]).sum::<f64>() / n]
+                });
                 let coords: Vec<Vec<Vec<[f64; 2]>>> = polys.iter().map(|p| vec![p.clone()]).collect();
-                (serde_json::json!({ "type": "MultiPolygon", "coordinates": coords }), Some(polys))
+                (serde_json::json!({ "type": "MultiPolygon", "coordinates": coords }), Some(polys), mid)
             }
+        };
+        let kept = if !state.is_empty() {
+            self.states.iter().find(|k| k.state.usps().eq_ignore_ascii_case(state)).ok_or_else(|| format!("{state} isn't downloaded"))?
+        } else {
+            // No state named: the one the spot is in (a search in Phoenix searches Arizona, not the first state kept).
+            let inside = at.and_then(|[lon, lat]| self.states.iter().find(|k| outline_of(k).contains(lon, lat)));
+            inside.or_else(|| self.states.first()).ok_or("No state is downloaded yet")?
+        };
+        let area = if mode == 2 {
+            // The whole state (a price tracker of stores, a product or a brand): its outline.
+            serde_json::json!({ "type": "MultiPolygon", "coordinates": outline_of(kept).polygons })
+        } else {
+            area
         };
         let whole = area["type"] == "MultiPolygon" && shapes.is_none();
         let (miles, nearest, group, limit, q) = (r.f64()?, r.u32()?, r.u8()?, r.u32()?, r.text()?);

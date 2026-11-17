@@ -86,6 +86,10 @@ pub fn pack_size(name: &str) -> Option<Pack> {
             (js::re(&format!(r"\((\d+)\)\s*{g}"), "i"), true),
         ]
     });
+    // Two different counts ("6-14pk ... 10pk") or a range ("6-14pk"): no pack can be trusted (2026-11-17).
+    if ambiguous_pack(name) {
+        return None;
+    }
     for (re, count_first) in PATTERNS.iter() {
         let Some(m) = re.captures(name) else { continue };
         let (a, b) = (js::number(&m[1]), js::number(&m[2]));
@@ -95,6 +99,23 @@ pub fn pack_size(name: &str) -> Option<Pack> {
         }
     }
     None
+}
+
+/// A name giving a range of pack counts ("6-14pk") or two different counts ("10pk" and "14pk").
+pub fn ambiguous_pack(name: &str) -> bool {
+    static COUNTS: LazyLock<Regex> = LazyLock::new(|| js::re(r"(\d+-)?\b(\d+)\s*(?:pk|pack)\b", "i"));
+    let mut seen: Option<String> = None;
+    for m in COUNTS.captures_iter(name) {
+        if m.get(1).is_some() {
+            return true;
+        }
+        let n = m[2].to_owned();
+        match &seen {
+            Some(s) if *s != n => return true,
+            _ => seen = Some(n),
+        }
+    }
+    false
 }
 
 /// Under this a gram, a multipack's price is one piece's, not the pack's ("Cadillac Rainbow | Infused Joints | 1g
@@ -378,5 +399,21 @@ mod suggest_names {
         ] {
             assert_eq!(super::split_name(name, None, None).product, want, "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ambiguous_packs {
+    use super::*;
+
+    #[test]
+    fn two_counts_or_a_range_is_no_pack() {
+        assert_eq!(pack_size("Preroll | 6-14pk | 3.5g | Alien Sunset | 10pk | H |-| Common Buds"), None);
+        assert_eq!(pack_size("Joints 5pk 0.5g").map(|p| p.count), Some(5));
+        assert_eq!(pack_size("Joints 5pk 0.5g (5 pack)").map(|p| p.count), Some(5));
+        assert!(ambiguous_pack("6-14pk"));
+        assert!(!ambiguous_pack("10pk 3.5g"));
+        assert!(!ambiguous_pack("Area 52 - 5 Pack 1g Prerolls"));
+        assert!(!ambiguous_pack("Cali Vibes 2g Rice 3pk 8ct"));
     }
 }

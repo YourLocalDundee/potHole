@@ -70,6 +70,13 @@ pub fn weight_from_name(name: &str) -> Option<f64> {
     // "$40 oz", "($15/Oz)", "$5 per g": a price for a unit, not the size sold.
     let unpriced = js_re!(r"\$\s*\d*\.?\d+\s*(?:/|per|an?|each)?\s*(?:oz|ounces?|g|gr|grams?)\b", "i").replace_all(name, " ");
     let name: &str = &unpriced;
+    // "1 1/4 Cone", "King Size 1 1/2 Papers": a paper size, not a quarter ounce.
+    let papers = if js_re!(r"\b(?:cones?|papers?|rolling|wraps?)\b", "i").is_match(name) {
+        js_re!(r"\b\d+\s+\d/\d+\b|\b1\s*1/4\b|\b1\s*1/2\b", "i").replace_all(name, " ")
+    } else {
+        std::borrow::Cow::Borrowed(name)
+    };
+    let name: &str = &papers;
     // "1g+1g", "0.5g + 0.5g": the sum.
     if let Some(m) = find_number(&SUM, name) {
         return Some(n(&m, 1) + n(&m, 2));
@@ -190,5 +197,9 @@ mod unit_prices {
         assert_eq!(super::weight_from_name("$5/g Pre-roll 1g"), Some(1.0));
         assert_eq!(super::weight_from_name("Boss Cake 1oz $40"), Some(28.0));
         assert_eq!(super::weight_from_name("Gelato 3.5g"), Some(3.5));
+        assert_eq!(super::weight_from_name("Juicy J - Blue Haze 1 1/4 Cone (Terp Infused)"), None);
+        assert_eq!(super::weight_from_name("RAW Cone 1 1/4 6pk"), None);
+        assert_eq!(super::weight_from_name("Cones Pre-roll 1g"), Some(1.0));
+        assert_eq!(super::weight_from_name("Purple Punch 1/4 oz"), Some(7.0));
     }
 }

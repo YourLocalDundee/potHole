@@ -116,6 +116,19 @@ pub fn kind_of(product_type: Option<ProductType>, subtype: Option<&str>, name: &
     product_type
 }
 
+/// The type a store's own filing gets wrong in an obvious way: a tincture, capsule or lotion filed under a type sold
+/// by weight ("Chronic Health - Tincture - 100mg - 1oz" as a concentrate) is Wellness, as the sources file tinctures,
+/// so its fluid ounce isn't 28 g of concentrate at $0.43/g. RSO and FECO stay concentrates.
+pub fn type_of(product_type: Option<ProductType>, name: &str) -> Option<ProductType> {
+    static NOT_BY_WEIGHT: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:tinctures?|capsules?|softgels?|topicals?|lotions?|salves?|transdermal|fl\.? ?oz)\b").expect("wellness words")
+    });
+    match product_type {
+        Some(t) if t.by_weight() && NOT_BY_WEIGHT.is_match(name) => Some(ProductType::Wellness),
+        t => t,
+    }
+}
+
 /// A store's ordinary snack or soda filed under Edibles or Drinks ("Doritos Nacho Cheese 1oz", "Brisk Lemon Tea"):
 /// a household brand's name with no dose in it and no THC from the source. Infused copies always state their mg.
 fn is_plain_snack(name: &str, thc_mg: Option<f64>) -> bool {
@@ -482,9 +495,10 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
         let item_start = f.items.id.len() as u32;
         let mut items: Vec<(Vec<u8>, model::Item)> = v.items_of(id)?.into_iter().filter(|(_, i)| i.removed_at.is_none()).collect();
         items.sort_by_key(|(_, i)| i.id);
-        for (key, it) in items {
+        for (key, mut it) in items {
             let irow = f.items.id.len() as u32;
             let name = v.text(it.name)?.unwrap_or_default();
+            it.product_type = type_of(it.product_type, &name);
             let brand = v.opt_text(it.brand)?;
             let subtype = v.opt_text(it.subtype)?;
             let deal_title = v.opt_text(it.deal_title)?;
@@ -693,6 +707,16 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn wellness_filed_by_weight() {
+        let c = Some(ProductType::Concentrates);
+        assert_eq!(type_of(c, "Chronic Health - Tincture - THC Glycerin (I) (100mg) (1oz)"), Some(ProductType::Wellness));
+        assert_eq!(type_of(Some(ProductType::VapePens), "CBD Softgels 30ct"), Some(ProductType::Wellness));
+        assert_eq!(type_of(c, "Full Spectrum RSO 1g"), c);
+        assert_eq!(type_of(Some(ProductType::Flower), "Blue Dream 3.5g"), Some(ProductType::Flower));
+        assert_eq!(type_of(Some(ProductType::Edibles), "Tincture 1000mg"), Some(ProductType::Edibles));
+    }
     use super::*;
 
     /// Two stores carrying the same 3.5 g flower under keys "a" and "b": their own groups, then one group once a is

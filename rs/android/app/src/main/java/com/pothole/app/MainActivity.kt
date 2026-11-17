@@ -712,10 +712,21 @@ class MainActivity : Activity() {
             if (sortKey.isEmpty() && !sortDesc) "" else "${sortKey.ifEmpty { "price_per_g" }}:${if (sortDesc) "desc" else "asc"}", all,
             minutes.text.toString().toDoubleOrNull() ?: 0.0, driveTimes.isChecked,
         )
-        run(Search.request("", area, wants, LIMIT))
+        val req = Search.request("", area, wants, LIMIT)
         // Refresh by demand: the searched spot keeps its menus fresh on minime (a new one is filled right away).
         val at = pin ?: shapes.firstOrNull()?.let { s -> LatLng(s.sumOf { it[1] } / s.size, s.sumOf { it[0] } / s.size) }
         if (at != null) Thread { CheckIn.send(this, at.latitude to at.longitude) }.start()
+        if (at == null) return run(req)
+        // A spot in a state with no file on the phone would find nothing: offer that state first.
+        status.text = "Searching…"
+        work.execute {
+            val st = Updates.at(at.latitude, at.longitude)
+            val have = readStates(Core.states()).getOrDefault(emptyList()).map { it.state }.toSet()
+            runOnUiThread {
+                if (st == null || st in have) run(req)
+                else Updates.offerFor(this, st, { status.text = it }, { run(req) }) { showStates(readStates(Core.states()), "downloaded"); showLayers(); run(req) }
+            }
+        }
     }
 
     /** Runs a search request (a new one, or a saved one) and shows it. */
@@ -1087,6 +1098,8 @@ class MainActivity : Activity() {
             showStates(states, "opened in $ms ms")
             showLayers()
             reportFullyDrawn()
+            // A newer app on the download page: say so (once a day while it's out).
+            AppUpdate.check(this)
             // A new phone: ask its home ZIP once, then offer the state it's in to download.
             val offer = {
                 if (states.getOrNull()?.isEmpty() == true) {

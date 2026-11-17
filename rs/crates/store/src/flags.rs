@@ -88,6 +88,15 @@ fn mg_in(name: &str) -> bool {
     RE.is_match(name)
 }
 
+/// Under 10 cents a gram nothing sold by weight is real (Colorado trim goes down to about 20 cents, Washington's CBD
+/// shake 37): the size or the price is wrong ("Moonrocks" as 454 g for $12 in Michigan, "1.875g" joints as 1,875 g in
+/// Denver). Sizes too rare for the state median check need this.
+fn too_cheap(product_type: &str, price_per_g: Option<f64>) -> Option<String> {
+    let ppg = price_per_g.filter(|p| *p > 0.0 && *p < 0.1)?;
+    normalize::weights::by_weight(product_type)
+        .then(|| format!("price per gram ${} is too low to be real, so the size or the price is probably wrong", pg_round(ppg, 2)))
+}
+
 /// Over an ounce, a size sold by weight is unusual except for flower (quarter pounds are sold in Oklahoma); with a
 /// dose in mg in the name it's an edible or a topical filed under a weight type ("CBD Infused Beef Wraps 400 mg" as
 /// 272 g), whose price per gram would top every cheapest-per-gram list.
@@ -245,6 +254,9 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
         if let Some(odd) = odd_size(&r.product_type, r.weight_g, r.mg_in_name) {
             f.push(odd);
         }
+        if let Some(low) = too_cheap(&r.product_type, r.price_per_g) {
+            f.push(low);
+        }
         let pct = r.thc_unit == Some("%");
         let flower = r.product_type == ProductType::Flower.text();
         if pct && r.thc.is_some_and(|t| t > 100.0) {
@@ -350,7 +362,7 @@ mod tests {
 
 #[cfg(test)]
 mod odd_sizes {
-    use super::odd_size;
+    use super::{odd_size, too_cheap};
 
     #[test]
     fn misfiled_by_size() {
@@ -360,5 +372,14 @@ mod odd_sizes {
         assert!(odd_size("Vape Pens", Some(1.0), true).is_none());
         assert!(odd_size("Edibles", Some(272.0), true).is_none());
         assert!(odd_size("Flower", Some(28.0), true).is_none());
+    }
+
+    #[test]
+    fn too_cheap_per_gram() {
+        assert!(too_cheap("Flower", Some(0.03)).is_some());
+        assert!(too_cheap("Concentrates", Some(0.09)).is_some());
+        assert!(too_cheap("Flower", Some(0.2)).is_none());
+        assert!(too_cheap("Edibles", Some(0.1)).is_none());
+        assert!(too_cheap("Flower", None).is_none());
     }
 }

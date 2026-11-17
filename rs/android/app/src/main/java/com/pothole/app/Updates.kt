@@ -134,10 +134,37 @@ object Updates {
     /** The state to offer first: the home ZIP's state when one is set, else where the phone is (location allowed and
      *  a fix); null otherwise. Off the screen's thread. */
     private fun stateHere(context: Context): String? {
-        fun at(lat: Double, lon: Double) = answer(Core.stateAt(WireOut().f64(lat).f64(lon).bytes())).map { it.text() }.getOrNull()?.ifEmpty { null }
         Roads.home(context)?.let { h -> at(h.lat, h.lon)?.let { return it } }
         val fix = here(context) ?: return null
         return at(fix.latitude, fix.longitude)
+    }
+
+    /** The state a spot is in (two letters), or null off the map. Off the screen's thread. */
+    fun at(lat: Double, lon: Double) = answer(Core.stateAt(WireOut().f64(lat).f64(lon).bytes())).map { it.text() }.getOrNull()?.ifEmpty { null }
+
+    /**
+     * A search in [state] with no file for it on the phone: offers that one state to download, and [done] runs on the
+     * screen's thread once it's in (or [skip] on "Search anyway", or when the server doesn't have it).
+     */
+    fun offerFor(activity: Activity, state: String, say: (String) -> Unit, skip: () -> Unit, done: (UpdateOutcome) -> Unit) {
+        say("$state isn't on the phone yet. Asking the server…")
+        Ui.work.execute {
+            val r = readUpdate(Core.update(updateRequest(false)))
+            activity.runOnUiThread {
+                val o = r.getOrNull()
+                val it = o?.offered?.firstOrNull { it.state == state }
+                if (o == null || !o.reached || it == null) {
+                    say(if (o != null && o.reached) "The server has no file for $state yet." else "$state isn't on the phone, and the server can't be reached: ${o?.note ?: r.exceptionOrNull()?.message ?: ""}")
+                    return@runOnUiThread
+                }
+                AlertDialog.Builder(activity).setTitle("Download $state?")
+                    .setMessage(String.format(Locale.US, "That spot is in %s, which isn't on the phone yet. %.1f MB, data from %s.", state, it.bytes / 1e6, Ui.date(it.builtAt)))
+                    .setPositiveButton("Download") { _, _ -> add(activity, state, say, done) }
+                    .setNegativeButton("Search anyway") { _, _ -> skip() }
+                    .setOnCancelListener { say("") }
+                    .show()
+            }
+        }
     }
 
     /**
@@ -224,6 +251,7 @@ class UpdateJob : JobService() {
         Thread {
             Updates.open(this)
             CheckIn.send(this)
+            AppUpdate.notifyIfNewer(this)
             readUpdate(Core.update(updateRequest(true))).onSuccess {
                 Updates.notifyAlerts(this, it.alerts)
                 Updates.backupIfStale(this, it)

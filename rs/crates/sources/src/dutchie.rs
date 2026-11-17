@@ -443,6 +443,14 @@ pub fn normalize_item(p: &Value, store: &Value, brands: Option<&BrandFinder>) ->
                 }
                 let mut grams = nonzero(option_grams(label));
                 let mut source = if grams.is_some() { "size option" } else { "" }.to_owned();
+                // A store's option that dropped the name's decimal ("1875g" for "3pk 1.875g"): the name's size.
+                // (Ten times is a real multipack's size: "10pk 0.5g" as 5 g.)
+                if let (Some(g), Some(nw)) = (grams, nonzero(name_weight))
+                    && [100.0, 1000.0].iter().any(|k| (g - nw * k).abs() < 0.01 * g && (pack.is_none() || *k == 1000.0))
+                {
+                    grams = Some(nw);
+                    source = "parsed from name".into();
+                }
                 if grams.is_none() {
                     grams = nonzero(net_g(idx));
                     if grams.is_some() {
