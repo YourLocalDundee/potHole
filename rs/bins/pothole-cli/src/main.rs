@@ -35,6 +35,7 @@ async fn main() {
         ["dump", source, dir] => dump(source, dir),
         ["check-flags", st, at, dir] => check_flags(st, at, dir),
         ["accuracy", dir] => accuracy(dir).await,
+        ["county-check", dir, rest @ ..] => county_check(dir, rest.first().and_then(|n| n.parse().ok()).unwrap_or(5)).await,
         ["request", id, dir] => request(id, dir),
         ["clear-flags", prefix, dir] => clear_flags(prefix, dir),
         ["run", id, dir] => show_run(id, dir),
@@ -338,6 +339,17 @@ async fn accuracy(dir: &str) {
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     let log = |l: &str| println!("{l}");
     store::accuracy::run_checks(&net, &store, model::Time(at), None, &log).await.expect("checks");
+}
+
+/// One random store in each of N (5) random counties of every lower-48 state, each checked against a fresh copy of its
+/// menu (`store::accuracy::county_check`); a line a store as it goes.
+async fn county_check(dir: &str, counties: usize) {
+    let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
+    let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");
+    let net = Net::new().expect("clients");
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let log = |l: &str| println!("{l}");
+    store::accuracy::county_check(&net, &store, counties, at, model::Time(at), &log).await.expect("checks");
 }
 
 /// A state's camera squares (`cameras OK DIR`), or the Flock Finder snapshot (`cameras suspected DIR`).

@@ -54,6 +54,10 @@ async fn fresh_menu(net: &Net, source: Source, slug: &str, raw: &Value) -> Resul
             let products = sources::dutchie::fetch_menu(net, raw).await.map_err(|e| e.to_string())?;
             Ok(products.iter().flat_map(|p| sources::dutchie::normalize_item(p, raw, None)).collect())
         }
+        Source::Leafly => {
+            let items = sources::leafly::fetch_menu_items(net, slug, 0.0).await.map_err(|e| e.to_string())?;
+            Ok(items.iter().map(|i| sources::leafly::normalize_item(i, slug, None)).collect())
+        }
         _ => {
             let search = sources::jane::settings(net).await.map_err(|e| e.to_string())?;
             let products = sources::jane::fetch_menu(net, &search, raw).await.map_err(|e| e.to_string())?;
@@ -283,6 +287,79 @@ pub async fn run_checks(net: &Net, store: &Store, now: Time, states: Option<&[mo
         Ok(Some(line)) => log(&format!("accuracy: {line}")),
         Ok(None) => {}
         Err(err) => log(&format!("accuracy: town check failed: {err}")),
+    }
+    Ok(())
+}
+
+/// The county a spot is in, from the Census Bureau's geocoder (free, no key): "Tulsa County".
+async fn county_of(net: &Net, lat: f64, lon: f64) -> Result<String, String> {
+    let url = format!(
+        "https://geocoding.geo.census.gov/geocoder/geographies/coordinates?x={lon:.5}&y={lat:.5}&benchmark=Public_AR_Current&vintage=Current_Current&layers=Counties&format=json"
+    );
+    let v = net.get(&url, std::time::Duration::from_millis(300)).await.map_err(|e| e.to_string())?.json().map_err(|e| e.to_string())?;
+    v.pointer("/result/geographies/Counties/0/NAME").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| "no county".to_owned())
+}
+
+/// Random stores across the country (`pothole-cli county-check`): in each lower-48 state with stores, one random store
+/// in each of `counties` random counties, its menu fetched fresh from its source and compared with potHole's copy as
+/// the daily checks do (`check_store`, saved with them). Returns one line a store, tab separated: state, county,
+/// source, then check_store's line or the error.
+pub async fn county_check(net: &Net, store: &Store, counties: usize, seed: i64, now: Time, log: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
+    let e = |e: crate::Error| e.to_string();
+    let mut rnd = Random::new(seed);
+    // Per state: (random key, store id, source, source's store id, lat, lon), one listing a store.
+    let mut by_state: std::collections::BTreeMap<String, Vec<(f64, u32, Source, String, f64, f64)>> = Default::default();
+    {
+        let r = store.read().map_err(e)?;
+        let mut taken = HashSet::new();
+        let mut all = Vec::new();
+        for source in [Source::Dutchie, Source::Jane, Source::Weedmaps, Source::Leafly] {
+            for (sid, l) in r.listings_of(source).map_err(e)? {
+                if r.opt_text(l.menu_status).map_err(e)?.as_deref() != Some("fresh") {
+                    continue;
+                }
+                if !r.items_of_source(l.store_id, source).map_err(e)?.iter().any(|(_, i)| i.removed_at.is_none()) {
+                    continue;
+                }
+                all.push((rnd.next(), l.store_id, source, sid));
+            }
+        }
+        // A store listed by several sources is checked once, against a random one of them.
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (k, id, source, sid) in all {
+            if !taken.insert(id) {
+                continue;
+            }
+            let Some(st) = r.store(id).map_err(e)? else { continue };
+            let Some(state) = st.state else { continue };
+            if ["AK", "HI", "DC"].contains(&state.usps()) {
+                continue;
+            }
+            by_state.entry(state.usps().to_owned()).or_default().push((k, id, source, sid, f64::from(st.lat_e6) / 1e6, f64::from(st.lon_e6) / 1e6));
+        }
+    }
+    for (state, mut list) in by_state {
+        list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut seen_counties = HashSet::new();
+        let mut looked = 0;
+        for (_, id, source, sid, lat, lon) in list {
+            if seen_counties.len() >= counties || looked >= 60 {
+                break;
+            }
+            looked += 1;
+            let county = match county_of(net, lat, lon).await {
+                Ok(c) => c,
+                Err(_) => continue,
+            };
+            if !seen_counties.insert(county.clone()) {
+                continue;
+            }
+            let line = match check_store(net, store, id, source, &sid, now).await {
+                Ok(l) => l,
+                Err(err) => format!("store {id}: couldn't be fetched: {err}"),
+            };
+            log(&format!("{state}	{county}	{}	{id}	{line}", source.text()));
+        }
     }
     Ok(())
 }
