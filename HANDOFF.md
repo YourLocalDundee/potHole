@@ -182,6 +182,18 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
     potHole to install apps. Any failure falls back to the browser. Tested end to end on the emulator.
   - **Pushing to GitHub** was refused by the permission check ("then 3" wasn't clear enough); Joseph pushes, or
     says "push to GitHub".
+- **2026-11-17, the list (Joseph: "whole damn list but no 3"; search speed, format 8 and the other speed-ups, wait
+  while the desktop is busy):**
+  - **Search counts** (9dddc75, deployed): each check-in's searched spot is counted in a `searches` LMDB table
+    (day + cell + profile, 180 days kept). `docker exec pothole-fetcherd pothole-cli searches OK /data/lmdb 30` lists
+    each store's searches and phones within 25 miles, for selling sponsored spots. Counting started 2026-11-17.
+  - **21+ check** on first open (app 0.6.5): "Yes" is kept; "No" closes the app.
+  - **Road maps for every state:** already there (51 road files, 51 offline maps on minime).
+  - **Sizes per type and state** (Joseph, 2026-10-17: "the limits for concentrate to show up under my sizes. Per
+    state"): with one type chosen, the results show a Size row of the sizes the area sells, smallest first, with
+    counts; a size over the state's purchase limit for that type is marked ("over the limit", or "over the medical
+    limit" when only one license's is lower; `ffi::phone::mark_limits`). Tapping one filters; changing type clears
+    it. Size is now a counted facet in the search (`FM_SIZE`). Tulsa concentrates: 1 g 6,131, 28 g 638, 112 g over.
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
   (5174) 37 of 37, 8,535 items. No errors in either engine's log since the deploy.

@@ -126,6 +126,9 @@ class MainActivity : Activity() {
     private lateinit var several: CheckBox
     /** The product type chips (filled from each search's counts) and the sort buttons. */
     private lateinit var typeRow: LinearLayout
+    /** The sizes sold for the chosen type, under the types (results only), over-the-limit ones marked. */
+    private lateinit var sizeRow: LinearLayout
+    private lateinit var sizeBar: View
     private lateinit var sortRow: LinearLayout
     /** The sort column ("" is price per gram) and whether it runs high to low. */
     private var sortKey = ""
@@ -330,10 +333,12 @@ class MainActivity : Activity() {
             setOnItemClickListener { _, _, i, _ -> shown.getOrNull(i)?.let(::rowChoices) }
         }
         sortBar = hscroll(sortRow)
+        sizeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        sizeBar = hscroll(sizeRow)
 
         setContentView(with(Ui) {
             column(screens(), status).apply {
-                for (v in listOf(setupTop, hscroll(typeRow), resultsBar, sortBar)) {
+                for (v in listOf(setupTop, hscroll(typeRow), sizeBar, resultsBar, sortBar)) {
                     addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(4), 0, 0) })
                 }
                 addView(mapBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { setMargins(0, dp(6), 0, dp(4)) })
@@ -757,6 +762,7 @@ class MainActivity : Activity() {
             lastPins = f.pins
             facets = f.facets
             showTypes(f.facets["productTypes"].orEmpty())
+            showSizes(f.facets["sizesG"].orEmpty())
             resultsMode()
         }.onFailure { status.text = it.message }
     }
@@ -769,6 +775,7 @@ class MainActivity : Activity() {
         setupBottom.visibility = View.VISIBLE
         resultsBar.visibility = View.GONE
         sortBar.visibility = View.GONE
+        sizeBar.visibility = View.GONE
         resultsList.visibility = View.GONE
         mapBox.visibility = View.VISIBLE
     }
@@ -808,6 +815,8 @@ class MainActivity : Activity() {
         for (c in all) {
             val label = if (c.count >= 0) String.format(Locale.US, "%s %,d", c.label.ifEmpty { c.value }, c.count) else c.label.ifEmpty { c.value }
             typeRow.addView(pill(label, c.value == chosenType) {
+                // Another type's sizes differ: the size chosen for the last one goes.
+                if (c.value != chosenType) size.setText("")
                 chosenType = c.value
                 // Edibles and drinks compare by THC, not weight: their sort follows the type.
                 val dose = c.value == "Edibles" || c.value == "Drinks"
@@ -817,6 +826,30 @@ class MainActivity : Activity() {
                 showTypes(choices)
                 if (resultsList.visibility == View.VISIBLE) search()
             }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 0, dp(6), 0) })
+        }
+    }
+
+    /**
+     * The sizes the area sells for the chosen type, smallest first, each with its count; a size over the state's
+     * purchase limit says so (orange). Only with one type chosen (the sizes of everything at once mean little).
+     */
+    private fun showSizes(choices: List<Choice>) {
+        sizeRow.removeAllViews()
+        val list = choices.filter { it.value.toDoubleOrNull() != null }.sortedBy { it.value.toDouble() }
+        sizeBar.visibility = if (chosenType.isEmpty() || list.isEmpty()) View.GONE else View.VISIBLE
+        if (sizeBar.visibility == View.GONE) return
+        val chosen = size.text.toString().toDoubleOrNull()
+        sizeRow.addView(text("Size", 14f).apply { setTextColor(Ui.MUTED); setPadding(0, 0, dp(8), 0) })
+        val all = listOf(Choice("", -1, "")) + list
+        for (c in all) {
+            val on = if (c.value.isEmpty()) chosen == null else c.value.toDouble() == chosen
+            val label = if (c.value.isEmpty()) "All sizes"
+                else String.format(Locale.US, "%s g · %,d", c.value, c.count) + if (c.label.isNotEmpty()) " · ${c.label}" else ""
+            sizeRow.addView(pill(label, on) {
+                size.setText(c.value)
+                search()
+            }.apply { if (c.label.isNotEmpty() && !on) setTextColor(0xffc2410c.toInt()) },
+                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 0, dp(6), 0) })
         }
     }
 
@@ -1092,6 +1125,24 @@ class MainActivity : Activity() {
             .show()
     }
 
+    /** The first launch's age check: "Yes" is kept and never asked again; "No" closes the app. */
+    private fun askAge(then: () -> Unit) {
+        AlertDialog.Builder(this).setTitle("Are you 21 or older?")
+            .setMessage("potHole shows cannabis prices and offers from licensed stores, for adults 21 and older.")
+            .setCancelable(false)
+            .setPositiveButton("Yes, I'm 21 or older") { _, _ ->
+                getSharedPreferences("age", MODE_PRIVATE).edit().putBoolean("21", true).apply()
+                then()
+            }
+            .setNegativeButton("No") { _, _ ->
+                AlertDialog.Builder(this).setMessage("Sorry, potHole is only for adults 21 and older.")
+                    .setCancelable(false)
+                    .setPositiveButton("Close") { _, _ -> finishAffinity() }
+                    .show()
+            }
+            .show()
+    }
+
     private fun openStates() = work.execute {
         val t = SystemClock.elapsedRealtime()
         var states = readStates(Core.open(filesDir.path))
@@ -1119,7 +1170,10 @@ class MainActivity : Activity() {
                     Updates.offerStates(this, { if (it.isNotEmpty()) status.text = it }) { showStates(readStates(Core.states()), "downloaded"); showLayers() }
                 }
             }
-            if (Roads.home(this) == null && !Roads.askedHome(this)) askHome(offer) else offer()
+            val home = { if (Roads.home(this) == null && !Roads.askedHome(this)) askHome(offer) else offer() }
+            // 21 and older only, asked once before anything else (Colorado's and Connecticut's rules for cannabis
+            // ads on phones; the sponsored spots are ads).
+            if (getSharedPreferences("age", MODE_PRIVATE).getBoolean("21", false)) home() else askAge(home)
         }
         // State files copied over USB into Android/data/com.pothole.app.next/files are taken in, then removed.
         val dropped = getExternalFilesDir(null)?.listFiles { f -> f.name.endsWith(".pack") || f.name.endsWith(".pack.zst") }

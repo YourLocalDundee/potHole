@@ -447,12 +447,12 @@ struct Row {
     eff: f64,
     eff_ppg: Option<f64>,
     eff_per100: Option<f64>,
-    /// The facet choices it meets, a bit each: type, form, strain, brand, store, flower kind, shelf.
+    /// The facet choices it meets, a bit each: type, form, strain, brand, store, flower kind, shelf, size.
     fm: u8,
 }
 
 /// Every facet choice met.
-const FM_ALL: u8 = 0x7F;
+const FM_ALL: u8 = 0xFF;
 /// What a row's price comes to beyond `Row`, worked out from it (`extra` in `run`).
 struct Extra {
     tax_rate: f64,
@@ -472,6 +472,9 @@ const FM_BRAND: usize = 3;
 const FM_STORE: usize = 4;
 const FM_KIND: usize = 5;
 const FM_TIER: usize = 6;
+/// The size chosen (Joseph: the sizes under a type, per state): counted like the other facets, so the Size choices
+/// show every size the area sells for the chosen type.
+const FM_SIZE: usize = 7;
 
 /// The hours of the store in row `i` of a state file; None when it has none.
 pub fn store_hours(f: &ArchivedStateFile, i: usize) -> Option<model::WeekHours> {
@@ -877,7 +880,7 @@ fn run(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dyn Roads>, hi
                 let price = p.price[pr].to_native();
                 let on_sale = tri_of(p.on_sale[pr]);
                 let w = opt(p.weight_g[pr].to_native());
-                if let Some(sz) = &sizes {
+                let size_ok = if let Some(sz) = &sizes {
                     let near = |w: f64| {
                         let wd = Dec::stored(w);
                         sz.iter().any(|s| {
@@ -886,10 +889,10 @@ fn run(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dyn Roads>, hi
                             !point05.sub(d).digits.is_negative()
                         })
                     };
-                    if !w.is_some_and(near) {
-                        continue;
-                    }
-                }
+                    w.is_some_and(near)
+                } else {
+                    true
+                };
                 if fl.max_price.is_some_and(|m| price > m) || fl.min_price.is_some_and(|m| price < m) {
                     continue;
                 }
@@ -932,7 +935,7 @@ fn run(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dyn Roads>, hi
                     }
                     _ => None,
                 };
-                rows.push(Row { price: pr as u32, item: item as u32, store: k, disc_pct, eff, eff_ppg, eff_per100, fm });
+                rows.push(Row { price: pr as u32, item: item as u32, store: k, disc_pct, eff, eff_ppg, eff_per100, fm: fm | (u8::from(size_ok) << FM_SIZE) });
             }
         }
     }
@@ -1271,6 +1274,9 @@ fn run(f: &ArchivedStateFile, b: &Query, now: i64, roads: Option<&dyn Roads>, hi
         "stores": store_facet,
         "flowerKinds": facet(FM_KIND, 60, &|r| text_id(it.flower_kind[r.item as usize].to_native()), &text_name),
         "tiers": facet(FM_TIER, 60, &|r| text_id(it.shelf[r.item as usize].to_native()), &text_name),
+        // Sizes in thousandths of a gram, named as grams ("3.5"); edibles and drinks by their package mg are in
+        // the type's own terms already (their weight is rarely given).
+        "sizesG": facet(FM_SIZE, 40, &|r| opt(p.weight_g[r.price as usize].to_native()).filter(|w| *w > 0.0 && *w < 1e6).map(|w| (w * 1000.0).round() as u32), &|v| normalize::js::num_text(v as f64 / 1000.0)),
         "terpenes": terps.into_iter().take(20).map(|(value, count)| json!({ "value": value, "count": count })).collect::<Vec<_>>(),
     });
 

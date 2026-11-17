@@ -344,8 +344,9 @@ impl Prepared {
     /// Runs the search, asking the routing server for drive-time areas and drive minutes when it wants them.
     pub fn run(&self) -> Result<Found, String> {
         let started = Instant::now();
-        let result = search::search_with(self.kept.file(), &self.query, now_ms(), Some(&crate::roads::PhoneRoads)).map_err(|e| e.0)?;
+        let mut result = search::search_with(self.kept.file(), &self.query, now_ms(), Some(&crate::roads::PhoneRoads)).map_err(|e| e.0)?;
         let ms = started.elapsed().as_secs_f64() * 1000.0;
+        mark_limits(&mut result, self.kept.file(), self.query.filters.product_types.as_deref().unwrap_or(&[]));
         Ok(Found { state: self.kept.state, result, ms, square_miles: self.square_miles })
     }
 
@@ -353,6 +354,45 @@ impl Prepared {
     pub(crate) fn matches(&self) -> Result<(Arc<Kept>, Vec<search::Hit>), String> {
         let hits = search::matches(self.kept.file(), &self.query, now_ms(), Some(&crate::roads::PhoneRoads)).map_err(|e| e.0)?;
         Ok((Arc::clone(&self.kept), hits))
+    }
+}
+
+/// The size choices over the state's purchase limit for the chosen type, labeled ("over the limit", or "over the
+/// recreational limit" when medical buyers may buy more). Joseph: "the limits for concentrate to show up under my
+/// sizes. Per state". Nothing is hidden: the sizes are shown and marked, as he chose for limits on 2026-10-17.
+fn mark_limits(result: &mut Value, f: &pack::ArchivedStateFile, types: &[String]) {
+    let [ty] = types else { return };
+    let Some(ty) = model::ProductType::from_text(ty) else { return };
+    let st = model::State::from_code(f.state).map_or("", model::State::usps);
+    let mut limits = trip::limits::limits_in(f);
+    if limits.is_empty() {
+        limits = trip::limits::LIMITS.iter().filter(|l| l.state == st).cloned().collect();
+    }
+    let cap = |l: &trip::limits::Limit| -> Option<f64> {
+        use model::ProductType::*;
+        match ty {
+            Flower | PreRolls => l.flower_g,
+            Concentrates | VapePens | Solventless | InfusedPreRolls => l.concentrate_g.or(l.flower_g),
+            Edibles | Drinks => l.edible_net_g,
+            _ => None,
+        }
+    };
+    let caps: Vec<(model::License, f64)> = limits.iter().filter_map(|l| cap(l).map(|c| (l.license, c))).collect();
+    if caps.is_empty() {
+        return;
+    }
+    let Some(list) = result["facets"]["sizesG"].as_array_mut() else { return };
+    for x in list {
+        let Some(g) = x["value"].as_str().and_then(|v| v.parse::<f64>().ok()) else { continue };
+        let over: Vec<model::License> = caps.iter().filter(|(_, c)| g > *c + 1e-9).map(|(l, _)| *l).collect();
+        if over.is_empty() {
+            continue;
+        }
+        x["label"] = if over.len() == caps.len() {
+            serde_json::json!("over the limit")
+        } else {
+            serde_json::json!(format!("over the {} limit", over.iter().map(|l| l.text().to_lowercase()).collect::<Vec<_>>().join(" and ")))
+        };
     }
 }
 
