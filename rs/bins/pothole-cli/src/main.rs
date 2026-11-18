@@ -61,6 +61,7 @@ async fn main() {
         ["areas", dir] => list_areas(dir),
         ["due", dir] => due(dir),
         ["pass", dir] => pass(dir),
+        ["enable", source, on @ ("on" | "off"), dir] => enable(source, *on == "on", dir),
         ["coverage", source, dir] => coverage(source, dir),
         ["sponsor-stats", id, dir, rest @ ..] => sponsor_stats(id, dir, rest.first().copied()),
         ["set-area", id, hours, args, dir] => set_area(id, hours, args, dir),
@@ -631,6 +632,23 @@ fn coverage(source: &str, dir: &str) {
     for (st, (n, m, only, items)) in by {
         println!("{st}	{n}	{m}	{only}	{items}");
     }
+}
+
+/// Turns every refresh area of a source on or off (store websites off, 2026-11-18: 64 menus, no store only they list).
+fn enable(source: &str, on: bool, dir: &str) {
+    let src = model::Source::from_ingest_name(source).expect("a source");
+    let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("store");
+    let mut w = store.write().expect("write");
+    let mut n = 0;
+    for mut a in w.areas().expect("areas") {
+        if a.source == src && a.enabled != on {
+            a.enabled = on;
+            w.put_area(&a).expect("put");
+            n += 1;
+        }
+    }
+    w.commit().expect("commit");
+    println!("{n} {source} areas turned {}", if on { "on" } else { "off" });
 }
 
 /// Each source's last full pass: per area, its latest ok run with menus read (not every store skipped), summed: stores,
