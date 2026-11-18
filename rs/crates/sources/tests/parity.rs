@@ -323,8 +323,13 @@ fn changed_on_purpose(got: &Value) -> bool {
     let re = regex::Regex::new(r"(?i)\b(?:cones?|papers?|rolling|wraps?)\b|\$\s*\d*\.?\d+\s*(?:/|per|an?|each)?\s*(?:oz|ounces?|g|gr|grams?)\b").unwrap();
     // "7pk 3.5g" is 3.5 g in all (2026-11-17); "6-14pk ... 10pk" is no pack.
     let eighth = regex::Regex::new(r"(?i)\b\d+\s*(?:pk|pack)\b.*\b3\.5\s*g|\b3\.5\s*g\b.*\b\d+\s*(?:pk|pack)\b").unwrap();
+    // A Jane size from the name and the net weight when they agree on another size than the slot's (2026-11-17).
+    let jane_size = |v: &Value| {
+        v.get("weightSource").and_then(Value::as_str) == Some("parsed from name")
+            || v.get("prices").and_then(Value::as_array).is_some_and(|p| p.iter().any(|t| t.get("weightSource").and_then(Value::as_str) == Some("parsed from name")))
+    };
     let one = |v: &Value| {
-        v.get("name").and_then(Value::as_str).is_some_and(|n| re.is_match(n) || eighth.is_match(n) || normalize::products::ambiguous_pack(n))
+        jane_size(v) || v.get("name").and_then(Value::as_str).is_some_and(|n| re.is_match(n) || eighth.is_match(n) || normalize::products::ambiguous_pack(n))
     };
     match got {
         Value::Array(a) => a.iter().any(one),

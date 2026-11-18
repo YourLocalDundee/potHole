@@ -353,6 +353,18 @@ pub fn normalize_item(p: &Value, store: &Value, brands: Option<&BrandFinder>) ->
             weight_source: source.into(),
         });
     }
+    // One size, put in the wrong slot: "Cali Kush Haze [3.5g]" priced as a gram at $100, "[7g]" as a half gram (Crop,
+    // Arkansas, 2026-11-17). When the name and Jane's own net weight agree on another size, that's the size.
+    let net = number_of(p.get("net_weight_grams"));
+    if tiers.len() == 1
+        && tiers[0].weight_source == "size"
+        && net > 0.0
+        && name_weight.is_some_and(|w| (w - net).abs() <= 0.01 * net)
+        && tiers[0].weight_g.is_some_and(|g| (g - net).abs() > 0.01 * net)
+    {
+        tiers[0].weight_g = Some(net);
+        tiers[0].weight_source = "parsed from name".into();
+    }
     if let Some(t) = tiers.first()
         && let Some((w, source)) = pack_change(tiers.len(), t.price, t.weight_g, pack)
     {
