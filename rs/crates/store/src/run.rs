@@ -436,6 +436,8 @@ pub async fn weedmaps(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
                     Saved::Same(n) => format!("{n} items, unchanged"),
                     Saved::Kept(t, _) | Saved::None(t) => t.clone(),
                 };
+                // Checked with one request instead of read (`save::can_skip_read`).
+                let text = if unchanged { format!("{text}, not read") } else { text };
                 sum.say(format!("  {tag} ({text})"));
             }
             Err(e) => {
@@ -865,7 +867,7 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
                 sum.tally(&name, menu.as_ref(), &what);
                 mark_got(store, Source::Leafly, &src.source_store_id, menu.as_ref(), now()).map_err(e)?;
                 if src.has_menu == Some(true) || n % 10 == 0 {
-                    sum.say(format!("  {tag} ({})", saved_text(&what)));
+                    sum.say(format!("  {tag} ({}{})", saved_text(&what), if unchanged { ", not read" } else { "" }));
                 }
             }
             Err(err) => {
