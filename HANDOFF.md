@@ -256,7 +256,11 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
   - **Store website refreshes off (2026-11-18, Joseph):** all 40 areas (`pothole-cli enable websites off|on DIR`); they
     gave 64 menus, 3,816 items, and no store only they listed. `pothole-cli coverage SOURCE DIR` shows a source by
     state. Jane (asked about dropping it): 1,073 stores, ~830 menus shown, ~713k items, 210 stores no other source
-    lists (most in MD, NY, OH, WA, IL, CA); kept until Joseph decides.
+    lists (most in MD, NY, OH, WA, IL, CA). **Removed the same day (Joseph: "so little in comparison to the other
+    sources"):** its 41 areas off (`enable jane off`), its 854 menus taken down (`pothole-cli drop-menus jane DIR`,
+    which also clears got_at on the stores' other listings so they're read on their next refresh, and rebuilds every
+    state), and out of pin fills and accuracy checks. Sources now: Dutchie, Weedmaps, Leafly. `enable jane on` and
+    a refresh bring it back.
   - **Random cities, round 2:** Columbus, Philadelphia, Miami, Portland OR, Baltimore (fixes above).
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
