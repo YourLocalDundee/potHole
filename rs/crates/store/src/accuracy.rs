@@ -320,7 +320,7 @@ async fn county_of(net: &Net, lat: f64, lon: f64) -> Result<String, String> {
 /// in each of `counties` random counties, its menu fetched fresh from its source and compared with potHole's copy as
 /// the daily checks do (`check_store`, saved with them). Returns one line a store, tab separated: state, county,
 /// source, then check_store's line or the error.
-pub async fn county_check(net: &Net, store: &Store, counties: usize, seed: i64, now: Time, log: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
+pub async fn county_check(net: &Net, store: &Store, counties: usize, all_states: bool, seed: i64, now: Time, log: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
     let e = |e: crate::Error| e.to_string();
     let mut rnd = Random::new(seed);
     // Per state: (random key, store id, source, source's store id, lat, lon), one listing a store.
@@ -348,7 +348,8 @@ pub async fn county_check(net: &Net, store: &Store, counties: usize, seed: i64, 
             }
             let Some(st) = r.store(id).map_err(e)? else { continue };
             let Some(state) = st.state else { continue };
-            if ["AK", "HI", "DC"].contains(&state.usps()) {
+            // Alaska and Hawaii with `all_states`; DC isn't a state.
+            if state.usps() == "DC" || (!all_states && ["AK", "HI"].contains(&state.usps())) {
                 continue;
             }
             by_state.entry(state.usps().to_owned()).or_default().push((k, id, source, sid, f64::from(st.lat_e6) / 1e6, f64::from(st.lon_e6) / 1e6));
