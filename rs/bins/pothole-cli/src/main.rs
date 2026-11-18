@@ -60,6 +60,7 @@ async fn main() {
         ["kept", st, dir] => kept(st, dir),
         ["areas", dir] => list_areas(dir),
         ["due", dir] => due(dir),
+        ["pass", dir] => pass(dir),
         ["sponsor-stats", id, dir, rest @ ..] => sponsor_stats(id, dir, rest.first().copied()),
         ["set-area", id, hours, args, dir] => set_area(id, hours, args, dir),
         ["bench", file, queries, at, out_dir] => bench(file, queries, at, out_dir),
@@ -603,10 +604,52 @@ fn sponsor_stats(id: &str, dir: &str, days: Option<&str>) {
     println!("total	shown {s}	tapped {t}");
 }
 
+/// Each source's last full pass: per area, its latest ok run with menus read (not every store skipped), summed: stores,
+/// stores whose menu was read, hours.
+fn pass(dir: &str) {
+    use store::View;
+    let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("store");
+    let r = store.read().expect("read");
+    let runs = r.recent_runs(usize::MAX).expect("runs");
+    let mut sum: std::collections::BTreeMap<&str, (usize, u64, u64, f64)> = Default::default();
+    for a in r.areas().expect("areas") {
+        if !a.enabled {
+            continue;
+        }
+        let key = store::schedule::canonical(&r.text(a.args).ok().flatten().unwrap_or_default());
+        let best = runs.iter().filter(|x| {
+            x.source == a.source
+                && x.finished_at.is_some()
+                && x.items > 0
+                && r.text(x.status).ok().flatten().is_some_and(|s| s == "ok" || s == "partial")
+                && r.text(x.args).ok().flatten().is_some_and(|t| store::schedule::canonical(&t) == key)
+        }).max_by_key(|x| x.started_at.0);
+        if let Some(x) = best {
+            let e = sum.entry(a.source.text()).or_default();
+            e.0 += 1;
+            e.1 += u64::from(x.stores_total);
+            e.2 += u64::from(x.items);
+            e.3 += (x.finished_at.unwrap().0 - x.started_at.0) as f64 / 3_600_000.0;
+        }
+    }
+    for (src, (areas, stores, items, hours)) in sum {
+        println!("{src}	{areas} areas	{stores} stores	{items} items	{hours:.1} h");
+    }
+}
+
 /// The areas the scheduler would start now, in its order (`schedule::due`).
 fn due(dir: &str) {
     let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("store");
     let now = model::Time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64);
+    {
+        use store::View;
+        let r = store.read().expect("read");
+        for src in [model::Source::Dutchie, model::Source::Weedmaps, model::Source::Jane, model::Source::Leafly] {
+            if let Some(p) = r.pause(src).expect("pause") {
+                println!("{} paused until {} ({} min from now)", src.text(), p.until.0, (p.until.0 - now.0) / 60_000);
+            }
+        }
+    }
     for d in store::schedule::due(&store.read().expect("read"), now, true).expect("due") {
         println!("{}	{}	{:?}	requested {}	every {} h", d.area.id, d.area.source.text(), d.area.state.map(|s| s.usps()), d.requested, d.hours);
     }
