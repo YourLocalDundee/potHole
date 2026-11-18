@@ -15,18 +15,35 @@ use std::time::Duration;
 const GRAPHQL: &str = "https://dutchie.com/graphql";
 /// Slower than the other sources: a quicker pace started drawing Cloudflare's challenge partway through a run. 4 s
 /// until 2026-11-18; 3 s from then (Joseph), with the client's own slowdown on refusals as the guard.
-const DELAY: Duration = Duration::from_millis(3000);
+const DELAY_MS: u64 = 3000;
+
+static PACE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The pause between requests: `DELAY_MS`, or `POTHOLE_DUTCHIE_DELAY_MS`, or what `set_pace_ms` set (the pace test).
+fn delay() -> Duration {
+    let mut ms = PACE_MS.load(std::sync::atomic::Ordering::Relaxed);
+    if ms == 0 {
+        ms = std::env::var("POTHOLE_DUTCHIE_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(DELAY_MS);
+        PACE_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+    Duration::from_millis(ms)
+}
+
+/// Sets the pause between requests (`pothole-cli dutchie-pace`).
+pub fn set_pace_ms(ms: u64) {
+    PACE_MS.store(ms.max(1), std::sync::atomic::Ordering::Relaxed);
+}
 const CHALLENGE_PAUSE: Duration = Duration::from_secs(60);
 /// The API's largest page.
 const PAGE: u32 = 100;
 
 async fn gql(net: &Net, query: &str, variables: Value) -> Result<Value, Error> {
     let body = json!({ "query": query, "variables": variables });
-    let mut res = net.post_json(GRAPHQL, &body, &[], DELAY).await?;
+    let mut res = net.post_json(GRAPHQL, &body, &[], delay()).await?;
     if res.status == 403 {
         // A challenge page: pause, then try once more.
         tokio::time::sleep(CHALLENGE_PAUSE).await;
-        res = net.post_json(GRAPHQL, &body, &[], DELAY).await?;
+        res = net.post_json(GRAPHQL, &body, &[], delay()).await?;
     }
     if !res.ok() {
         return Err(Error(format!("{} from Dutchie", res.status)));

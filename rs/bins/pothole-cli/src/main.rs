@@ -61,6 +61,7 @@ async fn main() {
         ["areas", dir] => list_areas(dir),
         ["due", dir] => due(dir),
         ["pass", dir] => pass(dir),
+        ["dutchie-pace", bbox, per, paces @ ..] => dutchie_pace(bbox, per, paces).await,
         ["drop-menus", source, dir] => drop_menus(source, dir),
         ["enable", source, on @ ("on" | "off"), dir] => enable(source, *on == "on", dir),
         ["coverage", source, dir] => coverage(source, dir),
@@ -689,6 +690,40 @@ fn drop_menus(source: &str, dir: &str) {
     w.rebuild_all(now).expect("rebuild");
     w.commit().expect("commit");
     println!("{source}: {dropped} menus taken down at {} stores; {again} other listings read again next refresh; every state rebuilds", ids.len());
+}
+
+/// Dutchie at shorter pauses, nothing saved: for each pace (ms), PER random stores in BBOX (min lat,min lon,max
+/// lat,max lon) have their menus read; prints seconds a store, requests' errors, and bot checks or refusals.
+async fn dutchie_pace(bbox: &str, per: &str, paces: &[&str]) {
+    let n: Vec<f64> = bbox.split(',').map(|x| x.trim().parse().expect("bbox")).collect();
+    let b = sources::Bbox { min_lat: n[0], min_lon: n[1], max_lat: n[2], max_lon: n[3] };
+    let per: usize = per.parse().expect("stores a pace");
+    let net = Net::new().expect("clients");
+    let mut stores = sources::dutchie::list_stores(&net, &b).await.expect("stores");
+    let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 | 1;
+    for i in (1..stores.len()).rev() {
+        seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+        stores.swap(i, (seed % (i as u64 + 1)) as usize);
+    }
+    println!("{} stores in the box", stores.len());
+    let mut next = stores.into_iter();
+    for pace in paces {
+        let ms: u64 = pace.parse().expect("a pace in ms");
+        sources::dutchie::set_pace_ms(ms);
+        let t = std::time::Instant::now();
+        let (mut ok, mut failed, mut items) = (0, Vec::new(), 0);
+        for s in next.by_ref().take(per) {
+            match sources::dutchie::fetch_menu(&net, &s).await {
+                Ok(p) => { ok += 1; items += p.len(); }
+                Err(e) => failed.push(e.to_string()),
+            }
+        }
+        let done = ok + failed.len();
+        println!("{ms} ms: {done} stores, {ok} ok, {} failed, {items} items, {:.1} s a store", failed.len(), t.elapsed().as_secs_f64() / done.max(1) as f64);
+        for f in failed.iter().take(5) {
+            println!("   {}", f.chars().take(160).collect::<String>());
+        }
+    }
 }
 
 /// Each source's last full pass: per area, its latest ok run with menus read (not every store skipped), summed: stores,
