@@ -14,8 +14,9 @@ use std::time::Duration;
 
 const GRAPHQL: &str = "https://dutchie.com/graphql";
 /// Slower than the other sources: a quicker pace started drawing Cloudflare's challenge partway through a run. 4 s
-/// until 2026-11-18; 3 s from then (Joseph), with the client's own slowdown on refusals as the guard.
-const DELAY_MS: u64 = 3000;
+/// until 2026-11-18, then 3 s, then 1 s the same day (Joseph) after 120 Michigan stores read at 1 s with no bot check
+/// or refusal (`pothole-cli dutchie-pace`); the client's own slowdown and rest on refusals are the guard.
+const DELAY_MS: u64 = 1000;
 
 static PACE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
