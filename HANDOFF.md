@@ -261,6 +261,10 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
     which also clears got_at on the stores' other listings so they're read on their next refresh, and rebuilds every
     state), and out of pin fills and accuracy checks. Sources now: Dutchie, Weedmaps, Leafly. `enable jane on` and
     a refresh bring it back.
+  - **Dutchie at 1 s (2026-11-18, Joseph):** `pothole-cli dutchie-pace BBOX N MS...` read Michigan stores with nothing
+    saved: 25 each at 3/2/1.5/1 s (32/21/16/11 s per 1,000 items, no failures), then 120 at 1 s (118k items, 22 min,
+    no bot check or refusal). Live with `POTHOLE_DUTCHIE_DELAY_MS=1000` (also the code's default); a full Dutchie
+    pass about 9 h instead of 26. If Cloudflare starts challenging, raise it with deploy-rs.sh --no-build --env.
   - **Random cities, round 2:** Columbus, Philadelphia, Miami, Portland OR, Baltimore (fixes above).
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
