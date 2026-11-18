@@ -243,6 +243,16 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
     Fixed: a Jane size the name and net weight agree on beats the price slot ("[3.5g]" priced as a gram, Crop AR).
     Second run (`county-check DIR 5 all`, AK and HI too): 185 stores in 39 states, 107k prices, 89.8% the same; the
     same pattern by age (Weedmaps under a day 99.7%), no new reading bugs; 5 Dutchie menus timed out on Dutchie's side.
+  - **Faster refreshes (2026-11-18, fetcherd d9d7ddc+):** each source runs up to 3 areas at once
+    (`POTHOLE_PER_SOURCE`, never two of a source in one state), 12 in all (`POTHOLE_REFRESH_PARALLEL`, was 3 across
+    every source, so Jane waited while three others ran). They share the source's pace (`Net` keeps one queue a
+    site), so no source is asked faster. Dutchie's pace 4 s -> 3 s (Joseph). Weedmaps and Leafly skip reading a menu
+    that hasn't changed since potHole's copy (`save::can_skip_read`/`menu_unchanged`; Weedmaps: one item sorted
+    newest change first and the count, only for menus unchanged last time since most change every refresh; Leafly:
+    lastMenuUpdate, free), with a full read every 6th check. packd: deltas from the last 2 files (was 6; older phones
+    take the full file). `pothole-cli due DIR` lists what the scheduler would start and any source pauses.
+    Correction to the 11-17 answer: areas that last ran days ago weren't a backlog; states no phone has used run
+    weekly by design (`schedule::due`, refresh by demand), which Joseph keeps.
   - **Random cities, round 2:** Columbus, Philadelphia, Miami, Portland OR, Baltimore (fixes above).
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
