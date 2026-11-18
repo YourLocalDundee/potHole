@@ -378,7 +378,14 @@ pub async fn weedmaps(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
         let mut menu = None;
         let mut taxes_included = Value::Null;
         let has_items = l.get("menu_items_count").and_then(Value::as_f64).unwrap_or(0.0) > 0.0;
+        // One small request first: the same count and nothing changed since potHole's copy, so the menu isn't read.
+        let mut unchanged = false;
         if !args.no_menus && higher_before.is_none() && has_items {
+            if let Ok((count, newest)) = sources::weedmaps::menu_changes(net, &slug).await {
+                unchanged = save::can_skip_read(&store.read().map_err(|e| e.to_string())?, Source::Weedmaps, &sid, newest, Some(count)).map_err(|e| e.to_string())?;
+            }
+        }
+        if !args.no_menus && higher_before.is_none() && has_items && !unchanged {
             menu = Some(match sources::weedmaps::fetch_menu(net, &slug).await {
                 Ok((items, meta)) => {
                     taxes_included = sources::coalesce(&[meta.get("has_taxes_included")]);
@@ -404,6 +411,8 @@ pub async fn weedmaps(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
                 save::drop_menu(&mut w, id, Source::Weedmaps, "elsewhere", &note, t).map_err(|e| e.to_string())?;
                 menu = None;
                 Saved::None(note)
+            } else if unchanged {
+                save::menu_unchanged(&mut w, id, Source::Weedmaps, &sid, t).map_err(|e| e.to_string())?
             } else if let Some(m) = &menu {
                 let what = save::save_menu(&mut w, id, Source::Weedmaps, &sid, m, t).map_err(|e| e.to_string())?;
                 // A store with a Weedmaps menu doesn't also list its menu from lower sources.
@@ -798,6 +807,7 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
         // a higher source, and a menu Leafly hasn't seen updated in 30 days is skipped (and an old copy taken down).
         let mut menu = None;
         let mut skip: Option<(String, String)> = None;
+        let mut unchanged = false;
         let slug = normalize::js::string_of(Some(&src.slug));
         if !args.no_menus && src.has_menu == Some(true) {
             match sources::leafly::fetch_menu_page(net, &slug).await {
@@ -811,6 +821,12 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
                     } else if age.is_some_and(|a| a > sources::leafly::STALE_MENU_DAYS) {
                         let updated: String = normalize::js::string_of(dispensary.get("lastMenuUpdate")).chars().take(10).collect();
                         skip = Some(("stale".into(), format!("Leafly menu last updated {updated}")));
+                    } else if {
+                        // Leafly says when the menu last changed: nothing since potHole's copy, so it isn't read.
+                        let newest = dispensary.get("lastMenuUpdate").and_then(Value::as_str).and_then(|t| t.parse::<jiff::Timestamp>().ok()).map(|t| t.as_millisecond());
+                        save::can_skip_read(&store.read().map_err(e)?, Source::Leafly, &src.source_store_id, newest, None).map_err(e)?
+                    } {
+                        unchanged = true;
                     } else {
                         menu = Some(match sources::leafly::fetch_menu_items(net, &slug, 0.0).await {
                             Ok(raw) => MenuResult::Ok(raw.iter().map(|i| sources::leafly::normalize_item(i, &slug, brands.as_ref())).collect()),
@@ -828,6 +844,8 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
             let what = if let Some((status, note)) = &skip {
                 save::drop_menu(&mut w, store_id, Source::Leafly, status, note, t).map_err(e)?;
                 Saved::None(note.clone())
+            } else if unchanged {
+                save::menu_unchanged(&mut w, store_id, Source::Leafly, &src.source_store_id, t).map_err(e)?
             } else if let Some(m) = &menu {
                 let what = save::save_menu(&mut w, store_id, Source::Leafly, &src.source_store_id, m, t).map_err(e)?;
                 // Leafly is last in MENU_PRIORITY, so this only takes down higher menus that stopped being refreshed.

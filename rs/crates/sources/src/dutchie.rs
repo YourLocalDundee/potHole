@@ -13,8 +13,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 const GRAPHQL: &str = "https://dutchie.com/graphql";
-/// Slower than the other sources: a quicker pace started drawing Cloudflare's challenge partway through a run.
-const DELAY: Duration = Duration::from_millis(4000);
+/// Slower than the other sources: a quicker pace started drawing Cloudflare's challenge partway through a run. 4 s
+/// until 2026-11-18; 3 s from then (Joseph), with the client's own slowdown on refusals as the guard.
+const DELAY: Duration = Duration::from_millis(3000);
 const CHALLENGE_PAUSE: Duration = Duration::from_secs(60);
 /// The API's largest page.
 const PAGE: u32 = 100;

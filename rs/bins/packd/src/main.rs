@@ -6,7 +6,7 @@
 //! - `POTHOLE_STATES_DIR`: where the files go (default /data/states).
 //! - `POTHOLE_STATES`: only these states (comma-separated); every state with stores when unset.
 //! - `POTHOLE_PACK_WORKERS`: zstd threads per file (default 2).
-//! - `POTHOLE_DELTAS`: how many older files each new one gets a delta from (default 6).
+//! - `POTHOLE_DELTAS`: how many older files each new one gets a delta from (default 2: older phones take the full file; 6 until 2026-11-18, most of California's 12 minutes).
 //! - `POTHOLE_DELTA_LEVEL`: the zstd level of the deltas (default 19, as the full files). Changing these needs only
 //!   packd recreated, which doesn't stop fetcherd's refreshes.
 //!
@@ -46,7 +46,7 @@ fn env_number<T: std::str::FromStr>(name: &str, default: T) -> T {
 /// The older files each new one gets a delta from (`POTHOLE_DELTAS`).
 fn kept() -> usize {
     static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *K.get_or_init(|| env_number("POTHOLE_DELTAS", 6usize).clamp(1, 48))
+    *K.get_or_init(|| env_number("POTHOLE_DELTAS", 2usize).clamp(1, 48))
 }
 
 /// The deltas' zstd level (`POTHOLE_DELTA_LEVEL`).

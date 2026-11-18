@@ -57,8 +57,8 @@ fn now() -> Time {
 
 #[derive(Default)]
 struct State {
-    /// Source -> the area it's refreshing.
-    running: HashMap<Source, u32>,
+    /// Area -> its source and state, for each refresh running.
+    running: HashMap<u32, (Source, Option<model::State>)>,
     /// Area -> the earliest time it's tried again.
     not_before: HashMap<u32, i64>,
     failed_in_a_row: HashMap<u32, u32>,
@@ -70,6 +70,10 @@ struct App {
     net: Net,
     state: Mutex<State>,
     parallel: usize,
+    /// Areas of one source refreshed at once (`POTHOLE_PER_SOURCE`, 3). They share the source's pace (`Net` keeps one
+    /// queue a site), so the source isn't asked any faster; the gaps while one area saves or waits on an answer go to
+    /// another, and a small state doesn't wait hours behind California.
+    per_source: usize,
     schedule_on: bool,
     only: Option<Vec<u32>>,
     states: Option<Vec<model::State>>,
@@ -87,7 +91,8 @@ async fn main() {
         store,
         net: Net::new().expect("clients"),
         state: Mutex::default(),
-        parallel: std::env::var("POTHOLE_REFRESH_PARALLEL").ok().and_then(|v| v.parse().ok()).unwrap_or(3).max(1),
+        parallel: std::env::var("POTHOLE_REFRESH_PARALLEL").ok().and_then(|v| v.parse().ok()).unwrap_or(12).max(1),
+        per_source: std::env::var("POTHOLE_PER_SOURCE").ok().and_then(|v| v.parse().ok()).unwrap_or(3).max(1),
         schedule_on: std::env::var("POTHOLE_SCHEDULE").map_or(true, |v| v != "off"),
         spread_minutes: std::env::var("POTHOLE_SPREAD_MINUTES").ok().and_then(|v| v.parse().ok()).unwrap_or(30.0),
         only: std::env::var("POTHOLE_AREAS").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()),
@@ -165,11 +170,16 @@ fn tick(app: &Arc<App>) -> Result<(), String> {
         if app.states.as_ref().is_some_and(|list| !d.area.state.is_some_and(|st| list.contains(&st))) {
             continue;
         }
-        if st.running.contains_key(&d.area.source) || t.0 < st.not_before.get(&d.area.id).copied().unwrap_or(0) {
+        // Not the same area twice, not two areas of a source in one state (they'd read the same stores), and at most
+        // `per_source` areas of a source.
+        let same_source = st.running.values().filter(|(s, _)| *s == d.area.source).count();
+        let same_state = st.running.values().any(|(s, a)| *s == d.area.source && a.is_some() && *a == d.area.state);
+        if st.running.contains_key(&d.area.id) || same_source >= app.per_source || same_state || t.0 < st.not_before.get(&d.area.id).copied().unwrap_or(0) {
             continue;
         }
-        st.running.insert(d.area.source, d.area.id);
+        st.running.insert(d.area.id, (d.area.source, d.area.state));
         let app = app.clone();
+        let args_text = d.args.to_string();
         tokio::spawn(async move {
             let (source, id) = (d.area.source, d.area.id);
             // Its own task, so a panic inside comes back as an error here: the source is freed and the run marked
@@ -183,14 +193,14 @@ fn tick(app: &Arc<App>) -> Result<(), String> {
                         p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
                     });
                     let err = format!("the refresh panicked: {}", why.unwrap_or_else(|| "no message".into()));
-                    if let Err(e) = mark_failed(&app.store, source, &err) {
+                    if let Err(e) = mark_failed(&app.store, source, &args_text, &err) {
                         eprintln!("fetcherd: area {id}: couldn't mark its run failed: {e}");
                     }
                     Err(err)
                 }
             };
             let mut st = app.state.lock().unwrap();
-            st.running.remove(&source);
+            st.running.remove(&id);
             match result {
                 Ok(()) => {
                     st.not_before.remove(&id);
@@ -232,11 +242,12 @@ fn mark_cut_off(store: &Store) -> Result<usize, store::Error> {
     Ok(n)
 }
 
-/// A source's runs still marked running, after its refresh task panicked (only one refresh a source runs at a time).
-fn mark_failed(store: &Store, source: Source, err: &str) -> Result<(), store::Error> {
+/// The area's run still marked running, after its refresh task panicked (its source and args: a source runs several
+/// areas at once).
+fn mark_failed(store: &Store, source: Source, args: &str, err: &str) -> Result<(), store::Error> {
     let mut w = store.write()?;
     for mut run in w.recent_runs(50)? {
-        if run.source != source || w.text(run.status)?.as_deref() != Some("running") {
+        if run.source != source || w.text(run.status)?.as_deref() != Some("running") || w.text(run.args)?.as_deref() != Some(args) {
             continue;
         }
         run.status = w.string("failed")?;
@@ -562,7 +573,7 @@ fn status_json(app: &App) -> Result<Value, String> {
     let r = app.store.read().map_err(e)?;
     let (running, last_error) = {
         let st = app.state.lock().unwrap();
-        (st.running.iter().map(|(s, a)| json!({ "source": s.text(), "area": a })).collect::<Vec<_>>(), st.last_error.clone())
+        (st.running.iter().map(|(a, (s, _))| json!({ "source": s.text(), "area": a })).collect::<Vec<_>>(), st.last_error.clone())
     };
     let runs: Vec<Value> = r
         .recent_runs(20)

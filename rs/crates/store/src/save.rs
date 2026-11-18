@@ -454,6 +454,52 @@ pub fn save_menu(w: &mut Writer, store_id: u32, source: Source, sid: &str, resul
     Ok(if same { Saved::Same(items.len()) } else { Saved::Fresh(items.len()) })
 }
 
+/// Every this many checks in a row that found a menu unchanged, it's read in full anyway (a change the cheap check
+/// can't see: about every 3 days at 12-hour refreshes).
+const FULL_READ_EVERY: u32 = 6;
+
+/// Whether a source's cheap check (`menu_unchanged`) can stand for reading the menu: the listing has a fresh menu read at
+/// `menu_fetched_at`, the source says nothing changed after it (`newest`, ms) and, when it gives one, the item count is
+/// the same; and it isn't this menu's turn to be read in full.
+pub fn can_skip_read(v: &impl View, source: Source, sid: &str, newest: Option<i64>, count: Option<usize>) -> Result<bool> {
+    let Some(l) = v.store_source(source, sid)? else { return Ok(false) };
+    let Some(read_at) = l.menu_fetched_at else { return Ok(false) };
+    if v.opt_text(l.menu_status)?.as_deref() != Some("fresh") {
+        return Ok(false);
+    }
+    let Some(m) = v.menu_hash(source, sid)? else { return Ok(false) };
+    if m.items == 0 || m.unchanged % FULL_READ_EVERY == FULL_READ_EVERY - 1 {
+        return Ok(false);
+    }
+    if count.is_some_and(|c| c != m.items as usize) {
+        return Ok(false);
+    }
+    Ok(newest.is_some_and(|t| t <= read_at.0))
+}
+
+/// The menu checked and unchanged without reading it: as `save_menu` with the same menu, its time moves, the check is
+/// counted, and the day's snapshot is copied from the last one.
+pub fn menu_unchanged(w: &mut Writer, store_id: u32, source: Source, sid: &str, now: Time) -> Result<Saved> {
+    let day = now.0.div_euclid(86_400_000) as i32;
+    if w.snapshot(store_id, source, day)?.is_none() {
+        for back in 1..=14 {
+            if let Some(s) = w.snapshot(store_id, source, day - back)? {
+                w.put_snapshot(store_id, source, day, &s)?;
+                break;
+            }
+        }
+    }
+    let Some(m) = w.menu_hash(source, sid)? else { return Ok(Saved::None("no menu".into())) };
+    w.put_menu_hash(source, sid, &MenuHash { unchanged: m.unchanged.saturating_add(1), counted_at: now, ..m })?;
+    if let Some(mut l) = w.store_source(source, sid)? {
+        l.menu_status = Some(w.string("fresh")?);
+        l.menu_note = None;
+        l.menu_fetched_at = Some(now);
+        w.put_store_source(sid, &l)?;
+    }
+    Ok(Saved::Same(m.items as usize))
+}
+
 /// A menu's hash: XXH3 of its normalized items as JSON, in the order the source gave them.
 pub fn menu_hash(items: &[NormalizedItem]) -> u64 {
     xxhash_rust::xxh3::xxh3_64(&serde_json::to_vec(items).unwrap_or_default())
@@ -825,5 +871,36 @@ mod tests {
         // Counts older than two weeks don't rank.
         count_menu(&mut w, Source::Weedmaps, "weedmaps-1", 900, Time(now.0 - 15 * 24 * HOUR)).unwrap();
         assert_eq!(menu_order(&w, 1, now).unwrap()[0], Source::Dutchie);
+    }
+
+    #[test]
+    fn an_unchanged_menu_is_checked_without_reading_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::Store::open(dir.path(), 16 << 20).unwrap();
+        let mut w = store.write().unwrap();
+        let now = Time(1_792_600_000_000);
+        let read_at = Time(now.0 - 12 * HOUR);
+        listed(&mut w, 1, Source::Weedmaps, read_at);
+        let sid = "weedmaps-1";
+        // No fresh menu or count yet: read it.
+        assert!(!can_skip_read(&w, Source::Weedmaps, sid, Some(read_at.0 - HOUR), Some(1)).unwrap());
+        let mut l = w.store_source(Source::Weedmaps, sid).unwrap().unwrap();
+        l.menu_status = Some(w.string("fresh").unwrap());
+        w.put_store_source(sid, &l).unwrap();
+        w.put_menu_hash(Source::Weedmaps, sid, &MenuHash { hash: 7, changed_at: read_at, unchanged: 0, items: 1, counted_at: read_at }).unwrap();
+        w.put_snapshot(1, Source::Weedmaps, read_at.0.div_euclid(86_400_000) as i32, "[1]").unwrap();
+        // Nothing changed since the read, same count: skip. A newer change, another count, or no time: read.
+        assert!(can_skip_read(&w, Source::Weedmaps, sid, Some(read_at.0 - HOUR), Some(1)).unwrap());
+        assert!(!can_skip_read(&w, Source::Weedmaps, sid, Some(read_at.0 + 1), Some(1)).unwrap());
+        assert!(!can_skip_read(&w, Source::Weedmaps, sid, Some(read_at.0 - HOUR), Some(2)).unwrap());
+        assert!(!can_skip_read(&w, Source::Weedmaps, sid, None, Some(1)).unwrap());
+        // Skipped: the menu's time moves, the check counts, today's snapshot is yesterday's.
+        assert_eq!(menu_unchanged(&mut w, 1, Source::Weedmaps, sid, now).unwrap(), Saved::Same(1));
+        assert_eq!(w.store_source(Source::Weedmaps, sid).unwrap().unwrap().menu_fetched_at, Some(now));
+        assert_eq!(w.menu_hash(Source::Weedmaps, sid).unwrap().unwrap().unchanged, 1);
+        assert_eq!(w.snapshot(1, Source::Weedmaps, now.0.div_euclid(86_400_000) as i32).unwrap().as_deref(), Some("[1]"));
+        // Every sixth check reads it in full.
+        w.put_menu_hash(Source::Weedmaps, sid, &MenuHash { hash: 7, changed_at: read_at, unchanged: 5, items: 1, counted_at: read_at }).unwrap();
+        assert!(!can_skip_read(&w, Source::Weedmaps, sid, Some(read_at.0 - HOUR), Some(1)).unwrap());
     }
 }

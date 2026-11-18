@@ -58,6 +58,15 @@ pub async fn fetch_detail(net: &Net, slug: &str) -> Result<Value, Error> {
     get_json(net, &format!("{API}/listings/dispensaries/{slug}")).await
 }
 
+/// How many items the menu has and when its newest change was (ms), from one item sorted newest change first: a menu
+/// with the same count and nothing changed since potHole's copy isn't read again (`save::menu_unchanged`).
+pub async fn menu_changes(net: &Net, slug: &str) -> Result<(usize, Option<i64>), Error> {
+    let d = get_json(net, &format!("{API}/listings/dispensaries/{slug}/menu_items?page_size=1&page=1&sort_by=updated_at&sort_order=desc")).await?;
+    let total = d.pointer("/meta/total_menu_items").and_then(Value::as_f64).ok_or_else(|| Error(format!("{slug}: no item count")))?;
+    let newest = d.pointer("/data/menu_items/0/updated_at").and_then(Value::as_str).and_then(|t| t.parse::<jiff::Timestamp>().ok()).map(|t| t.as_millisecond());
+    Ok((total as usize, newest))
+}
+
 /// The store's whole menu and the first page's `meta`.
 pub async fn fetch_menu(net: &Net, slug: &str) -> Result<(Vec<Value>, Value), Error> {
     let mut items = Vec::new();
