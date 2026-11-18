@@ -35,6 +35,7 @@ async fn main() {
         ["dump", source, dir] => dump(source, dir),
         ["check-flags", st, at, dir] => check_flags(st, at, dir),
         ["accuracy", dir] => accuracy(dir).await,
+        ["jane-raw", store_id, name, dir] => jane_raw(store_id, name, dir).await,
         ["county-check", dir, rest @ ..] => county_check(dir, rest.first().and_then(|n| n.parse().ok()).unwrap_or(5)).await,
         ["request", id, dir] => request(id, dir),
         ["clear-flags", prefix, dir] => clear_flags(prefix, dir),
@@ -339,6 +340,31 @@ async fn accuracy(dir: &str) {
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     let log = |l: &str| println!("{l}");
     store::accuracy::run_checks(&net, &store, model::Time(at), None, &log).await.expect("checks");
+}
+
+/// Jane's raw products whose name has NAME, at one store (potHole's id): to see what a price came from.
+async fn jane_raw(store_id: &str, name: &str, dir: &str) {
+    use store::View;
+    let net = Net::new().expect("clients");
+    let id: u32 = store_id.parse().expect("potHole's store id");
+    let db = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("store");
+    let sid = db.read().unwrap().listings_of(model::Source::Jane).unwrap().into_iter().find(|(_, l)| l.store_id == id).expect("no Jane listing").0;
+    let store_id = sid.as_str();
+    let search = sources::jane::settings(&net).await.expect("settings");
+    let raw = serde_json::json!({ "objectID": store_id });
+    let products = sources::jane::fetch_menu(&net, &search, &raw).await.expect("menu");
+    let want = name.to_lowercase();
+    for p in products.iter().filter(|p| p["name"].as_str().is_some_and(|n| n.to_lowercase().contains(&want))) {
+        let keep: serde_json::Map<String, serde_json::Value> = p.as_object().unwrap().iter()
+            .filter(|(k, v)| (k.contains("price") || k.contains("special") || k == &"name" || k.contains("weight") || k == &"kind") && !v.is_null())
+            .map(|(k, v)| (k.clone(), v.clone())).collect();
+        println!("{}", serde_json::Value::Object(keep));
+        for it in [sources::jane::normalize_item(p, &raw, None)] {
+            for t in &it.prices {
+                println!("  -> tier {} ${} was {:?} {:?} g", t.tier, t.price, t.original_price, t.weight_g);
+            }
+        }
+    }
 }
 
 /// One random store in each of N (5) random counties of every lower-48 state, each checked against a fresh copy of its
