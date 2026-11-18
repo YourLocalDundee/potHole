@@ -61,6 +61,7 @@ async fn main() {
         ["areas", dir] => list_areas(dir),
         ["due", dir] => due(dir),
         ["pass", dir] => pass(dir),
+        ["drop-menus", source, dir] => drop_menus(source, dir),
         ["enable", source, on @ ("on" | "off"), dir] => enable(source, *on == "on", dir),
         ["coverage", source, dir] => coverage(source, dir),
         ["sponsor-stats", id, dir, rest @ ..] => sponsor_stats(id, dir, rest.first().copied()),
@@ -649,6 +650,45 @@ fn enable(source: &str, on: bool, dir: &str) {
     }
     w.commit().expect("commit");
     println!("{n} {source} areas turned {}", if on { "on" } else { "off" });
+}
+
+/// Takes down every menu a source gave (Jane removed, 2026-11-18: its refreshes are off too), so its prices don't stay
+/// on aging; the store's other sources that stepped aside for it are read again on their next refresh, and packd builds
+/// every state again.
+fn drop_menus(source: &str, dir: &str) {
+    use store::View;
+    let src = model::Source::from_ingest_name(source).expect("a source");
+    let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("store");
+    let now = model::Time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64);
+    let ids: Vec<u32> = {
+        let r = store.read().expect("read");
+        let mut v: Vec<u32> = r.listings_of(src).expect("listings").into_iter().map(|(_, l)| l.store_id).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let (mut dropped, mut again) = (0, 0);
+    for chunk in ids.chunks(50) {
+        let mut w = store.write().expect("write");
+        for &id in chunk {
+            if w.items_of_source(id, src).expect("items").iter().any(|(_, i)| i.removed_at.is_none()) {
+                dropped += 1;
+            }
+            store::save::drop_menu(&mut w, id, src, "off", &format!("{} turned off", store::save::source_name(src)), now).expect("drop");
+            for (sid, mut l) in w.sources_of(id).expect("sources") {
+                if l.source != src && l.got_at.is_some() {
+                    l.got_at = None;
+                    w.put_store_source(&sid, &l).expect("put");
+                    again += 1;
+                }
+            }
+        }
+        w.commit().expect("commit");
+    }
+    let mut w = store.write().expect("write");
+    w.rebuild_all(now).expect("rebuild");
+    w.commit().expect("commit");
+    println!("{source}: {dropped} menus taken down at {} stores; {again} other listings read again next refresh; every state rebuilds", ids.len());
 }
 
 /// Each source's last full pass: per area, its latest ok run with menus read (not every store skipped), summed: stores,

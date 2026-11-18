@@ -1645,6 +1645,12 @@ impl Writer<'_> {
         Ok(target)
     }
 
+    /// Asks packd to build every state's file again (as a merge does): after menus are changed outside a refresh.
+    pub fn rebuild_all(&mut self, now: Time) -> Result<()> {
+        self.dbs.meta.put(&mut self.txn, b"merges_at", &now.0.to_be_bytes())?;
+        Ok(())
+    }
+
     /// Undoes a merge. Whether there was one.
     pub fn unmerge_product(&mut self, from: &str, now: Time) -> Result<bool> {
         let had = self.dbs.merges.delete(&mut self.txn, from.as_bytes())?;
