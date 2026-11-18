@@ -61,6 +61,7 @@ async fn main() {
         ["areas", dir] => list_areas(dir),
         ["due", dir] => due(dir),
         ["pass", dir] => pass(dir),
+        ["coverage", source, dir] => coverage(source, dir),
         ["sponsor-stats", id, dir, rest @ ..] => sponsor_stats(id, dir, rest.first().copied()),
         ["set-area", id, hours, args, dir] => set_area(id, hours, args, dir),
         ["bench", file, queries, at, out_dir] => bench(file, queries, at, out_dir),
@@ -602,6 +603,34 @@ fn sponsor_stats(id: &str, dir: &str, days: Option<&str>) {
         t += *tapped as u64;
     }
     println!("total	shown {s}	tapped {t}");
+}
+
+/// One source by state: stores it lists, menus potHole shows from it, and of those the stores no other source lists.
+fn coverage(source: &str, dir: &str) {
+    use store::View;
+    let src = model::Source::from_ingest_name(source).expect("a source");
+    let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("store");
+    let r = store.read().expect("read");
+    let mut by: std::collections::BTreeMap<String, (u32, u32, u32, u64)> = Default::default();
+    for (_, l) in r.listings_of(src).expect("listings") {
+        let Some(st) = r.store(l.store_id).ok().flatten() else { continue };
+        let state = st.state.map_or("-".to_string(), |s| s.usps().to_string());
+        let e = by.entry(state).or_default();
+        e.0 += 1;
+        let live = r.items_of_source(l.store_id, src).map(|v| v.iter().filter(|(_, i)| i.removed_at.is_none()).count()).unwrap_or(0);
+        if live > 0 {
+            e.1 += 1;
+            e.3 += live as u64;
+            let others = r.sources_of(l.store_id).map(|v| v.iter().filter(|(_, x)| x.source != src).count()).unwrap_or(0);
+            if others == 0 {
+                e.2 += 1;
+            }
+        }
+    }
+    println!("state	listed	menus shown	only this source	items");
+    for (st, (n, m, only, items)) in by {
+        println!("{st}	{n}	{m}	{only}	{items}");
+    }
 }
 
 /// Each source's last full pass: per area, its latest ok run with menus read (not every store skipped), summed: stores,
