@@ -235,6 +235,12 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
   - **Sponsor numbers:** phones count each sponsored spot shown and tapped and send the counts with their check-in
     (`"sponsor": {"273": [12, 1]}`); `pothole-cli sponsor-stats STORE DIR [days]` lists them by day. A page on the
     site per sponsor isn't built; the CLI's output is what to send a store for now.
+  - **County check (2026-11-17, `pothole-cli county-check DIR [5]`):** a random store in each of 5 random counties
+    (Census geocoder) of the 37 lower-48 states, every price against the store's live menu now. 175 stores, 112k
+    prices: 89% the same. It's menu age, not reading: Dutchie menus under a day old 99.9% the same, Weedmaps ~97% at
+    any age; Jane 22% differ at 1-3 days (its daily specials; sale prices read right, `jane-raw STORE NAME DIR`
+    shows a product's raw prices). Menus nobody's phone covers wait up to 14 days (refresh by demand; Joseph: keep it).
+    Fixed: a Jane size the name and net weight agree on beats the price slot ("[3.5g]" priced as a gram, Crop AR).
   - **Random cities, round 2:** Columbus, Philadelphia, Miami, Portland OR, Baltimore (fixes above).
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
