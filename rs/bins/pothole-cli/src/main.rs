@@ -59,6 +59,7 @@ async fn main() {
         ["searches", st, dir, rest @ ..] => searches(st, dir, rest.first().copied()),
         ["kept", st, dir] => kept(st, dir),
         ["areas", dir] => list_areas(dir),
+        ["due", dir] => due(dir),
         ["sponsor-stats", id, dir, rest @ ..] => sponsor_stats(id, dir, rest.first().copied()),
         ["set-area", id, hours, args, dir] => set_area(id, hours, args, dir),
         ["bench", file, queries, at, out_dir] => bench(file, queries, at, out_dir),
@@ -600,6 +601,15 @@ fn sponsor_stats(id: &str, dir: &str, days: Option<&str>) {
         t += *tapped as u64;
     }
     println!("total	shown {s}	tapped {t}");
+}
+
+/// The areas the scheduler would start now, in its order (`schedule::due`).
+fn due(dir: &str) {
+    let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("store");
+    let now = model::Time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64);
+    for d in store::schedule::due(&store.read().expect("read"), now, true).expect("due") {
+        println!("{}	{}	{:?}	requested {}	every {} h", d.area.id, d.area.source.text(), d.area.state.map(|s| s.usps()), d.requested, d.hours);
+    }
 }
 
 /// Every refresh area: id, source, state, enabled, hours between runs, last run and last request, and its args.
