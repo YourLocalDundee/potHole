@@ -253,6 +253,10 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
     take the full file). `pothole-cli due DIR` lists what the scheduler would start and any source pauses.
     Correction to the 11-17 answer: areas that last ran days ago weren't a backlog; states no phone has used run
     weekly by design (`schedule::due`, refresh by demand), which Joseph keeps.
+  - **Store website refreshes off (2026-11-18, Joseph):** all 40 areas (`pothole-cli enable websites off|on DIR`); they
+    gave 64 menus, 3,816 items, and no store only they listed. `pothole-cli coverage SOURCE DIR` shows a source by
+    state. Jane (asked about dropping it): 1,073 stores, ~830 menus shown, ~713k items, 210 stores no other source
+    lists (most in MD, NY, OH, WA, IL, CA); kept until Joseph decides.
   - **Random cities, round 2:** Columbus, Philadelphia, Miami, Portland OR, Baltimore (fixes above).
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
