@@ -273,7 +273,7 @@ pub async fn run_checks(net: &Net, store: &Store, now: Time, states: Option<&[mo
     let picks: Vec<(f64, u32, Source, String)> = {
         let r = store.read().map_err(e)?;
         let mut out = Vec::new();
-        for source in [Source::Weedmaps, Source::Dutchie, Source::Jane] {
+        for source in [Source::Weedmaps, Source::Dutchie] {
             for (sid, l) in r.listings_of(source).map_err(e)? {
                 if r.opt_text(l.menu_status).map_err(e)?.as_deref() != Some("fresh") {
                     continue;
@@ -329,7 +329,7 @@ pub async fn county_check(net: &Net, store: &Store, counties: usize, all_states:
         let r = store.read().map_err(e)?;
         let mut taken = HashSet::new();
         let mut all = Vec::new();
-        for source in [Source::Dutchie, Source::Jane, Source::Weedmaps, Source::Leafly] {
+        for source in [Source::Dutchie, Source::Weedmaps, Source::Leafly] {
             for (sid, l) in r.listings_of(source).map_err(e)? {
                 if r.opt_text(l.menu_status).map_err(e)?.as_deref() != Some("fresh") {
                     continue;

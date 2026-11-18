@@ -18,7 +18,8 @@ const MAX_PINS: usize = 3;
 /// Expired phones taken out per check-in (enough to keep up: each phone checks in every 3 hours).
 const EXPIRE_PER_CHECKIN: usize = 50;
 /// The sources a pin's fast fill asks, store by store (Leafly reads town pages, not boxes).
-const FILL_SOURCES: [Source; 3] = [Source::Dutchie, Source::Weedmaps, Source::Jane];
+// Jane removed (Joseph, 2026-11-18): little next to the other sources.
+const FILL_SOURCES: [Source; 2] = [Source::Dutchie, Source::Weedmaps];
 
 fn now() -> Time {
     Time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64)
