@@ -241,6 +241,8 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
     any age; Jane 22% differ at 1-3 days (its daily specials; sale prices read right, `jane-raw STORE NAME DIR`
     shows a product's raw prices). Menus nobody's phone covers wait up to 14 days (refresh by demand; Joseph: keep it).
     Fixed: a Jane size the name and net weight agree on beats the price slot ("[3.5g]" priced as a gram, Crop AR).
+    Second run (`county-check DIR 5 all`, AK and HI too): 185 stores in 39 states, 107k prices, 89.8% the same; the
+    same pattern by age (Weedmaps under a day 99.7%), no new reading bugs; 5 Dutchie menus timed out on Dutchie's side.
   - **Random cities, round 2:** Columbus, Philadelphia, Miami, Portland OR, Baltimore (fixes above).
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
