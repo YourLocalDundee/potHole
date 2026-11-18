@@ -380,7 +380,8 @@ pub async fn weedmaps(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
         let has_items = l.get("menu_items_count").and_then(Value::as_f64).unwrap_or(0.0) > 0.0;
         // One small request first: the same count and nothing changed since potHole's copy, so the menu isn't read.
         let mut unchanged = false;
-        if !args.no_menus && higher_before.is_none() && has_items {
+        let worth = save::worth_checking(&store.read().map_err(|e| e.to_string())?, Source::Weedmaps, &sid).map_err(|e| e.to_string())?;
+        if !args.no_menus && higher_before.is_none() && has_items && worth {
             if let Ok((count, newest)) = sources::weedmaps::menu_changes(net, &slug).await {
                 unchanged = save::can_skip_read(&store.read().map_err(|e| e.to_string())?, Source::Weedmaps, &sid, newest, Some(count)).map_err(|e| e.to_string())?;
             }

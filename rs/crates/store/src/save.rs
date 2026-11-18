@@ -477,6 +477,12 @@ pub fn can_skip_read(v: &impl View, source: Source, sid: &str, newest: Option<i6
     Ok(newest.is_some_and(|t| t <= read_at.0))
 }
 
+/// Whether a cheap check that costs a request is worth asking: only for a menu found unchanged last time. Most
+/// menus change between refreshes (Weedmaps, 2026-11-18: 79 of 80 in a run), and for those it's a wasted request.
+pub fn worth_checking(v: &impl View, source: Source, sid: &str) -> Result<bool> {
+    Ok(v.menu_hash(source, sid)?.is_some_and(|m| m.unchanged > 0))
+}
+
 /// The menu checked and unchanged without reading it: as `save_menu` with the same menu, its time moves, the check is
 /// counted, and the day's snapshot is copied from the last one.
 pub fn menu_unchanged(w: &mut Writer, store_id: u32, source: Source, sid: &str, now: Time) -> Result<Saved> {
