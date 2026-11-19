@@ -277,6 +277,22 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
     700 ms. The pace test now prints answer times (`Net::answer_times`): Dutchie 0.25 s an answer, Weedmaps 0.54 s,
     Leafly 0.48 s, 67 to 92% of an area's time waiting on answers, so a lower pace barely helps one area. The next
     limit is the schedule: in 10.5 h the sources were busy 3.2 h (Weedmaps), 2.8 h (Dutchie), 0.7 h (Leafly).
+  - **Prices to phones as fast as possible, faster scans (2026-11-19, Joseph; 12 h refreshes stay):**
+    - packd packs a state as soon as any of its areas finishes (no 30 min gap, no waiting up to 2 h for its other
+      areas); it looks every 15 s instead of 60.
+    - Phones check every 15 min (`EVERY_MS`, Android's shortest period) instead of 3 h, and on opening when the last
+      check is that old. `Updates.schedule` replaces a job whose period changed (an installed 3 h job moves to 15 min:
+      seen on the emulator going 0.6.7 to 0.6.8). The job's check-in keeps its 3 h pace (`HOME_EVERY_MS`). 0.6.8 (118)
+      is on the download page.
+    - `POTHOLE_SPREAD_MINUTES` defaults to 0 (was 30: a scheduled Dutchie or Weedmaps area took at least half an hour
+      however few stores it had).
+    - Weedmaps reads 3 stores of an area at once (`POTHOLE_STORES_AT_ONCE`); `Net` still spaces every request to the
+      site, and the log keeps the stores' order. Illinois (run 5492): 155 of 155 stores, 96.9k items, 0 failed, 6.1 min
+      (2.4 s a store against about 3.1 one at a time at the same pace). Dutchie and Leafly stay one at a time: their
+      answers are about as fast as their pace (Dutchie 0.25 s at 250 ms; Leafly 0.48 s at 700 ms), so it would gain
+      little. Saving isn't the limit: a refresh adds about 10% of one core.
+    - Phones check-in and packing more often means more versions: a phone that misses more than 2 versions of a state
+      (`POTHOLE_DELTAS`) downloads its full file.
   - **Random cities, round 2:** Columbus, Philadelphia, Miami, Portland OR, Baltimore (fixes above).
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
