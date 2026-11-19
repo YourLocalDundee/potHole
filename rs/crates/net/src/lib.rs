@@ -148,6 +148,8 @@ pub struct Net {
     sites: Mutex<HashMap<String, Site>>,
     /// The client that last answered each host.
     answered_by: Mutex<HashMap<String, usize>>,
+    /// Per site: requests answered and the seconds spent waiting for their answers (`answer_times`).
+    answered: Mutex<HashMap<String, (u64, f64)>>,
 }
 
 /// api-g.weedmaps.com and weedmaps.com count as one site.
@@ -176,7 +178,12 @@ impl Net {
                 Ok((*name, client))
             })
             .collect::<Result<_>>()?;
-        Ok(Net { clients, sites: Mutex::default(), answered_by: Mutex::default() })
+        Ok(Net { clients, sites: Mutex::default(), answered_by: Mutex::default(), answered: Mutex::default() })
+    }
+
+    /// Per site: requests answered so far and the seconds spent waiting for their answers.
+    pub fn answer_times(&self) -> HashMap<String, (u64, f64)> {
+        self.answered.lock().unwrap().clone()
     }
 
     pub fn client_names() -> impl Iterator<Item = &'static str> {
@@ -254,6 +261,7 @@ impl Net {
         for (k, v) in headers {
             req = req.header(*k, *v);
         }
+        let started = Instant::now();
         let res = req.send().await?;
         let status = res.status().as_u16();
         let challenge_header = res.headers().get("cf-mitigated").is_some_and(|v| v == "challenge");
@@ -264,6 +272,12 @@ impl Net {
             .collect();
         let final_url = res.uri().to_string();
         let body = res.bytes().await?.to_vec();
+        {
+            let mut a = self.answered.lock().unwrap();
+            let e = a.entry(site_of(url)).or_default();
+            e.0 += 1;
+            e.1 += started.elapsed().as_secs_f64();
+        }
         Ok(Response { status, body, headers, url: final_url, client: name, challenge_header })
     }
 

@@ -16,8 +16,9 @@ const GRAPHQL: &str = "https://dutchie.com/graphql";
 /// Slower than the other sources: a quicker pace started drawing Cloudflare's challenge partway through a run. 4 s
 /// until 2026-11-18, then 3 s, then 1 s the same day (Joseph) after 120 Michigan stores read at 1 s with no bot check
 /// or refusal (`pothole-cli dutchie-pace`); 500 ms the same evening after 25 stores at 750/500/250 ms and a 120-store
-/// soak at 500 ms (`pothole-cli pace`); the client's own slowdown and rest on refusals are the guard.
-const DELAY_MS: u64 = 500;
+/// soak at 500 ms (`pothole-cli pace`), then 250 ms (2026-11-19) after 25 each at 250/100/50 ms and a 120-store soak
+/// at 250 ms; the client's own slowdown and rest on refusals are the guard.
+const DELAY_MS: u64 = 250;
 
 static PACE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 

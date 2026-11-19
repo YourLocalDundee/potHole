@@ -408,6 +408,7 @@ pub async fn pace_test(net: &Net, store: &Store, source: Source, per: usize, pac
             _ => return Err(format!("no pace test for {}", source.text())),
         }
         let t = std::time::Instant::now();
+        let before: (u64, f64) = net.answer_times().values().fold((0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
         let (mut ok, mut failed, mut items) = (0usize, Vec::new(), 0usize);
         for (_, raw, slug) in next.by_ref().take(per) {
             match fresh_menu(net, source, &slug, &raw).await {
@@ -416,7 +417,13 @@ pub async fn pace_test(net: &Net, store: &Store, source: Source, per: usize, pac
             }
         }
         let done = ok + failed.len();
-        log(&format!("{ms} ms: {done} stores, {ok} ok, {} failed, {items} items, {:.1} s a store", failed.len(), t.elapsed().as_secs_f64() / done.max(1) as f64));
+        let after: (u64, f64) = net.answer_times().values().fold((0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        let (reqs, answer_s) = (after.0 - before.0, after.1 - before.1);
+        let all_s = t.elapsed().as_secs_f64();
+        log(&format!(
+            "{ms} ms: {done} stores, {ok} ok, {} failed, {items} items, {:.1} s a store; {reqs} requests, {:.2} s an answer, {:.0}% of the time waiting on answers",
+            failed.len(), all_s / done.max(1) as f64, answer_s / reqs.max(1) as f64, 100.0 * answer_s / all_s.max(0.001)
+        ));
         for f in failed.iter().take(5) {
             log(&format!("   {}", f.chars().take(200).collect::<String>()));
         }

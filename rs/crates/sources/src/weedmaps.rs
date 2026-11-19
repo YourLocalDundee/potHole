@@ -21,8 +21,9 @@ const LISTING_PAGE: u64 = 100;
 const MENU_PAGE: u64 = 150;
 const DEALS_PAGE: u64 = 100;
 /// 1 s until 2026-11-18, then 500 ms (Joseph) after 25 stores at 750/500/250 ms and a 120-store soak at 500 ms
-/// (`pothole-cli pace`), none refused.
-const DELAY_MS: u64 = 500;
+/// (`pothole-cli pace`), none refused; 250 ms (2026-11-19) after 25 each at 250/100/50 ms and a 120-store soak at
+/// 250 ms, none refused (only 404s from stores gone from Weedmaps).
+const DELAY_MS: u64 = 250;
 
 static PACE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
