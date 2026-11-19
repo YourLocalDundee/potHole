@@ -29,7 +29,7 @@ pub struct Args {
 
 /// Stores of one area read at once (`POTHOLE_STORES_AT_ONCE`, 3). `Net` still spaces every request to the site, so
 /// this only uses up the time a store spent waiting on answers and saving.
-fn stores_at_once() -> usize {
+pub(crate) fn stores_at_once() -> usize {
     std::env::var("POTHOLE_STORES_AT_ONCE").ok().and_then(|v| v.parse().ok()).unwrap_or(3).max(1)
 }
 

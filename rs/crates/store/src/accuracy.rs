@@ -4,6 +4,7 @@
 
 use crate::schedule::CORE_STATES;
 use crate::{Store, View};
+use futures_util::StreamExt;
 use model::{AccuracyCheck, License, Source, Time};
 use net::Net;
 use normalize::js::num_text;
@@ -382,7 +383,8 @@ pub async fn county_check(net: &Net, store: &Store, counties: usize, all_states:
 }
 
 /// Pace test (`pothole-cli pace`): `per` random stores of `source` with a fresh menu, anywhere, read at each pace in
-/// turn (ms between requests); one line a pace: stores, ok, failed, items, seconds a store, the first failures.
+/// turn (ms between requests), `POTHOLE_STORES_AT_ONCE` at a time as a refresh does; one line a pace: stores, ok,
+/// failed, items, seconds a store, requests, requests asked again after a 429 or 5xx, the first failures.
 pub async fn pace_test(net: &Net, store: &Store, source: Source, per: usize, paces: &[u64], seed: i64, log: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
     let e = |e: crate::Error| e.to_string();
     let mut rnd = Random::new(seed);
@@ -409,20 +411,29 @@ pub async fn pace_test(net: &Net, store: &Store, source: Source, per: usize, pac
         }
         let t = std::time::Instant::now();
         let before: (u64, f64) = net.answer_times().values().fold((0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        let retried_before = net.retried();
         let (mut ok, mut failed, mut items) = (0usize, Vec::new(), 0usize);
-        for (_, raw, slug) in next.by_ref().take(per) {
-            match fresh_menu(net, source, &slug, &raw).await {
-                Ok(m) => { ok += 1; items += m.len(); }
+        let batch: Vec<_> = next.by_ref().take(per).collect();
+        let reads: Vec<_> = batch.iter().map(|(_, raw, slug)| async move { (slug, fresh_menu(net, source, slug, raw).await) }).collect();
+        let at_once = crate::run::stores_at_once();
+        let mut each = futures_util::stream::iter(reads).buffered(at_once);
+        while let Some((slug, got)) = each.next().await {
+            match got {
+                Ok(m) => {
+                    ok += 1;
+                    items += m.len();
+                }
                 Err(err) => failed.push(format!("{slug}: {err}")),
             }
         }
+        drop(each);
         let done = ok + failed.len();
         let after: (u64, f64) = net.answer_times().values().fold((0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
         let (reqs, answer_s) = (after.0 - before.0, after.1 - before.1);
         let all_s = t.elapsed().as_secs_f64();
         log(&format!(
-            "{ms} ms: {done} stores, {ok} ok, {} failed, {items} items, {:.1} s a store; {reqs} requests, {:.2} s an answer, {:.0}% of the time waiting on answers",
-            failed.len(), all_s / done.max(1) as f64, answer_s / reqs.max(1) as f64, 100.0 * answer_s / all_s.max(0.001)
+            "{ms} ms, {at_once} at once: {done} stores, {ok} ok, {} failed, {items} items, {:.1} s a store; {reqs} requests in {all_s:.0} s, {} asked again after a 429 or 5xx, {:.2} s an answer",
+            failed.len(), all_s / done.max(1) as f64, net.retried() - retried_before, answer_s / reqs.max(1) as f64
         ));
         for f in failed.iter().take(5) {
             log(&format!("   {}", f.chars().take(200).collect::<String>()));

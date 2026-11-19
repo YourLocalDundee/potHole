@@ -150,6 +150,8 @@ pub struct Net {
     answered_by: Mutex<HashMap<String, usize>>,
     /// Per site: requests answered and the seconds spent waiting for their answers (`answer_times`).
     answered: Mutex<HashMap<String, (u64, f64)>>,
+    /// Requests asked again after a 429 or a 5xx (`retried`).
+    retried: std::sync::atomic::AtomicU64,
 }
 
 /// api-g.weedmaps.com and weedmaps.com count as one site.
@@ -178,12 +180,18 @@ impl Net {
                 Ok((*name, client))
             })
             .collect::<Result<_>>()?;
-        Ok(Net { clients, sites: Mutex::default(), answered_by: Mutex::default(), answered: Mutex::default() })
+        Ok(Net { clients, sites: Mutex::default(), answered_by: Mutex::default(), answered: Mutex::default(), retried: Default::default() })
     }
 
     /// Per site: requests answered so far and the seconds spent waiting for their answers.
     pub fn answer_times(&self) -> HashMap<String, (u64, f64)> {
         self.answered.lock().unwrap().clone()
+    }
+
+    /// How many requests were asked again after a 429 or a 5xx. A run's log shows only the ones that never got
+    /// through, so this is how a pace that's a little too fast shows.
+    pub fn retried(&self) -> u64 {
+        self.retried.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn client_names() -> impl Iterator<Item = &'static str> {
@@ -324,6 +332,7 @@ impl Net {
             self.wait_turn(url, delay).await;
             let res = self.fallback(url, &body, headers, follow).await?;
             if (res.status == 429 || res.status >= 500) && !res.is_challenge() && attempt < 4 {
+                self.retried.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 tokio::time::sleep(delay * 2u32.pow(attempt)).await;
                 attempt += 1;
                 continue;
