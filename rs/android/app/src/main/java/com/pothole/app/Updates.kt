@@ -99,10 +99,12 @@ object Updates {
         if (System.currentTimeMillis() - oldest > STALE_MS) scheduleBackup(context)
     }
 
-    /** Schedules the job once (a job already scheduled keeps its timing). */
+    /** Schedules the job once (a job already scheduled keeps its timing, unless its period changed: 3 h to 15 min). */
     fun schedule(context: Context, every: Long) {
         val js = context.getSystemService(JobScheduler::class.java)
-        if (js.getPendingJob(JOB) != null) return
+        val pending = js.getPendingJob(JOB)
+        if (pending != null && pending.intervalMillis == every) return
+        if (pending != null) js.cancel(JOB)
         js.schedule(
             JobInfo.Builder(JOB, ComponentName(context, UpdateJob::class.java))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)

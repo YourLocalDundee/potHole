@@ -16,6 +16,9 @@ object CheckIn {
     private const val PREFS = "checkin"
     /** A pin's cell is sent at most this often. */
     private const val PIN_EVERY_MS = 3_600_000L
+    /** Without a pin (the update job's check-in: home and sponsor counts), at most this often. The job ran every 3 h
+     *  until 2026-11-19 and every 15 min since, so check-ins keep their old pace. */
+    private const val HOME_EVERY_MS = 3 * 3_600_000L
 
     private fun profile(context: Context): String {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -39,6 +42,8 @@ object CheckIn {
         val sponsor = Sponsors.pending(context)
         if (sponsor != null) parts += "\"sponsor\":$sponsor"
         if (pin == null && Roads.home(context) == null && sponsor == null) return
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (pin == null && System.currentTimeMillis() - prefs.getLong("homeAt", 0) < HOME_EVERY_MS) return
         runCatching {
             val c = URL(URL_CHECKIN).openConnection() as HttpURLConnection
             c.requestMethod = "POST"
@@ -50,6 +55,7 @@ object CheckIn {
             val ok = c.responseCode == 200
             c.disconnect()
             if (ok && sponsor != null) Sponsors.sent(context)
+            if (ok && pin == null) prefs.edit().putLong("homeAt", System.currentTimeMillis()).apply()
         }
     }
 }

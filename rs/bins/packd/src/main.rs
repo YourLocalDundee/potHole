@@ -18,20 +18,18 @@
 //! - `index.json`: each state's newest sequence, its files, their sizes and SHA-256 hashes. It's written last, and
 //!   every file goes to a temporary name first, so a phone never sees a half-built one.
 
-use model::{Source, State};
+use model::State;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use store::{schedule, Store, View};
+use store::{Store, View};
 
-const LOOK_EVERY: Duration = Duration::from_secs(60);
-/// A state is packed at most this often, however many of its areas finish.
-const MIN_GAP_MS: i64 = 30 * 60_000;
-/// A state whose areas keep running back to back (a busy state, or catching up after an outage) is packed anyway once
-/// its last file is this old and something finished since: phones mustn't wait for a quiet moment that may not come.
-const MAX_WAIT_MS: i64 = 2 * 3_600_000;
+/// How often packd looks for finished refreshes. Until 2026-11-19 a state also waited 30 min after its last file and
+/// for its other running areas (up to 2 h); Joseph wanted new prices on phones as fast as possible, so a state is
+/// packed as soon as any of its areas finishes.
+const LOOK_EVERY: Duration = Duration::from_secs(15);
 /// The zstd level of the full files.
 const LEVEL: i32 = 19;
 /// The full files' long-distance window: 2^26 = 64 MB. On Oklahoma's 145 MB file (2026-11-07, zstd 1.5.7 at 19) it
@@ -157,10 +155,8 @@ fn states(store: &Store, only: Option<&[State]>) -> Result<Vec<State>, String> {
     Ok(State::all().filter(|st| only.is_none_or(|l| l.contains(st))).filter(|st| r.stores_in(*st).is_ok_and(|s| !s.is_empty())).collect())
 }
 
-/// Whether a state wants a new file: one of its areas finished since the last file, none of them is still running
-/// (or the last file is `MAX_WAIT_MS` old),
-/// and the last file is at least `MIN_GAP_MS` old (a finished fast fill skips both). A state never packed is packed
-/// now. Gives the latest finish.
+/// Whether a state wants a new file: one of its areas finished since the last file (or a product merge changed). A
+/// state never packed is packed now. Gives the latest finish.
 fn due(store: &Store, st: State, last: Option<&Entry>) -> Result<Option<i64>, String> {
     let e = |e: store::Error| e.to_string();
     let r = store.read().map_err(e)?;
@@ -169,33 +165,7 @@ fn due(store: &Store, st: State, last: Option<&Entry>) -> Result<Option<i64>, St
     let merged = r.merges_changed_at().map_err(e)?.map_or(0, |t| t.0);
     let latest = areas.iter().filter_map(|a| a.last_run_at).map(|t| t.0).max().unwrap_or(0).max(merged);
     let Some(last) = last else { return Ok(Some(latest)) };
-    if latest <= last.refreshed_at {
-        return Ok(None);
-    }
-    // A pin's fast fill (a disabled area fetcherd's check-in asked for) finished: someone is waiting on that area, so
-    // no gap and no waiting for the state's longer refreshes.
-    if areas.iter().any(|a| !a.enabled && a.last_run_at.is_some_and(|t| t.0 > last.refreshed_at)) {
-        return Ok(Some(latest));
-    }
-    let built = store::save::parse_time(&last.built_at).map_or(0, |t| t.0);
-    if now_ms() - built < MIN_GAP_MS {
-        return Ok(None);
-    }
-    if now_ms() - built >= MAX_WAIT_MS {
-        return Ok(Some(latest));
-    }
-    let mut keys: HashSet<(Source, String)> = HashSet::new();
-    for a in &areas {
-        keys.insert((a.source, schedule::canonical(&r.text(a.args).map_err(e)?.unwrap_or_default())));
-    }
-    for run in r.recent_runs(200).map_err(e)? {
-        if r.text(run.status).map_err(e)?.as_deref() == Some("running")
-            && keys.contains(&(run.source, schedule::canonical(&r.text(run.args).map_err(e)?.unwrap_or_default())))
-        {
-            return Ok(None);
-        }
-    }
-    Ok(Some(latest))
+    Ok((latest > last.refreshed_at).then_some(latest))
 }
 
 fn full_name(seq: u64) -> String {

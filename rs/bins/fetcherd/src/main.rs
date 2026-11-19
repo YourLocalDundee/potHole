@@ -11,7 +11,8 @@
 //! - `POTHOLE_STATES`: refresh only areas in these states (comma-separated, such as OK), with the accuracy checks and
 //!   camera loads kept to them too.
 //! - `POTHOLE_SPREAD_MINUTES`: a scheduled Dutchie or Weedmaps refresh spreads its stores over this many minutes
-//!   (default 30, the `spreadMinutes` setting's default).
+//!   (default 0 since 2026-11-19: stores one after another, as fast as the source's pace; it was 30, which made a
+//!   20-store area take half an hour).
 //! - `POTHOLE_CHECKIN`: where phones' check-ins are taken (refresh by demand, `checkin.rs`); none when unset. Caddy
 //!   sends `pothole.minijoe.dev/checkin` there.
 //! - `POTHOLE_DEMAND`: "on" leaves menus outside every home area and searched pin for two weeks, and keeps states
@@ -94,7 +95,7 @@ async fn main() {
         parallel: std::env::var("POTHOLE_REFRESH_PARALLEL").ok().and_then(|v| v.parse().ok()).unwrap_or(12).max(1),
         per_source: std::env::var("POTHOLE_PER_SOURCE").ok().and_then(|v| v.parse().ok()).unwrap_or(3).max(1),
         schedule_on: std::env::var("POTHOLE_SCHEDULE").map_or(true, |v| v != "off"),
-        spread_minutes: std::env::var("POTHOLE_SPREAD_MINUTES").ok().and_then(|v| v.parse().ok()).unwrap_or(30.0),
+        spread_minutes: std::env::var("POTHOLE_SPREAD_MINUTES").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0),
         only: std::env::var("POTHOLE_AREAS").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()),
         states: std::env::var("POTHOLE_STATES").ok().map(|v| v.split(',').filter_map(|x| model::State::parse(x.trim())).collect()),
     });

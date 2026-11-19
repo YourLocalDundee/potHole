@@ -2,6 +2,7 @@
 //! save each one's listing, deals and menu. A write transaction never stays open across a fetch, so other writers wait
 //! only for the writes themselves.
 
+use futures_util::StreamExt;
 use crate::save::{self, MenuResult, Saved};
 use crate::{Result as StoreResult, Store, View};
 use model::{Source, State, Time};
@@ -24,6 +25,11 @@ pub struct Args {
     pub known_area: bool,
     /// The stores fetched are spread over this many minutes (0: one after another).
     pub spread_minutes: f64,
+}
+
+/// Stores of one area read at once (`POTHOLE_STORES_AT_ONCE`, 3), where the source answers slower than its pace.
+fn stores_at_once() -> usize {
+    std::env::var("POTHOLE_STORES_AT_ONCE").ok().and_then(|v| v.parse().ok()).unwrap_or(3).max(1)
 }
 
 /// The time each store gets when an area's stores are spread out (`spreadMs`).
@@ -79,6 +85,17 @@ impl Summary {
             }
             _ => {}
         }
+    }
+
+    /// Adds one store's counts and lines (stores read at once each keep their own).
+    fn absorb(&mut self, o: Summary) {
+        self.stores_ok += o.stores_ok;
+        self.stores_kept += o.stores_kept;
+        self.stores_failed += o.stores_failed;
+        self.stores_same += o.stores_same;
+        self.items += o.items;
+        self.failures.extend(o.failures);
+        self.log.extend(o.log);
     }
 
     pub fn status(&self) -> &'static str {
@@ -347,106 +364,120 @@ pub async fn weedmaps(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
             None
         }
     };
-    for (n, l) in listings.iter().enumerate() {
-        let store_started = std::time::Instant::now();
-        net.check_open("https://weedmaps.com/").map_err(|e| e.to_string())?;
-        let sid = normalize::js::string_of(l.get("id"));
-        let name = normalize::js::string_of(l.get("name"));
-        let tag = format!("[{}/{}] {name}", n + 1, listings.len());
-        if let Some(mins) = got.get(&sid) {
-            sum.stores_ok += 1;
-            sum.say(format!("  {tag} (got {} ago, skipped)", ago(*mins)));
-            continue;
-        }
-        let slug = normalize::js::string_of(l.get("slug"));
-        // Fetch first (outside any write), then save. A failed menu fetch keeps the last good menu.
-        let detail = match sources::weedmaps::fetch_detail(net, &slug).await {
-            Ok(d) => Some(d),
-            Err(e) => {
-                sum.say(format!("  {tag}: store details failed: {e}"));
-                None
+    // A few stores at once: Weedmaps answers in about 0.5 s, twice its pace, so one store at a time left the pace
+    // unused (2026-11-19). `Net` still spaces every request to the site; the log keeps the stores' order.
+    let (got, feed, brands, total) = (&got, &feed, &brands, listings.len());
+    // Collected first: a stream mapping a closure over borrows isn't Send in fetcherd's spawned task.
+    let stores: Vec<_> = listings
+        .iter()
+        .enumerate()
+        .map(|(n, l)| async move {
+            let mut out = Summary::default();
+            let store_started = std::time::Instant::now();
+            net.check_open("https://weedmaps.com/").map_err(|e| e.to_string())?;
+            let sid = normalize::js::string_of(l.get("id"));
+            let name = normalize::js::string_of(l.get("name"));
+            let tag = format!("[{}/{}] {name}", n + 1, total);
+            if let Some(mins) = got.get(&sid) {
+                out.stores_ok += 1;
+                out.say(format!("  {tag} (got {} ago, skipped)", ago(*mins)));
+                return Ok(out);
             }
-        };
-        // A store that already has a menu from a higher source (Dutchie) isn't fetched again here.
-        let higher_before = {
-            let r = store.read().map_err(|e| e.to_string())?;
-            match r.store_source(Source::Weedmaps, &sid).map_err(|e| e.to_string())? {
-                Some(linked) => save::menu_from_higher(&r, linked.store_id, Source::Weedmaps, now()).map_err(|e| e.to_string())?,
-                None => None,
-            }
-        };
-        let mut menu = None;
-        let mut taxes_included = Value::Null;
-        let has_items = l.get("menu_items_count").and_then(Value::as_f64).unwrap_or(0.0) > 0.0;
-        // One small request first: the same count and nothing changed since potHole's copy, so the menu isn't read.
-        let mut unchanged = false;
-        let worth = save::worth_checking(&store.read().map_err(|e| e.to_string())?, Source::Weedmaps, &sid).map_err(|e| e.to_string())?;
-        if !args.no_menus && higher_before.is_none() && has_items && worth {
-            if let Ok((count, newest)) = sources::weedmaps::menu_changes(net, &slug).await {
-                unchanged = save::can_skip_read(&store.read().map_err(|e| e.to_string())?, Source::Weedmaps, &sid, newest, Some(count)).map_err(|e| e.to_string())?;
-            }
-        }
-        if !args.no_menus && higher_before.is_none() && has_items && !unchanged {
-            menu = Some(match sources::weedmaps::fetch_menu(net, &slug).await {
-                Ok((items, meta)) => {
-                    taxes_included = sources::coalesce(&[meta.get("has_taxes_included")]);
-                    MenuResult::Ok(items.iter().map(|i| sources::weedmaps::normalize_item(i, &slug, Some(&brands))).collect())
+            let slug = normalize::js::string_of(l.get("slug"));
+            // Fetch first (outside any write), then save. A failed menu fetch keeps the last good menu.
+            let detail = match sources::weedmaps::fetch_detail(net, &slug).await {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    out.say(format!("  {tag}: store details failed: {e}"));
+                    None
                 }
-                Err(e) => MenuResult::Failed(e.to_string()),
-            });
-        }
-        let t = now();
-        let extra = sources::weedmaps::Extra {
-            taxes_included_flag: taxes_included,
-            says_out_the_door: detail.as_ref().map(sources::weedmaps::says_out_the_door),
-            detail: detail.as_ref(),
-            feed_deals: feed.as_ref().map(|f| f.get(&sid).cloned().unwrap_or_default()),
-        };
-        let src = sources::weedmaps::to_source_store(l, extra, t.0, year(t));
-        let saved: Result<Saved, String> = (|| {
-            let mut w = store.write().map_err(|e| e.to_string())?;
-            let id = save::upsert_source_store(&mut w, &src, Source::Weedmaps, args.known_area, t).map_err(|e| e.to_string())?;
-            let higher = if args.no_menus { None } else { save::menu_from_higher(&w, id, Source::Weedmaps, now()).map_err(|e| e.to_string())? };
-            let what = if let Some(h) = higher {
-                let note = format!("menu taken from {}", save::source_name(h));
-                save::drop_menu(&mut w, id, Source::Weedmaps, "elsewhere", &note, t).map_err(|e| e.to_string())?;
-                menu = None;
-                Saved::None(note)
-            } else if unchanged {
-                save::menu_unchanged(&mut w, id, Source::Weedmaps, &sid, t).map_err(|e| e.to_string())?
-            } else if let Some(m) = &menu {
-                let what = save::save_menu(&mut w, id, Source::Weedmaps, &sid, m, t).map_err(|e| e.to_string())?;
-                // A store with a Weedmaps menu doesn't also list its menu from lower sources.
-                if matches!(what, Saved::Fresh(n) | Saved::Same(n) if n > 0) {
-                    save::drop_other_menus(&mut w, id, Source::Weedmaps, t).map_err(|e| e.to_string())?;
-                }
-                what
-            } else {
-                Saved::None("no menu".into())
             };
-            w.commit().map_err(|e| e.to_string())?;
-            Ok(what)
-        })();
-        match saved {
-            Ok(what) => {
-                sum.tally(&name, menu.as_ref(), &what);
-                mark_got(store, Source::Weedmaps, &sid, menu.as_ref(), now()).map_err(|e| e.to_string())?;
-                let text = match &what {
-                    Saved::Fresh(n) => format!("{n} items"),
-                    Saved::Same(n) => format!("{n} items, unchanged"),
-                    Saved::Kept(t, _) | Saved::None(t) => t.clone(),
+            // A store that already has a menu from a higher source (Dutchie) isn't fetched again here.
+            let higher_before = {
+                let r = store.read().map_err(|e| e.to_string())?;
+                match r.store_source(Source::Weedmaps, &sid).map_err(|e| e.to_string())? {
+                    Some(linked) => save::menu_from_higher(&r, linked.store_id, Source::Weedmaps, now()).map_err(|e| e.to_string())?,
+                    None => None,
+                }
+            };
+            let mut menu = None;
+            let mut taxes_included = Value::Null;
+            let has_items = l.get("menu_items_count").and_then(Value::as_f64).unwrap_or(0.0) > 0.0;
+            // One small request first: the same count and nothing changed since potHole's copy, so the menu isn't read.
+            let mut unchanged = false;
+            let worth = save::worth_checking(&store.read().map_err(|e| e.to_string())?, Source::Weedmaps, &sid).map_err(|e| e.to_string())?;
+            if !args.no_menus && higher_before.is_none() && has_items && worth {
+                if let Ok((count, newest)) = sources::weedmaps::menu_changes(net, &slug).await {
+                    unchanged = save::can_skip_read(&store.read().map_err(|e| e.to_string())?, Source::Weedmaps, &sid, newest, Some(count)).map_err(|e| e.to_string())?;
+                }
+            }
+            if !args.no_menus && higher_before.is_none() && has_items && !unchanged {
+                menu = Some(match sources::weedmaps::fetch_menu(net, &slug).await {
+                    Ok((items, meta)) => {
+                        taxes_included = sources::coalesce(&[meta.get("has_taxes_included")]);
+                        MenuResult::Ok(items.iter().map(|i| sources::weedmaps::normalize_item(i, &slug, Some(&brands))).collect())
+                    }
+                    Err(e) => MenuResult::Failed(e.to_string()),
+                });
+            }
+            let t = now();
+            let extra = sources::weedmaps::Extra {
+                taxes_included_flag: taxes_included,
+                says_out_the_door: detail.as_ref().map(sources::weedmaps::says_out_the_door),
+                detail: detail.as_ref(),
+                feed_deals: feed.as_ref().map(|f| f.get(&sid).cloned().unwrap_or_default()),
+            };
+            let src = sources::weedmaps::to_source_store(l, extra, t.0, year(t));
+            let saved: Result<Saved, String> = (|| {
+                let mut w = store.write().map_err(|e| e.to_string())?;
+                let id = save::upsert_source_store(&mut w, &src, Source::Weedmaps, args.known_area, t).map_err(|e| e.to_string())?;
+                let higher = if args.no_menus { None } else { save::menu_from_higher(&w, id, Source::Weedmaps, now()).map_err(|e| e.to_string())? };
+                let what = if let Some(h) = higher {
+                    let note = format!("menu taken from {}", save::source_name(h));
+                    save::drop_menu(&mut w, id, Source::Weedmaps, "elsewhere", &note, t).map_err(|e| e.to_string())?;
+                    menu = None;
+                    Saved::None(note)
+                } else if unchanged {
+                    save::menu_unchanged(&mut w, id, Source::Weedmaps, &sid, t).map_err(|e| e.to_string())?
+                } else if let Some(m) = &menu {
+                    let what = save::save_menu(&mut w, id, Source::Weedmaps, &sid, m, t).map_err(|e| e.to_string())?;
+                    // A store with a Weedmaps menu doesn't also list its menu from lower sources.
+                    if matches!(what, Saved::Fresh(n) | Saved::Same(n) if n > 0) {
+                        save::drop_other_menus(&mut w, id, Source::Weedmaps, t).map_err(|e| e.to_string())?;
+                    }
+                    what
+                } else {
+                    Saved::None("no menu".into())
                 };
-                // Checked with one request instead of read (`save::can_skip_read`).
-                let text = if unchanged { format!("{text}, not read") } else { text };
-                sum.say(format!("  {tag} ({text})"));
+                w.commit().map_err(|e| e.to_string())?;
+                Ok(what)
+            })();
+            match saved {
+                Ok(what) => {
+                    out.tally(&name, menu.as_ref(), &what);
+                    mark_got(store, Source::Weedmaps, &sid, menu.as_ref(), now()).map_err(|e| e.to_string())?;
+                    let text = match &what {
+                        Saved::Fresh(n) => format!("{n} items"),
+                        Saved::Same(n) => format!("{n} items, unchanged"),
+                        Saved::Kept(t, _) | Saved::None(t) => t.clone(),
+                    };
+                    // Checked with one request instead of read (`save::can_skip_read`).
+                    let text = if unchanged { format!("{text}, not read") } else { text };
+                    out.say(format!("  {tag} ({text})"));
+                }
+                Err(e) => {
+                    out.stores_failed += 1;
+                    out.failures.push((name.clone(), e.clone()));
+                    out.say(format!("  {tag} FAILED: {e}"));
+                }
             }
-            Err(e) => {
-                sum.stores_failed += 1;
-                sum.failures.push((name.clone(), e.clone()));
-                sum.say(format!("  {tag} FAILED: {e}"));
-            }
-        }
-        wait_spread(each, store_started).await;
+            wait_spread(each, store_started).await;
+            Ok::<Summary, String>(out)
+        })
+        .collect();
+    let mut each_store = futures_util::stream::iter(stores).buffered(stores_at_once());
+    while let Some(one) = each_store.next().await {
+        sum.absorb(one?);
     }
     // Stores listed here before but not now: count toward "closed".
     let seen: Vec<String> = all.iter().map(|l| normalize::js::string_of(l.get("id"))).collect();

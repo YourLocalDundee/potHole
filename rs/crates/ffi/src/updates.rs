@@ -23,8 +23,10 @@ pub const STATES_URL: &str = "https://pothole.minijoe.dev/states/";
 /// (`POTHOLE_HOSTED_URL=https://.../ bash rs/android/build.sh`). Phones ask there first and fall back to minime.
 pub const HOSTED_URL: Option<&str> = option_env!("POTHOLE_HOSTED_URL");
 
-/// How often the phone updates on its own (Android's `JobScheduler` runs it, give or take).
-pub const EVERY_MS: i64 = 3 * 3_600_000;
+/// How often the phone updates on its own (Android's `JobScheduler` runs it, give or take), and how old the last check
+/// must be for opening the app to update. 3 h until 2026-11-19, then Android's shortest period (Joseph: new prices "as
+/// fast as possible"); packd packs a state as soon as a refresh finishes.
+pub const EVERY_MS: i64 = 15 * 60_000;
 
 const INDEX_TIMEOUT: Duration = Duration::from_secs(30);
 /// A whole state file on a slow phone connection.
