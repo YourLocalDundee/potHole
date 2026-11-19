@@ -27,8 +27,12 @@ object Core {
     /** Places matching typed text (Photon, or zippopotam.us for a ZIP), fetched by Rust ([readPlaces]). */
     @JvmStatic external fun places(request: ByteArray): ByteArray
 
-    /** The state a point is in (latitude, longitude), from Photon's reverse lookup; "" when none. Off the screen's thread. */
+    /** The state a point is in (latitude, longitude): the state on the phone that holds it, else Photon's reverse
+     *  lookup; "" when none. Off the screen's thread. */
     @JvmStatic external fun stateAt(request: ByteArray): ByteArray
+
+    /** Starts reading in the state on the phone that holds a point (latitude, longitude), for the search to come. */
+    @JvmStatic external fun warm(request: ByteArray): ByteArray
 
     /** A product page: the item, every store's price for it, look-alikes (`screens.rs`, `Phone::product`). */
     @JvmStatic external fun product(request: ByteArray): ByteArray

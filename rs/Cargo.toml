@@ -24,9 +24,10 @@ route = { path = "crates/route" }
 lto = "thin"
 codegen-units = 1
 
-# libpothole.so for the phone (rs/android/build.sh): smaller over faster, since it ships in the APK.
+# libpothole.so for the phone (rs/android/build.sh). Built for speed since 0.6.9: at "s" (for size) the same searches
+# ran 10 to 20% slower (Tulsa 25 mi 75 ms against 60 on minime, 2026-11-19).
 [profile.phone]
 inherits = "release"
 lto = "fat"
-opt-level = "s"
+opt-level = 3
 strip = true

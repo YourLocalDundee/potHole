@@ -32,6 +32,9 @@ const INDEX_TIMEOUT: Duration = Duration::from_secs(30);
 /// A whole state file on a slow phone connection.
 const FILE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
+/// No state file is near this size (Michigan's, the largest, is 387 MB): a download claiming more isn't one.
+const MAX_PACK_BYTES: u64 = 4 << 30;
+
 /// One update at a time (the Update now button and the timer's job).
 static RUNNING: AtomicBool = AtomicBool::new(false);
 /// What the update running now is doing, for the screen (`Core.updateProgress`).
@@ -60,6 +63,9 @@ struct Entry {
     seq: u64,
     built_at: String,
     full: FileRef,
+    /// The file's size once unpacked or rebuilt from a delta (0 from an index that doesn't say).
+    #[serde(default)]
+    pack_bytes: u64,
     pack_sha256: String,
     #[serde(default)]
     deltas: Vec<Delta>,
@@ -427,23 +433,23 @@ impl UpdateAsk {
     fn one(&self, st: State, kept: Option<&Kept>, e: &Entry) -> Result<(PathBuf, u64, String), String> {
         let delta = kept.and_then(|k| e.deltas.iter().find(|d| d.from == k.file().seq.to_native() && e.seq > d.from).map(|d| (k, d)));
         match self.fetch_one(st, delta, e) {
-            // A delta that doesn't give the listed file started from another file with the same number: take the whole.
-            Err(err) if delta.is_some() && err.contains("isn't the one the server built") => self.fetch_one(st, None, e),
+            // A delta that doesn't give the listed file (or doesn't apply at all) started from another file with the
+            // same number: take the whole.
+            Err(err) if delta.is_some() && (err.contains("isn't the one the server built") || err.contains("don't apply")) => self.fetch_one(st, None, e),
             r => r,
         }
     }
 
     fn fetch_one(&self, st: State, delta: Option<(&Kept, &Delta)>, e: &Entry) -> Result<(PathBuf, u64, String), String> {
-        let (raw, bytes, how) = match delta {
-            Some((k, d)) => {
+        let (body, name, how) = match delta {
+            Some((_, d)) => {
                 progress(format!("{st}: downloading {}", mb(d.bytes)));
                 let body = self.get(&d.file, FILE_TIMEOUT)?;
                 if sha256(&body) != d.sha256 {
                     return Err(format!("{}: the download isn't the file the server lists", d.file));
                 }
                 progress(format!("{st}: applying the changes"));
-                let raw = pack::apply_delta(&k.map, &body).map_err(|e| format!("{}: {e}", d.file))?;
-                (raw, body.len() as u64, format!("delta from {}", d.from))
+                (body, &d.file, format!("delta from {}", d.from))
             }
             None => {
                 progress(format!("{st}: downloading the whole file, {}", mb(e.full.bytes)));
@@ -452,32 +458,40 @@ impl UpdateAsk {
                     return Err(format!("{}: the download isn't the file the server lists", e.full.file));
                 }
                 progress(format!("{st}: unpacking"));
-                let raw = zstd::decode_all(&body[..]).map_err(|err| format!("{}: {err}", e.full.file))?;
-                (raw, body.len() as u64, "whole file".to_owned())
+                (body, &e.full.file, "whole file".to_owned())
             }
         };
-        if sha256(&raw) != e.pack_sha256 {
-            return Err(format!("the new {st} file isn't the one the server built"));
-        }
-        progress(format!("{st}: checking the new file"));
+        // The new file is unpacked straight into its place on storage through a memory map, so an update takes no
+        // memory of its own (until 0.6.9 the whole new file was built in memory first: 387 MB for Michigan).
+        // Its size is the index's (what the hash is of), or else what the download says of itself.
+        let size = Some(e.pack_bytes)
+            .filter(|n| *n > 0)
+            .or_else(|| pack::unpacked_size(&body))
+            .filter(|n| (1..MAX_PACK_BYTES).contains(n))
+            .ok_or_else(|| format!("{name}: neither the server's list nor the download says how big the file is"))?;
         let path = self.dir.join(format!("{}.new", file_name(st)));
-        std::fs::write(&path, &raw).map_err(|err| format!("{}: {err}", path.display()))?;
-        drop(raw);
-        let checked = (|| {
-            let f = std::fs::File::open(&path).map_err(|err| err.to_string())?;
-            // Safety: the app's own file, written above and not changed while it's checked.
-            let map = unsafe { memmap2::Mmap::map(&f) }.map_err(|err| err.to_string())?;
-            let file = pack::open(&map).map_err(|err| err.to_string())?;
+        let unpacked = (|| {
+            let f = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(&path).map_err(|err| format!("{}: {err}", path.display()))?;
+            f.set_len(size).map_err(|err| format!("{}: {err}", path.display()))?;
+            // Safety: the app's own new file, which nothing else opens until it's renamed into place.
+            let mut out = unsafe { memmap2::MmapMut::map_mut(&f) }.map_err(|err| format!("{}: {err}", path.display()))?;
+            let reference: &[u8] = delta.map_or(&[], |(k, _)| &k.map);
+            pack::unpack_into(reference, &body, &mut out).map_err(|err| if delta.is_some() { format!("{name}: the changes don't apply ({err})") } else { format!("{name}: {err}") })?;
+            if sha256(&out) != e.pack_sha256 {
+                return Err(format!("the new {st} file isn't the one the server built"));
+            }
+            progress(format!("{st}: checking the new file"));
+            let file = pack::open(&out).map_err(|err| err.to_string())?;
             if State::from_code(file.state) != Some(st) {
                 return Err(format!("the server's {st} file is for another state"));
             }
             Ok(())
         })();
-        if let Err(err) = checked {
+        if let Err(err) = unpacked {
             let _ = std::fs::remove_file(&path);
             return Err(err);
         }
-        Ok((path, bytes, how))
+        Ok((path, body.len() as u64, how))
     }
 }
 

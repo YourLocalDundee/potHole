@@ -39,6 +39,9 @@ pub enum Op {
     Store = 20,
     /// Typed text: suggestions for the "What?" box (`search::suggest`).
     Suggest = 21,
+    /// A spot (latitude, longitude): the state on the phone that holds it starts being read in, so the search that
+    /// follows doesn't wait on storage. No network. The answer: its code, or "" when no state on the phone holds it.
+    Warm = 22,
 }
 
 impl Op {
@@ -46,7 +49,7 @@ impl Op {
         use Op::*;
         [
             Open, ImportState, Search, Places, StateAt, Product, Deals, Reports, Profile, Trip, Update, Trackers, Backup,
-            BackupProgress, UpdateProgress, Layers, States, Shape, Circle, Store, Suggest,
+            BackupProgress, UpdateProgress, Layers, States, Shape, Circle, Store, Suggest, Warm,
         ]
         .into_iter()
         .find(|o| *o as u32 == code)
@@ -116,7 +119,21 @@ pub fn call(op: Op, input: &[u8]) -> Vec<u8> {
             with_phone(|p| Ok(p.searched(found)))
         }
         Op::Places => place::places(input),
-        Op::StateAt => place::state_at(input),
+        // A spot inside a state on the phone needs no lookup; only a spot outside them all asks the network.
+        Op::StateAt => match with_phone(|p| p.state_holding(input)).ok().flatten() {
+            Some(st) => {
+                let mut o = Out::ok();
+                o.text(st.usps());
+                Ok(o.finish())
+            }
+            None => place::state_at(input),
+        },
+        Op::Warm => {
+            let st = with_phone(|p| p.state_holding(input))?;
+            let mut o = Out::ok();
+            o.text(st.map_or("", model::State::usps));
+            Ok(o.finish())
+        }
         Op::Product => with_phone(|p| p.product(input)),
         Op::Store => with_phone(|p| p.store_page(input)),
         Op::Suggest => with_phone(|p| p.suggest(input)),

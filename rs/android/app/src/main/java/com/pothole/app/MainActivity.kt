@@ -145,6 +145,9 @@ class MainActivity : Activity() {
     private lateinit var rows: ArrayAdapter<CharSequence>
     /** The shown rows, for a tap's product page or cart, and the search that found them, for Save. */
     private var shown: List<Row> = emptyList()
+    /** The shown rows' cards, each made when its row is first drawn, and which row is the sponsored one (-1: none). */
+    private var cards: Array<CharSequence?> = emptyArray()
+    private var sponsoredAt = -1
     private var lastRequest: ByteArray? = null
     private val types = mutableListOf(ALL_TYPES)
     private var chosenType = ""
@@ -192,6 +195,11 @@ class MainActivity : Activity() {
         several = CheckBox(this).apply { text = "Several areas" }
         cameras = CheckBox(this).apply { text = "Cameras"; setOnCheckedChangeListener { _, _ -> showCameras() } }
         rows = object : ArrayAdapter<CharSequence>(this, android.R.layout.simple_list_item_1, mutableListOf()) {
+            // The list is `shown`; a row's card is made when it first scrolls into view (until 0.6.9 all 500 were
+            // made before the first ones showed).
+            override fun getCount() = shown.size
+            override fun getItem(position: Int): CharSequence =
+                cards[position] ?: card(shown[position], position == sponsoredAt).also { cards[position] = it }
             override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
                 val v = super.getView(position, convertView, parent) as TextView
                 v.textSize = 14f
@@ -623,6 +631,11 @@ class MainActivity : Activity() {
         for (s in shapes) readRing(Core.shape(ringRequest(s))).onSuccess { sq += it.squareMiles }
         source("area")?.setGeoJson(FeatureCollection.fromFeatures(features))
         if (features.isNotEmpty()) status.text = String.format(Locale.US, "Area: %,.0f sq mi", sq)
+        // The area's state starts being read in now (only the state searched last is when the app opens), so the
+        // search doesn't wait on storage.
+        (pin ?: shapes.firstOrNull()?.let { s -> LatLng(s.sumOf { it[1] } / s.size, s.sumOf { it[0] } / s.size) })?.let { at ->
+            Thread { Core.warm(WireOut().f64(at.latitude).f64(at.longitude).bytes()) }.start()
+        }
     }
 
     private fun showStroke() {
@@ -754,19 +767,25 @@ class MainActivity : Activity() {
         }
     }
 
+    /** The rows to list: [rows] draws them from [shown], making each card as it comes into view. */
+    private fun list(arranged: List<Row>, sponsored: Int) {
+        shown = arranged
+        cards = arrayOfNulls(arranged.size)
+        sponsoredAt = sponsored
+        rows.notifyDataSetChanged()
+    }
+
     private fun show(found: Result<Found>, ms: Long) {
-        rows.clear()
-        shown = emptyList()
+        list(emptyList(), -1)
         found.onSuccess { f ->
             // One sponsored store's best offer at the top, labeled (Sponsors.kt); the rest in the search's order.
             val (arranged, sponsored) = Sponsors.arrange(Hidden.filter(this, f.rows))
-            shown = arranged
+            list(arranged, sponsored)
             if (sponsored >= 0) Sponsors.count(this, arranged[sponsored].storeId, false)
             val sq = if (f.squareMiles.isNaN()) "" else String.format(Locale.US, ", %,.0f sq mi", f.squareMiles)
             status.text = String.format(Locale.US, "%,d offers at %d stores%s", f.offers, f.stores, sq) +
                 (if (Search.times(this)) String.format(Locale.US, ": search %.0f ms, %d ms in all", f.ms, ms) else "") +
                 f.warnings.joinToString("") { "\n⚠ $it" }
-            rows.addAll(arranged.mapIndexed { i, r -> card(r, i == sponsored) })
             showPins(f.pins)
             lastPins = f.pins
             facets = f.facets

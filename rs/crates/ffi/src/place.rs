@@ -157,14 +157,20 @@ pub fn state_in(body: &Value) -> Option<model::State> {
     model::State::all().find(|s| s.name().eq_ignore_ascii_case(name)).or_else(|| model::State::parse(name))
 }
 
+/// How long `state_at` waits for Photon.
+const STATE_AT_TIMEOUT: Duration = Duration::from_secs(4);
+
 /// `Core.stateAt`: the state a point is in (latitude, longitude), by Photon's reverse lookup, so a new phone can offer
 /// its own state first. The answer: its code, or "" when none was found.
 pub fn state_at(request: &[u8]) -> Result<Vec<u8>, String> {
     let mut r = In::new(request);
     let (lat, lon) = (r.f64()?, r.f64()?);
     let url = format!("https://photon.komoot.io/reverse?lat={lat}&lon={lon}&lang=en");
-    let res = runtime()?.block_on(net()?.get(&url, Duration::from_millis(0))).map_err(|e| e.to_string())?;
-    let st = if res.ok() { res.json().ok().as_ref().and_then(state_in) } else { None };
+    // A search waits on this when its spot is in no state on the phone: a slow answer counts as none, so the search
+    // goes on (the client's own limit is 90 s).
+    let net = net()?;
+    let asked = runtime()?.block_on(async { tokio::time::timeout(STATE_AT_TIMEOUT, net.get(&url, Duration::from_millis(0))).await });
+    let st = asked.ok().and_then(Result::ok).filter(|res| res.ok()).and_then(|res| res.json().ok().as_ref().and_then(state_in));
     let mut o = Out::ok();
     o.text(st.map_or("", model::State::usps));
     Ok(o.finish())

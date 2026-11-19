@@ -114,6 +114,19 @@ object Updates {
         )
     }
 
+    /** While a screen is open, the server is asked this often for newer state files (the job's 15 minutes is the
+     *  shortest Android allows in the background). A check that finds nothing new is a few hundred bytes. */
+    const val OPEN_EVERY_MS = 60_000L
+
+    /** One check while a screen is open: newer state files are taken in, and the saved searches' alerts told. Nothing
+     *  when the states aren't opened yet or none is on the phone; an update already running is left to finish. */
+    fun whileOpen(context: Context) {
+        Thread {
+            if (readStates(Core.states()).getOrDefault(emptyList()).isEmpty()) return@Thread
+            readUpdate(Core.update(updateRequest(true))).onSuccess { notifyAlerts(context, it.alerts) }
+        }.start()
+    }
+
     /** Rust's state files, opened if the app hasn't (the job can start with no screen open). */
     fun open(context: Context) {
         if (answer(Core.states()).isFailure) Core.open(context.filesDir.path)

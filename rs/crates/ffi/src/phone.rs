@@ -19,6 +19,8 @@ pub(crate) fn file_name(st: State) -> String {
 pub(crate) struct Kept {
     pub(crate) state: State,
     pub(crate) map: memmap2::Mmap,
+    /// Its pages are read in already, or a thread is doing it (`warm`).
+    warmed: std::sync::atomic::AtomicBool,
 }
 
 impl Kept {
@@ -51,12 +53,16 @@ pub struct Phone {
 fn map(path: &Path) -> Result<memmap2::Mmap, String> {
     let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     // Safety: the file is the app's own and is replaced by renaming a new one over it, never written in place.
-    let m = unsafe { memmap2::Mmap::map(&f) }.map_err(|e| format!("{}: {e}", path.display()))?;
-    // Start reading the whole file in the background: the first search after opening otherwise waits on storage for
-    // every page it touches (944 to 1,225 ms for Tulsa on the emulator, against 130 to 190 ms once read).
-    #[cfg(unix)]
-    let _ = m.advise(memmap2::Advice::WillNeed);
-    Ok(m)
+    unsafe { memmap2::Mmap::map(&f) }.map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn kept(state: State, path: &Path) -> Result<Arc<Kept>, String> {
+    Ok(Arc::new(Kept { state, map: map(path)?, warmed: std::sync::atomic::AtomicBool::new(false) }))
+}
+
+/// The state searched last, kept in `last_state` in the app's files folder: the one read in when the app opens.
+fn last_state(files_dir: &Path) -> Option<State> {
+    State::parse(std::fs::read_to_string(files_dir.join("last_state")).ok()?.trim())
 }
 
 /// A kept state's outline from its file.
@@ -70,10 +76,17 @@ fn outline_of(k: &Kept) -> model::Outline {
     model::Outline { polygons }
 }
 
-/// Touches every page of a state file on a background thread, so the first search finds the pages already mapped
-/// instead of faulting them in one by one (Tulsa's first search was 944 to 1,225 ms on the emulator, the next ones
-/// 130 to 190 ms, with the file already in memory either way).
+/// Reads a state file in and touches every page of it on a background thread, so the first search finds the pages
+/// already mapped instead of waiting on storage and faulting them in one by one (Tulsa's first search was 944 to
+/// 1,225 ms on the emulator, the next ones 130 to 190 ms). Once per file. Only the state searched last is warmed when
+/// the app opens (until 0.6.9 every state was: 1.6 GB read at each start with 15 states), and another state when a
+/// search first goes to it.
 fn warm(k: Arc<Kept>) -> Arc<Kept> {
+    if k.warmed.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return k;
+    }
+    #[cfg(unix)]
+    let _ = k.map.advise(memmap2::Advice::WillNeed);
     let held = Arc::clone(&k);
     let _ = std::thread::Builder::new().name("warm".into()).spawn(move || {
         let mut sum = 0u8;
@@ -95,8 +108,14 @@ impl Phone {
         for st in State::all() {
             let path = dir.join(file_name(st));
             if path.exists() {
-                states.push(warm(Arc::new(Kept { state: st, map: map(&path)? })));
+                states.push(kept(st, &path)?);
             }
+        }
+        // The state searched last is the one the next search most likely wants; a phone with no search yet has its
+        // first state (the home state it was offered).
+        let last = last_state(files_dir);
+        if let Some(k) = states.iter().find(|k| Some(k.state) == last).or(states.first()) {
+            warm(Arc::clone(k));
         }
         Ok(Phone { dir, files_dir: files_dir.to_owned(), states, profile: Profile::load(files_dir), trackers: Trackers::load(files_dir), last: None })
     }
@@ -124,10 +143,13 @@ impl Phone {
     pub(crate) fn swap_in(&mut self, st: State, path: &Path) -> Result<(), String> {
         let to = self.dir.join(file_name(st));
         // Let go of this map first: Windows won't rename over a mapped file (Android doesn't mind).
+        let was_warm = self.states.iter().any(|k| k.state == st && k.warmed.load(std::sync::atomic::Ordering::Relaxed));
         self.states.retain(|k| k.state != st);
         let renamed = std::fs::rename(path, &to).map_err(|e| format!("{}: {e}", to.display()));
         if to.exists() {
-            self.states.push(warm(Arc::new(Kept { state: st, map: map(&to)? })));
+            let k = kept(st, &to)?;
+            // A state in use stays read in; one that isn't waits for a search to go to it.
+            self.states.push(if was_warm { warm(k) } else { k });
         }
         renamed
     }
@@ -168,7 +190,7 @@ impl Phone {
         std::fs::write(&tmp, &raw).map_err(|e| format!("{}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
         self.states.retain(|k| k.state != st);
-        self.states.push(Arc::new(Kept { state: st, map: map(&path)? }));
+        self.states.push(kept(st, &path)?);
         Ok(st)
     }
 
@@ -212,8 +234,21 @@ impl Phone {
     /// Keeps a search's result as the last one and gives its answer (`search`'s last step, under the lock).
     pub fn searched(&mut self, found: Found) -> Vec<u8> {
         let answer = answer(&found.result, found.ms, found.square_miles);
+        // Kept for the next start (`open` reads this state in), written only when the state changes.
+        if self.last.as_ref().map(|l| l.state) != Some(found.state) && last_state(&self.files_dir) != Some(found.state) {
+            let _ = std::fs::write(self.files_dir.join("last_state"), found.state.usps());
+        }
         self.last = Some(Last { state: found.state, result: found.result });
         answer
+    }
+
+    /// The state on the phone whose outline holds a spot (latitude, longitude), when one does: `Core.stateAt` asks
+    /// this before it asks the network, since every search with a pin or a shape asks it first. Its file starts
+    /// being read in (`Core.warm`, as soon as the map's area is set in it): a search is about to go there.
+    pub(crate) fn state_holding(&self, request: &[u8]) -> Result<Option<State>, String> {
+        let mut r = In::new(request);
+        let (lat, lon) = (r.f64()?, r.f64()?);
+        Ok(self.states.iter().find(|k| outline_of(k).contains(lon, lat)).map(|k| warm(Arc::clone(k)).state))
     }
 
     /// Reads a search request and gets it ready to run: its state's file, the query with the phone's settings (which
@@ -323,7 +358,8 @@ impl Phone {
             None if miles > 0.0 && nearest == 0 => std::f64::consts::PI * miles * miles,
             None => f64::NAN,
         };
-        Ok(Prepared { kept: Arc::clone(kept), query, square_miles })
+        // A state not read in yet (not the one searched last): start now, for this search's later pages and the next.
+        Ok(Prepared { kept: warm(Arc::clone(kept)), query, square_miles })
     }
 }
 
@@ -436,9 +472,12 @@ fn answer(result: &Value, took: f64, square_miles: f64) -> Vec<u8> {
             let colour = if matches > 0 { price_colour(ppg, lo, hi) } else { GREY };
             let mut label = ppg.map_or(String::new(), |v| format!("${v:.2}/g"));
             // A store whose newest menu is over a week old fades on the map and says how old (its prices may be gone).
-            let newest = x["sources"].as_array().into_iter().flatten()
-                .filter_map(|l| l["menuFetchedAt"].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok()).map(|t| t.as_millisecond()))
-                .max();
+            // The phone's search gives the newest fetch itself (`menuFetchedMs`); the full list gives each source's.
+            let newest = x["menuFetchedMs"].as_i64().or_else(|| {
+                x["sources"].as_array().into_iter().flatten()
+                    .filter_map(|l| l["menuFetchedAt"].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok()).map(|t| t.as_millisecond()))
+                    .max()
+            });
             let days = newest.map(|t| (crate::screens::now_ms() - t) as f64 / 86_400_000.0);
             let colour = match days {
                 Some(d) if d > 7.0 => {
