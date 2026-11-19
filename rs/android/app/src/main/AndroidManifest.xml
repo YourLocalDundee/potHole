@@ -55,6 +55,12 @@
         </receiver>
         <!-- State updates on their own (JobScheduler). -->
         <service android:name=".UpdateJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
+        <!-- Push messages from minime: a state has a newer file (Push.kt). Off in a build without Firebase's file. -->
+        <service android:name=".PushService" android:enabled="${pushOn}" android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
         <!-- The phone's own refresh from the sources when minime can't be reached, in slices. -->
         <service android:name=".BackupJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
     </application>

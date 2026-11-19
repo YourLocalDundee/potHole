@@ -465,6 +465,18 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
       Co-Authored-By trailer off one commit; the tag `backup-before-trailer-strip` is the old tip (18e9789). The
       commit ids in the notes above from before that (a659f17, df382c3, 3837464 and earlier) are the old ones; the
       image tags on minime keep those names.
+    - **Made ready for Joseph (2026-11-19, "Get the things waiting on me ready to do"): `NEXT-STEPS.md` at the repo's
+      root has his steps.** Push messages are built up to his Firebase project: the app's side in
+      `rs/android/app/src/push` (a topic per state kept, `state-OK`; `PushService` updates when a message's number is
+      newer), compiled in only when `rs/android/app/google-services.json` exists (`build.gradle.kts` reads it into the
+      string resources Google's plugin would write; `src/nopush` is the do-nothing twin, so today's APK has no
+      Firebase in it); the server's side is `deploy/minime/push/push.py` (watches packd's index, sends FCM v1 topic
+      messages, standard library only, signs its own token request) started by `deploy/minime/push/setup.sh KEY.json`
+      as the `pothole-push` container. Tried: a build with a made-up file compiles, starts Firebase and opens as fast
+      (arm64 13.4 to 13.8 MB); push.py's signature checks out with openssl and its watching sends each new number
+      once. Not tried: a real message end to end (needs his project). Not started on minime. Cloudflare R2 is NOT
+      waiting on him: he turned it off on 2026-11-17 (cost past the free tier, risk); the note above that says
+      otherwise was my mistake. The download folder is 16.7 GB (over R2's free 10 GB).
   - **Random cities, round 2:** Columbus, Philadelphia, Miami, Portland OR, Baltimore (fixes above).
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC

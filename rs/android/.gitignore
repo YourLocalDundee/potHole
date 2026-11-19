@@ -2,5 +2,7 @@
 build/
 app/build/
 local.properties
+# Firebase's file for push messages (Joseph's project; see NEXT-STEPS.md).
+app/google-services.json
 # Built by build.sh from rs/crates/ffi.
 app/src/main/jniLibs/

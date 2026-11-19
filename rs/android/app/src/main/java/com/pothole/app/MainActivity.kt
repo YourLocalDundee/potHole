@@ -1300,6 +1300,8 @@ class MainActivity : Activity() {
     }
 
     private fun showStates(states: Result<List<Kept>>, how: String) {
+        // Push messages follow the states on the phone (nothing in a build without Firebase).
+        states.onSuccess { list -> Push.sync(this, list.map { it.state }) }
         status.text = states.fold(
             { list ->
                 if (list.isEmpty()) "No state downloaded yet: Add a state in Settings, or tap State file ($how)."
