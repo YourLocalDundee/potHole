@@ -16,7 +16,25 @@ const PAGE_DELAY: Duration = Duration::from_millis(1000);
 const CONSUMER_API: &str = "https://consumer-api.leafly.com/api/dispensaries/v1";
 /// The API's largest page; 100 is refused.
 const MENU_PAGE: u64 = 50;
-const MENU_DELAY: Duration = Duration::from_millis(3000);
+const MENU_DELAY_MS: u64 = 3000;
+
+static PACE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The pause between menu requests: `MENU_DELAY_MS`, or `POTHOLE_LEAFLY_DELAY_MS`, or what `set_pace_ms` set (the
+/// pace test).
+fn menu_delay() -> Duration {
+    let mut ms = PACE_MS.load(std::sync::atomic::Ordering::Relaxed);
+    if ms == 0 {
+        ms = std::env::var("POTHOLE_LEAFLY_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(MENU_DELAY_MS);
+        PACE_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+    Duration::from_millis(ms)
+}
+
+/// Sets the pause between menu requests (`pothole-cli pace`).
+pub fn set_pace_ms(ms: u64) {
+    PACE_MS.store(ms.max(1), std::sync::atomic::Ordering::Relaxed);
+}
 /// Menus Leafly hasn't seen updated in this many days are skipped (Joseph, 2026-10-16).
 pub const STALE_MENU_DAYS: f64 = 30.0;
 /// Prefix of the ids of deals read from a store's menu page (not the city page).
@@ -164,7 +182,7 @@ pub fn to_source_store(s: &Value, now_ms: i64, year: i64) -> SourceStore {
 
 /// What the store's menu page shows: store details (last menu update, license, website) and its deals.
 pub async fn fetch_menu_page(net: &Net, slug: &str) -> Result<(Value, Vec<Value>), Error> {
-    let d = get(net, &format!("{CONSUMER_API}/{slug}"), MENU_DELAY).await?.json().map_err(|e| Error(e.to_string()))?;
+    let d = get(net, &format!("{CONSUMER_API}/{slug}"), menu_delay()).await?.json().map_err(|e| Error(e.to_string()))?;
     let dispensary = match d.get("data").filter(|v| !v.is_null()) {
         Some(x) => x.clone(),
         None => d,
@@ -172,7 +190,7 @@ pub async fn fetch_menu_page(net: &Net, slug: &str) -> Result<(Value, Vec<Value>
     if !dispensary.as_object().is_some_and(|o| o.contains_key("hasMenuItems")) {
         return Err(Error(format!("{slug}: no store details from Leafly")));
     }
-    let deals = get(net, &format!("{CONSUMER_API}/{slug}/deals"), MENU_DELAY).await?.json().map_err(|e| Error(e.to_string()))?;
+    let deals = get(net, &format!("{CONSUMER_API}/{slug}/deals"), menu_delay()).await?.json().map_err(|e| Error(e.to_string()))?;
     Ok((dispensary, deals.get("data").and_then(Value::as_array).cloned().unwrap_or_default()))
 }
 
@@ -198,7 +216,7 @@ pub async fn fetch_menu_items(net: &Net, slug: &str, expected: f64) -> Result<Ve
         // Sorted by name: the default (relevance) order shifts between pages, so about 3% of items got skipped while
         // others came twice.
         let url = format!("{CONSUMER_API}/{slug}/menu_items?skip={skip}&take={MENU_PAGE}&sort%5B0%5D%5Bmenu_item_name%5D=asc");
-        let d = get(net, &url, MENU_DELAY).await?.json().map_err(|e| Error(e.to_string()))?;
+        let d = get(net, &url, menu_delay()).await?.json().map_err(|e| Error(e.to_string()))?;
         let batch = d.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
         let empty = batch.is_empty();
         items.extend(batch);

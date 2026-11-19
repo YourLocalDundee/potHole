@@ -20,10 +20,27 @@ const LISTING_PAGE: u64 = 100;
 /// The API's largest menu page.
 const MENU_PAGE: u64 = 150;
 const DEALS_PAGE: u64 = 100;
-const DELAY: Duration = Duration::from_millis(1000);
+const DELAY_MS: u64 = 1000;
+
+static PACE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The pause between requests: `DELAY_MS`, or `POTHOLE_WEEDMAPS_DELAY_MS`, or what `set_pace_ms` set (the pace test).
+fn delay() -> Duration {
+    let mut ms = PACE_MS.load(std::sync::atomic::Ordering::Relaxed);
+    if ms == 0 {
+        ms = std::env::var("POTHOLE_WEEDMAPS_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(DELAY_MS);
+        PACE_MS.store(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+    Duration::from_millis(ms)
+}
+
+/// Sets the pause between requests (`pothole-cli pace`).
+pub fn set_pace_ms(ms: u64) {
+    PACE_MS.store(ms.max(1), std::sync::atomic::Ordering::Relaxed);
+}
 
 async fn get_json(net: &Net, url: &str) -> Result<Value, Error> {
-    let res = net.get(url, DELAY).await?;
+    let res = net.get(url, delay()).await?;
     if !res.ok() {
         // The start of the answer says why (a block page, or a message from the API).
         let why: String = res.text().chars().filter(|c| !c.is_control()).take(160).collect();

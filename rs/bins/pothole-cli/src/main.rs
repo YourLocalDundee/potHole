@@ -62,6 +62,7 @@ async fn main() {
         ["due", dir] => due(dir),
         ["pass", dir] => pass(dir),
         ["dutchie-pace", bbox, per, paces @ ..] => dutchie_pace(bbox, per, paces).await,
+        ["pace", source, dir, per, paces @ ..] => pace(source, dir, per, paces).await,
         ["drop-menus", source, dir] => drop_menus(source, dir),
         ["enable", source, on @ ("on" | "off"), dir] => enable(source, *on == "on", dir),
         ["coverage", source, dir] => coverage(source, dir),
@@ -724,6 +725,17 @@ async fn dutchie_pace(bbox: &str, per: &str, paces: &[&str]) {
             println!("   {}", f.chars().take(160).collect::<String>());
         }
     }
+}
+
+/// Pace test for a source: PER random stores of it with a fresh menu read at each pace (ms between requests).
+async fn pace(source: &str, dir: &str, per: &str, paces: &[&str]) {
+    let source = model::Source::from_ingest_name(source).expect("dutchie, weedmaps or leafly");
+    let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("store");
+    let net = Net::new().expect("clients");
+    let paces: Vec<u64> = paces.iter().map(|p| p.parse().expect("a pace in ms")).collect();
+    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let log = |l: &str| println!("{l}");
+    store::accuracy::pace_test(&net, &store, source, per.parse().expect("stores a pace"), &paces, seed, &log).await.expect("pace test");
 }
 
 /// Each source's last full pass: per area, its latest ok run with menus read (not every store skipped), summed: stores,

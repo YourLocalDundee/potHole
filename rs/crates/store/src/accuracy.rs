@@ -380,3 +380,46 @@ pub async fn county_check(net: &Net, store: &Store, counties: usize, all_states:
     }
     Ok(())
 }
+
+/// Pace test (`pothole-cli pace`): `per` random stores of `source` with a fresh menu, anywhere, read at each pace in
+/// turn (ms between requests); one line a pace: stores, ok, failed, items, seconds a store, the first failures.
+pub async fn pace_test(net: &Net, store: &Store, source: Source, per: usize, paces: &[u64], seed: i64, log: &(dyn Fn(&str) + Sync)) -> Result<(), String> {
+    let e = |e: crate::Error| e.to_string();
+    let mut rnd = Random::new(seed);
+    let mut list = Vec::new();
+    {
+        let r = store.read().map_err(e)?;
+        for (sid, l) in r.listings_of(source).map_err(e)? {
+            if r.opt_text(l.menu_status).map_err(e)?.as_deref() != Some("fresh") {
+                continue;
+            }
+            let slug = r.opt_text(l.slug).map_err(e)?.unwrap_or_default();
+            list.push((rnd.next(), raw_store(source, &sid, &slug, l.license), slug));
+        }
+    }
+    list.sort_by(|a, b| a.0.total_cmp(&b.0));
+    log(&format!("{} {} stores with a fresh menu", list.len(), source.text()));
+    let mut next = list.into_iter();
+    for &ms in paces {
+        match source {
+            Source::Dutchie => sources::dutchie::set_pace_ms(ms),
+            Source::Weedmaps => sources::weedmaps::set_pace_ms(ms),
+            Source::Leafly => sources::leafly::set_pace_ms(ms),
+            _ => return Err(format!("no pace test for {}", source.text())),
+        }
+        let t = std::time::Instant::now();
+        let (mut ok, mut failed, mut items) = (0usize, Vec::new(), 0usize);
+        for (_, raw, slug) in next.by_ref().take(per) {
+            match fresh_menu(net, source, &slug, &raw).await {
+                Ok(m) => { ok += 1; items += m.len(); }
+                Err(err) => failed.push(format!("{slug}: {err}")),
+            }
+        }
+        let done = ok + failed.len();
+        log(&format!("{ms} ms: {done} stores, {ok} ok, {} failed, {items} items, {:.1} s a store", failed.len(), t.elapsed().as_secs_f64() / done.max(1) as f64));
+        for f in failed.iter().take(5) {
+            log(&format!("   {}", f.chars().take(200).collect::<String>()));
+        }
+    }
+    Ok(())
+}
