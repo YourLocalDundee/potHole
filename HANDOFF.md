@@ -265,6 +265,12 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
     saved: 25 each at 3/2/1.5/1 s (32/21/16/11 s per 1,000 items, no failures), then 120 at 1 s (118k items, 22 min,
     no bot check or refusal). Live with `POTHOLE_DUTCHIE_DELAY_MS=1000` (also the code's default); a full Dutchie
     pass about 9 h instead of 26. If Cloudflare starts challenging, raise it with deploy-rs.sh --no-build --env.
+  - **Faster paces for all three (2026-11-19, Joseph):** `pothole-cli pace SOURCE DIR N MS...` reads N random stores
+    with a fresh menu anywhere at each pace, nothing saved. 25 a pace: Dutchie and Weedmaps fine at 750/500/250 ms
+    (only 404s from stores gone from Weedmaps); Leafly menus fine at 3/2/1 s (49/28.5/18.5 s a store), 429s on about a
+    third of stores at 500 and 250 ms. Soaks of 120: Dutchie 500 ms 120/120 (95.5k items), Weedmaps 500 ms 118/120
+    (2 gone), Leafly 1 s 120/120 (78.6k items). Live: Dutchie and Weedmaps 500 ms, Leafly menus 1 s (city pages still
+    1 s). Env overrides `POTHOLE_DUTCHIE_DELAY_MS` (set to 500), `POTHOLE_WEEDMAPS_DELAY_MS`, `POTHOLE_LEAFLY_DELAY_MS`.
   - **Random cities, round 2:** Columbus, Philadelphia, Miami, Portland OR, Baltimore (fixes above).
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
