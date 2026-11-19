@@ -17,8 +17,9 @@ const CONSUMER_API: &str = "https://consumer-api.leafly.com/api/dispensaries/v1"
 /// The API's largest page; 100 is refused.
 const MENU_PAGE: u64 = 50;
 /// 3 s until 2026-11-18, then 1 s (Joseph) after 25 stores each at 3/2/1 s and a 120-store soak at 1 s
-/// (`pothole-cli pace`); 500 ms and 250 ms drew 429s on about a third of stores.
-const MENU_DELAY_MS: u64 = 1000;
+/// (`pothole-cli pace`); 500 ms and 250 ms drew 429s on about a third of stores. 700 ms (2026-11-19) after 25 each at
+/// 900/800/700 ms and a 120-store soak at 700 ms (0.48 s an answer), none refused.
+const MENU_DELAY_MS: u64 = 700;
 
 static PACE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
