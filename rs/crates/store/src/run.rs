@@ -27,7 +27,8 @@ pub struct Args {
     pub spread_minutes: f64,
 }
 
-/// Stores of one area read at once (`POTHOLE_STORES_AT_ONCE`, 3), where the source answers slower than its pace.
+/// Stores of one area read at once (`POTHOLE_STORES_AT_ONCE`, 3). `Net` still spaces every request to the site, so
+/// this only uses up the time a store spent waiting on answers and saving.
 fn stores_at_once() -> usize {
     std::env::var("POTHOLE_STORES_AT_ONCE").ok().and_then(|v| v.parse().ok()).unwrap_or(3).max(1)
 }
@@ -230,36 +231,50 @@ pub async fn dutchie(net: &Net, store: &Store, args: &Args) -> Result<Summary, S
         sum.say(format!("dutchie: {skipping} stores were got in the last {} h or have a stable menu, skipped", args.skip_got_within_hours.unwrap_or(0.0)));
     }
     let each = spread_each(args.spread_minutes, stores.len(), skipping);
-    for (n, s) in stores.iter().enumerate() {
-        let store_started = std::time::Instant::now();
-        let sid = normalize::js::string_of(s.get("id"));
-        let name = normalize::js::string_of(s.get("name"));
-        let tag = format!("[{}/{}] {name}", n + 1, stores.len());
-        net.check_open("https://dutchie.com/").map_err(|e| e.to_string())?;
-        if let Some(mins) = got.get(&sid) {
-            sum.stores_ok += 1;
-            sum.say(format!("  {tag} (got {} ago, skipped)", ago(*mins)));
-            continue;
-        }
-        match save_dutchie_store(net, store, s, args, &brands, None, &mut sum).await {
-            Ok((menu, what)) => {
-                sum.tally(&name, menu.as_ref(), &what);
-                mark_got(store, Source::Dutchie, &sid, menu.as_ref(), now()).map_err(|e| e.to_string())?;
-                let text = match &what {
-                    Saved::Fresh(n) => format!("{n} items"),
-                    Saved::Same(n) => format!("{n} items, unchanged"),
-                    Saved::Kept(t, _) | Saved::None(t) => t.clone(),
-                };
-                sum.say(format!("  {tag} ({text})"));
+    // A few stores at once, as Weedmaps (2026-11-19): the log keeps the stores' order.
+    let (got, brands, total) = (&got, &brands, stores.len());
+    // Collected first: a stream mapping a closure over borrows isn't Send in fetcherd's spawned task.
+    let reads: Vec<_> = stores
+        .iter()
+        .enumerate()
+        .map(|(n, s)| async move {
+            let mut out = Summary::default();
+            let store_started = std::time::Instant::now();
+            let sid = normalize::js::string_of(s.get("id"));
+            let name = normalize::js::string_of(s.get("name"));
+            let tag = format!("[{}/{}] {name}", n + 1, total);
+            net.check_open("https://dutchie.com/").map_err(|e| e.to_string())?;
+            if let Some(mins) = got.get(&sid) {
+                out.stores_ok += 1;
+                out.say(format!("  {tag} (got {} ago, skipped)", ago(*mins)));
+                return Ok(out);
             }
-            Err(e) => {
-                sum.stores_failed += 1;
-                sum.failures.push((name.clone(), e.clone()));
-                sum.say(format!("  {tag} FAILED: {e}"));
+            match save_dutchie_store(net, store, s, args, brands, None, &mut out).await {
+                Ok((menu, what)) => {
+                    out.tally(&name, menu.as_ref(), &what);
+                    mark_got(store, Source::Dutchie, &sid, menu.as_ref(), now()).map_err(|e| e.to_string())?;
+                    let text = match &what {
+                        Saved::Fresh(n) => format!("{n} items"),
+                        Saved::Same(n) => format!("{n} items, unchanged"),
+                        Saved::Kept(t, _) | Saved::None(t) => t.clone(),
+                    };
+                    out.say(format!("  {tag} ({text})"));
+                }
+                Err(e) => {
+                    out.stores_failed += 1;
+                    out.failures.push((name.clone(), e.clone()));
+                    out.say(format!("  {tag} FAILED: {e}"));
+                }
             }
-        }
-        wait_spread(each, store_started).await;
+            wait_spread(each, store_started).await;
+            Ok::<Summary, String>(out)
+        })
+        .collect();
+    let mut each_store = futures_util::stream::iter(reads).buffered(stores_at_once());
+    while let Some(one) = each_store.next().await {
+        sum.absorb(one?);
     }
+    drop(each_store);
     let seen: Vec<String> = all.iter().map(|s| normalize::js::string_of(s.get("id"))).collect();
     let mut w = store.write().map_err(|e| e.to_string())?;
     sum.closed = save::mark_missing(&mut w, Source::Dutchie, &seen, &args.bbox, now()).map_err(|e| e.to_string())?;
@@ -820,94 +835,108 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
         let brands = if args.no_menus { None } else { Some(known_brands(&r).map_err(e)?) };
         (brands, got_recently(&r, Source::Leafly, args.skip_got_within_hours, args.stable_skip, started).map_err(e)?)
     };
-    for (n, s) in keep.iter().enumerate() {
-        net.check_open("https://leafly.com/").map_err(|e| e.to_string())?;
-        let t = now();
-        let mut src = sources::leafly::to_source_store(s, t.0, year(t));
-        let name = normalize::js::string_of(Some(&src.name));
-        let tag = format!("[{}/{}] {name}", n + 1, keep.len());
-        if got.contains_key(&src.source_store_id) {
-            sum.stores_ok += 1;
-            continue;
-        }
-        // The store from the city page first, so it's matched to the store Weedmaps lists.
-        let store_id = {
-            let mut w = store.write().map_err(e)?;
-            let id = save::upsert_source_store(&mut w, &src, Source::Leafly, args.known_area, t).map_err(e)?;
-            w.commit().map_err(e)?;
-            id
-        };
-        // Leafly's menu page adds deals, license and website. Its items are only pulled for stores without a menu from
-        // a higher source, and a menu Leafly hasn't seen updated in 30 days is skipped (and an old copy taken down).
-        let mut menu = None;
-        let mut skip: Option<(String, String)> = None;
-        let mut unchanged = false;
-        let slug = normalize::js::string_of(Some(&src.slug));
-        if !args.no_menus && src.has_menu == Some(true) {
-            match sources::leafly::fetch_menu_page(net, &slug).await {
-                Ok((dispensary, deals)) => {
-                    let t = now();
-                    src = sources::leafly::with_menu_page(src, &dispensary, &deals, t.0, year(t));
-                    let age = sources::leafly::menu_age_days(&dispensary, t.0);
-                    let higher = save::menu_from_higher(&store.read().map_err(e)?, store_id, Source::Leafly, now()).map_err(e)?;
-                    if let Some(h) = higher {
-                        skip = Some(("elsewhere".into(), format!("menu taken from {}", save::source_name(h))));
-                    } else if age.is_some_and(|a| a > sources::leafly::STALE_MENU_DAYS) {
-                        let updated: String = normalize::js::string_of(dispensary.get("lastMenuUpdate")).chars().take(10).collect();
-                        skip = Some(("stale".into(), format!("Leafly menu last updated {updated}")));
-                    } else if {
-                        // Leafly says when the menu last changed: nothing since potHole's copy, so it isn't read.
-                        let newest = dispensary.get("lastMenuUpdate").and_then(Value::as_str).and_then(|t| t.parse::<jiff::Timestamp>().ok()).map(|t| t.as_millisecond());
-                        save::can_skip_read(&store.read().map_err(e)?, Source::Leafly, &src.source_store_id, newest, None).map_err(e)?
-                    } {
-                        unchanged = true;
-                    } else {
-                        menu = Some(match sources::leafly::fetch_menu_items(net, &slug, 0.0).await {
-                            Ok(raw) => MenuResult::Ok(raw.iter().map(|i| sources::leafly::normalize_item(i, &slug, brands.as_ref())).collect()),
-                            Err(err) => MenuResult::Failed(err.to_string()),
-                        });
+    // A few stores at once, as Weedmaps (2026-11-19): the log keeps the stores' order.
+    let (got, brands, total) = (&got, &brands, keep.len());
+    // Collected first: a stream mapping a closure over borrows isn't Send in fetcherd's spawned task.
+    let reads: Vec<_> = keep
+        .iter()
+        .enumerate()
+        .map(|(n, s)| async move {
+            let mut out = Summary::default();
+            net.check_open("https://leafly.com/").map_err(|e| e.to_string())?;
+            let t = now();
+            let mut src = sources::leafly::to_source_store(s, t.0, year(t));
+            let name = normalize::js::string_of(Some(&src.name));
+            let tag = format!("[{}/{}] {name}", n + 1, total);
+            if got.contains_key(&src.source_store_id) {
+                out.stores_ok += 1;
+                return Ok(out);
+            }
+            // The store from the city page first, so it's matched to the store Weedmaps lists.
+            let store_id = {
+                let mut w = store.write().map_err(e)?;
+                let id = save::upsert_source_store(&mut w, &src, Source::Leafly, args.known_area, t).map_err(e)?;
+                w.commit().map_err(e)?;
+                id
+            };
+            // Leafly's menu page adds deals, license and website. Its items are only pulled for stores without a menu from
+            // a higher source, and a menu Leafly hasn't seen updated in 30 days is skipped (and an old copy taken down).
+            let mut menu = None;
+            let mut skip: Option<(String, String)> = None;
+            let mut unchanged = false;
+            let slug = normalize::js::string_of(Some(&src.slug));
+            if !args.no_menus && src.has_menu == Some(true) {
+                match sources::leafly::fetch_menu_page(net, &slug).await {
+                    Ok((dispensary, deals)) => {
+                        let t = now();
+                        src = sources::leafly::with_menu_page(src, &dispensary, &deals, t.0, year(t));
+                        let age = sources::leafly::menu_age_days(&dispensary, t.0);
+                        let higher = save::menu_from_higher(&store.read().map_err(e)?, store_id, Source::Leafly, now()).map_err(e)?;
+                        if let Some(h) = higher {
+                            skip = Some(("elsewhere".into(), format!("menu taken from {}", save::source_name(h))));
+                        } else if age.is_some_and(|a| a > sources::leafly::STALE_MENU_DAYS) {
+                            let updated: String = normalize::js::string_of(dispensary.get("lastMenuUpdate")).chars().take(10).collect();
+                            skip = Some(("stale".into(), format!("Leafly menu last updated {updated}")));
+                        } else if {
+                            // Leafly says when the menu last changed: nothing since potHole's copy, so it isn't read.
+                            let newest = dispensary.get("lastMenuUpdate").and_then(Value::as_str).and_then(|t| t.parse::<jiff::Timestamp>().ok()).map(|t| t.as_millisecond());
+                            save::can_skip_read(&store.read().map_err(e)?, Source::Leafly, &src.source_store_id, newest, None).map_err(e)?
+                        } {
+                            unchanged = true;
+                        } else {
+                            menu = Some(match sources::leafly::fetch_menu_items(net, &slug, 0.0).await {
+                                Ok(raw) => MenuResult::Ok(raw.iter().map(|i| sources::leafly::normalize_item(i, &slug, brands.as_ref())).collect()),
+                                Err(err) => MenuResult::Failed(err.to_string()),
+                            });
+                        }
+                    }
+                    Err(err) => menu = Some(MenuResult::Failed(err.to_string())),
+                }
+            }
+            let t = now();
+            let saved = (|| {
+                let mut w = store.write().map_err(e)?;
+                save::upsert_source_store(&mut w, &src, Source::Leafly, args.known_area, t).map_err(e)?;
+                let what = if let Some((status, note)) = &skip {
+                    save::drop_menu(&mut w, store_id, Source::Leafly, status, note, t).map_err(e)?;
+                    Saved::None(note.clone())
+                } else if unchanged {
+                    save::menu_unchanged(&mut w, store_id, Source::Leafly, &src.source_store_id, t).map_err(e)?
+                } else if let Some(m) = &menu {
+                    let what = save::save_menu(&mut w, store_id, Source::Leafly, &src.source_store_id, m, t).map_err(e)?;
+                    // Leafly is last in MENU_PRIORITY, so this only takes down higher menus that stopped being refreshed.
+                    if matches!(what, Saved::Fresh(n) | Saved::Same(n) if n > 0) {
+                        save::drop_other_menus(&mut w, store_id, Source::Leafly, t).map_err(e)?;
+                    }
+                    what
+                } else {
+                    Saved::None("no menu".into())
+                };
+                w.commit().map_err(e)?;
+                Ok::<_, String>(what)
+            })();
+            match saved {
+                Ok(what) => {
+                    out.tally(&name, menu.as_ref(), &what);
+                    mark_got(store, Source::Leafly, &src.source_store_id, menu.as_ref(), now()).map_err(e)?;
+                    if src.has_menu == Some(true) || n % 10 == 0 {
+                        out.say(format!("  {tag} ({}{})", saved_text(&what), if unchanged { ", not read" } else { "" }));
                     }
                 }
-                Err(err) => menu = Some(MenuResult::Failed(err.to_string())),
-            }
-        }
-        let t = now();
-        let saved = (|| {
-            let mut w = store.write().map_err(e)?;
-            save::upsert_source_store(&mut w, &src, Source::Leafly, args.known_area, t).map_err(e)?;
-            let what = if let Some((status, note)) = &skip {
-                save::drop_menu(&mut w, store_id, Source::Leafly, status, note, t).map_err(e)?;
-                Saved::None(note.clone())
-            } else if unchanged {
-                save::menu_unchanged(&mut w, store_id, Source::Leafly, &src.source_store_id, t).map_err(e)?
-            } else if let Some(m) = &menu {
-                let what = save::save_menu(&mut w, store_id, Source::Leafly, &src.source_store_id, m, t).map_err(e)?;
-                // Leafly is last in MENU_PRIORITY, so this only takes down higher menus that stopped being refreshed.
-                if matches!(what, Saved::Fresh(n) | Saved::Same(n) if n > 0) {
-                    save::drop_other_menus(&mut w, store_id, Source::Leafly, t).map_err(e)?;
-                }
-                what
-            } else {
-                Saved::None("no menu".into())
-            };
-            w.commit().map_err(e)?;
-            Ok::<_, String>(what)
-        })();
-        match saved {
-            Ok(what) => {
-                sum.tally(&name, menu.as_ref(), &what);
-                mark_got(store, Source::Leafly, &src.source_store_id, menu.as_ref(), now()).map_err(e)?;
-                if src.has_menu == Some(true) || n % 10 == 0 {
-                    sum.say(format!("  {tag} ({}{})", saved_text(&what), if unchanged { ", not read" } else { "" }));
+                Err(err) => {
+                    out.stores_failed += 1;
+                    out.failures.push((name.clone(), err.clone()));
+                    out.say(format!("  {tag} FAILED: {err}"));
                 }
             }
-            Err(err) => {
-                sum.stores_failed += 1;
-                sum.failures.push((name.clone(), err.clone()));
-                sum.say(format!("  {tag} FAILED: {err}"));
-            }
-        }
+            Ok::<Summary, String>(out)
+        })
+        .collect();
+    let mut each_store = futures_util::stream::iter(reads).buffered(stores_at_once());
+    while let Some(one) = each_store.next().await {
+        sum.absorb(one?);
     }
+    drop(each_store);
     if !sum.failures.is_empty() && sum.stores_ok == 0 {
         return Err(sum.failures[0].1.clone());
     }
