@@ -271,6 +271,12 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
     third of stores at 500 and 250 ms. Soaks of 120: Dutchie 500 ms 120/120 (95.5k items), Weedmaps 500 ms 118/120
     (2 gone), Leafly 1 s 120/120 (78.6k items). Live: Dutchie and Weedmaps 500 ms, Leafly menus 1 s (city pages still
     1 s). Env overrides `POTHOLE_DUTCHIE_DELAY_MS` (set to 500), `POTHOLE_WEEDMAPS_DELAY_MS`, `POTHOLE_LEAFLY_DELAY_MS`.
+  - **Tighter (same night, Joseph: "push to 250 ms if can"):** 25 a pace, Dutchie and Weedmaps fine at 250/100/50 ms,
+    Leafly at 900/800/700 ms; soaks of 120 at Dutchie 250 ms 120/120 (99k items), Weedmaps 250 ms 117/120 (3 gone),
+    Leafly 700 ms 120/120 (82.5k). Live: Dutchie and Weedmaps 250 ms (`POTHOLE_DUTCHIE_DELAY_MS=250`), Leafly menus
+    700 ms. The pace test now prints answer times (`Net::answer_times`): Dutchie 0.25 s an answer, Weedmaps 0.54 s,
+    Leafly 0.48 s, 67 to 92% of an area's time waiting on answers, so a lower pace barely helps one area. The next
+    limit is the schedule: in 10.5 h the sources were busy 3.2 h (Weedmaps), 2.8 h (Dutchie), 0.7 h (Leafly).
   - **Random cities, round 2:** Columbus, Philadelphia, Miami, Portland OR, Baltimore (fixes above).
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
