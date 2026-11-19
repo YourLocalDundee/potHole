@@ -288,11 +288,105 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
       however few stores it had).
     - Weedmaps reads 3 stores of an area at once (`POTHOLE_STORES_AT_ONCE`); `Net` still spaces every request to the
       site, and the log keeps the stores' order. Illinois (run 5492): 155 of 155 stores, 96.9k items, 0 failed, 6.1 min
-      (2.4 s a store against about 3.1 one at a time at the same pace). Dutchie and Leafly stay one at a time: their
-      answers are about as fast as their pace (Dutchie 0.25 s at 250 ms; Leafly 0.48 s at 700 ms), so it would gain
-      little. Saving isn't the limit: a refresh adds about 10% of one core.
+      (2.4 s a store against about 3.1 one at a time at the same pace). Dutchie and Leafly followed the same day
+      (next note). Saving isn't the limit: a refresh adds about 10% of one core.
     - Phones check-in and packing more often means more versions: a phone that misses more than 2 versions of a state
       (`POTHOLE_DELTAS`) downloads its full file.
+  - **Dutchie and Leafly read 3 stores at once too (2026-11-19, Joseph: "still want to read several", every small
+    gain; a659f17, deployed as `pothole-fetcherd:a659f17`):** the same per-store futures as Weedmaps
+    (`buffered(stores_at_once())`); `Net` still spaces each site's requests.
+    - Dutchie, Massachusetts, every store (`pothole-cli refresh dutchie`, `POTHOLE_STORES_AT_ONCE=1` then 3): 354 of
+      354 stores both times, 195k items, 0 failed; 25.6 min one at a time (4.3 s a store), 17.6 min three at once
+      (3.0 s), 31% less. Other tests were using minime's CPU during both, so the absolute times run high.
+    - Leafly gains 1.5 to 3%, as expected: `pothole-cli pace leafly /data/lmdb 30 700`, twice each way, gave 0.717
+      and 0.726 s a request one at a time and 0.706 both times three at once (the pace is 0.700); 120 stores, all
+      read, no request asked again. Maryland through
+      fetcherd (run 5508, every store asked): 130 of 130 stores, 67.7k items, 0 failed, 28.9 min (minime's CPU was busy
+      with the tests below, so that time says nothing about the pace).
+    - The pace test now reads `POTHOLE_STORES_AT_ONCE` stores at a time and prints how many requests were asked again
+      after a 429 or 5xx (`Net::retried`): `send` retries those up to 4 times without a word in the run log, so this
+      is the only place a pace that's slightly too fast shows.
+  - **Speed analysis of the whole app (2026-11-19, Joseph: "full analysis of the whole app of what would make all of
+    the search and delivery points and UI as fast and responsive as possible"). Nothing in this list is built: it's
+    the list to pick from. Search speed (format 8) is still on hold.** Measured on the x86 emulator (app 0.6.8, 15
+    states) and on minime; a real arm64 phone hasn't been timed.
+    - **Where a search's time goes (Tulsa 25 mi, 80,305 offers, warm):** the engine 60 to 80 ms (price walk 20 to 26,
+      groups 8 to 10, facets 8 to 15, the stores 7 to 16, typical prices 4 to 12), writing the answer 18 to 36 ms,
+      Kotlin reading it 6 to 33 ms: 75 to 135 ms "in all". But from the tap to the results on screen is 550 to 700 ms
+      (`dumpsys gfxinfo framestats`: the results frame starts 380 to 500 ms after the tap and is itself 170 to 240 ms
+      long). The engine is under a fifth of what's felt. The rest:
+      1. **A network lookup before every search with a pin or shape.** `MainActivity.search` calls `Updates.at`
+         (`Core.stateAt`, Photon's reverse lookup at photon.komoot.io) to learn the spot's state before it runs the
+         search, though `ffi::phone::prepare` already finds the kept state whose outline holds the spot. From the PC
+         the lookup is 1.1 to 1.2 s on a new connection; on the emulator it's most of the 250 to 400 ms before the
+         results frame (783 ms right after the network came back). The client's timeout is 90 s, so on a weak signal
+         a search can sit on "Searching…" that long (not reproduced: the emulator's slow-network setting made the
+         frame log roll over); with no network at all it fails at once. Fix: ask Rust first whether a kept state holds
+         the spot, and ask Photon only when none does.
+      2. **The results frame, 170 to 240 ms on the screen's thread:** `show` builds all 500 result cards
+         (`card`: `String.format` and a `SpannableStringBuilder` with spans each) before the list shows its first screenful, then
+         the pins, type pills and sizes. How much of the frame is the cards wasn't split out. Fix: build cards on the
+         work thread, or only as rows scroll into view (`getView`).
+    - **The phone library is built for size (`[profile.phone]` `opt-level = "s"`).** The same search code on minime
+      (Oklahoma #103, `--profile phone`, medians): Tulsa 25 mi 75.0 ms at "s", 61.8 at 2, 60.2 at 3; Oklahoma City
+      101.4 / 87.8 / 93.6; Tulsa flower 56.0 / 46.6 / 46.2; "blue dream" 45.0 / 37.5 / 36.8; each product once 64.0 /
+      60.5 / 53.0; all Oklahoma (a box) 242.1 / 216.3 / 209.2. So 10 to 20% for one line, on x86; arm64 and the
+      library's size at 3 aren't measured. (`[profile.phone.package.search] opt-level = 3` would speed up only the
+      search crate.)
+    - **A floor of about 40 ms whatever the search finds:** "blue dream" (558 offers) costs 37 to 45 ms against 60
+      to 75 for all 80,305. That fixed part (the area's stores, typical prices nearby over every price in the area,
+      facets) is what the held format 8 work (A1, A2, A4) is about.
+    - **Other screens are fast:** Deals 116 ms, Reports 226, Saved 56, Cart 130, Settings 97 to first frame. Cold
+      start 690 to 1,150 ms to the first frame, fully drawn 50 ms later (target: 600). No frames drawn while idle.
+      Scrolling the 500 results: 10% of frames late on the emulator (its GPU isn't a phone's).
+    - **Opening the app reads every state file whole** (`ffi::phone::warm`, one thread per state, to make the first
+      search fast): 1.6 GB on the emulator's 15 states, 160 to 390 MB for one big state, on every cold start.
+      Warming only the state last searched (or home's) would give the same first search for less reading.
+    - **From a refresh finishing to a phone having it:** packd sees it within 15 s; packing takes 6 s (Arkansas) to
+      200 s (Michigan: 30 s to build, the rest zstd 19 on the full file and two deltas); then the phone's check,
+      every 15 min at best (Android holds jobs back while the phone dozes) or on opening the app. The phone's check
+      is the long part. Faster than 15 min in the background needs a push message (Firebase Cloud Messaging: free,
+      needs a Firebase project and Google Play services on the phone; the server sends "OK has #104" and the phone
+      fetches at once). While the app is open, checking `index.json` every minute would be nearly free (a 304 in
+      12 ms, a few hundred bytes).
+    - **What "versions" means here (Joseph asked):** not app versions. Each state's file has a number (Oklahoma
+      #103); every pack makes the next. A phone on #103 downloads the changes to #104 (0.75 MB) instead of the whole
+      file (20 MB); the server makes those change files only from the last 2 numbers (`POTHOLE_DELTAS=2`), so a phone 3
+      or more behind takes the whole file. Either way the phone ends on the newest and keeps nothing old. Since
+      packing on every finish, states move faster (Oklahoma 5 numbers in 9 h, Michigan 3), so a phone asleep overnight
+      falls past 2 more often.
+    - **Change files, measured on Oklahoma (158 MB; 102 to 103, `zstd --patch-from --long=31 -T2`):** level 19:
+      0.75 MB in 18.0 s; 12: 1.35 MB in 2.1 s; 9: 1.37 MB in 0.8 s; 6: 1.36 MB in 0.6 s; 3: 1.41 MB in 0.4 s. The
+      full file: level 19 20.3 MB in 37 s; 12: 26.9 MB in 3.8 s; 9: 27.5 MB in 1.9 s. So the newest change file is
+      worth level 19, and change files from, say, the 10 numbers before that at level 9 would cost Oklahoma about 8 s a
+      pack and still be 15 times smaller than the whole file.
+    - **Packs that change nothing still get a number:** Oklahoma #102 differs from #101 in 4 bytes, Arkansas #31 from
+      #30 by a 0.00 MB change file (2 of the 15 packs in the 9 h looked at). Each takes a pack (79 s for Oklahoma),
+      moves every phone one number on, and makes each phone rewrite its whole file. packd could skip publishing when
+      the new file matches the last one past the header.
+    - **How a phone takes an update (`ffi::updates::fetch_one`):** it rebuilds the whole new file in memory
+      (`pack::apply_delta` reads into a growing `Vec`: 387 MB and more for Michigan), hashes it, writes it all out,
+      then maps it. Every number, however small the change, is a full rewrite of the state's file, on any network
+      (`NETWORK_TYPE_ANY`), now several times a day. Decoding straight into a mapped `.new` file would take the
+      memory away; fewer empty numbers (above) takes away rewrites. Data used: Michigan's change files are 3.7 to
+      4.4 MB each, Oklahoma's 0.75, Washington's 9.4. On the emulator "Update now" took Oklahoma #103 to #104
+      (0.9 MB change file, 158 MB file) in about 7 s from the tap, the other 14 states' check, the saved alerts and
+      the trackers included. A real phone and Michigan's 387 MB weren't timed. (Server side of the same update: the
+      refresh, run 5510, finished 18:17:53 UTC and #104 was out about 80 s later.)
+    - **Downloads come from the home line** (pothole.minijoe.dev is minime behind Caddy: HTTP/3 offered, `index.json`
+      8.7 KB as zstd with an ETag, 304s work; 66 Mbps up for everyone together). All 40 states' full files are
+      364 MB. Cloudflare R2 in front (plan B1) is still the answer for many phones and still waits on Joseph's
+      Cloudflare account.
+    - **Refreshes:** each source now runs at its pace limit with 3 stores at once. What's left per area is fixed
+      work (listing the state's stores, the deals feed) and how fast each site answers. Dutchie menus that are
+      fetched have nearly always changed (Michigan, run 5503: 253 of 592 stores skipped as stable, 2 of the 339
+      fetched the same), so a cheap "has it changed" request wouldn't save much there; Weedmaps and Leafly already
+      have one.
+    - **Languages (Joseph: "that's why we chose kotlin and rust and the lmdb right is there anything else"):** yes,
+      and nothing faster is worth changing to. Rust reading a memory-mapped file on the phone, Kotlin with plain
+      Views, LMDB on minime are each the fast end of their job. What's left is in how they're used: don't wait on
+      the network before a search, keep work off the screen's thread, build the search for speed, work out more on
+      minime ahead of time (format 8, held), a push message instead of a 15-minute poll, and a CDN for downloads.
   - **Random cities, round 2:** Columbus, Philadelphia, Miami, Portland OR, Baltimore (fixes above).
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
