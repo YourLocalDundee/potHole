@@ -263,11 +263,20 @@ impl Phone {
         let no_cards = r.u8()? == 1;
         let last = self.last.as_ref().ok_or("Search first: the deals are the searched stores'")?;
         let stores = last.result["stores"].as_array().map_or(&[][..], Vec::as_slice);
-        let total: usize = stores.iter().map(|s| s["deals"].as_array().map_or(0, Vec::len)).sum();
-        let with_deals = stores.iter().filter(|s| s["deals"].as_array().is_some_and(|d| !d.is_empty())).count();
-        let mut rows: Vec<(&Value, &Value)> = stores
+        // Each searched store's deals, read from its state's file now: the search's own list leaves them out, since
+        // only this screen reads them (`search::store_deals`).
+        let now = now_ms();
+        let file = self.file().ok_or("No state is downloaded yet")?;
+        let row_of: std::collections::HashMap<u32, usize> = (0..file.stores.id.len()).map(|i| (file.stores.id[i].to_native(), i)).collect();
+        let deals_of: Vec<(&Value, Vec<Value>)> = stores
             .iter()
-            .flat_map(|s| s["deals"].as_array().into_iter().flatten().map(move |d| (s, d)))
+            .map(|s| (s, s["id"].as_u64().and_then(|id| row_of.get(&(id as u32))).map_or_else(Vec::new, |row| search::store_deals(file, *row, now))))
+            .collect();
+        let total: usize = deals_of.iter().map(|(_, d)| d.len()).sum();
+        let with_deals = deals_of.iter().filter(|(_, d)| !d.is_empty()).count();
+        let mut rows: Vec<(&Value, &Value)> = deals_of
+            .iter()
+            .flat_map(|(s, deals)| deals.iter().map(move |d| (*s, d)))
             .filter(|(_, d)| kinds.is_empty() || d["kind"].as_str().is_some_and(|k| kinds.iter().any(|x| x == k)))
             .filter(|(_, d)| !no_cards || d["eligibility"].as_array().is_none_or(Vec::is_empty))
             .filter(|(_, d)| {
@@ -278,7 +287,6 @@ impl Phone {
         let miles = |s: &Value| s["miles"].as_f64().unwrap_or(f64::INFINITY);
         let name = |s: &Value| s["name"].as_str().unwrap_or("").to_owned();
         rows.sort_by(|a, b| (miles(a.0) * 2.0).total_cmp(&(miles(b.0) * 2.0)).then_with(|| name(a.0).cmp(&name(b.0))));
-        let now = now_ms();
         let mut o = Out::ok();
         o.u32(total as u32).u32(with_deals as u32).u32(rows.len() as u32);
         for (s, d) in rows {
