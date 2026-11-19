@@ -20,7 +20,9 @@ const LISTING_PAGE: u64 = 100;
 /// The API's largest menu page.
 const MENU_PAGE: u64 = 150;
 const DEALS_PAGE: u64 = 100;
-const DELAY_MS: u64 = 1000;
+/// 1 s until 2026-11-18, then 500 ms (Joseph) after 25 stores at 750/500/250 ms and a 120-store soak at 500 ms
+/// (`pothole-cli pace`), none refused.
+const DELAY_MS: u64 = 500;
 
 static PACE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
