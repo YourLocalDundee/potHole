@@ -9,14 +9,23 @@
 //! - `POTHOLE_DELTAS`: how many older files each new one gets a delta from (default 2: older phones take the full file; 6 until 2026-11-18, most of California's 12 minutes).
 //! - `POTHOLE_DELTA_LEVEL`: the zstd level of the deltas (default 19, as the full files). Changing these needs only
 //!   packd recreated, which doesn't stop fetcherd's refreshes.
+//! - `POTHOLE_OLD_DELTAS`: how many files before those also get a delta (default 10), made at
+//!   `POTHOLE_OLD_DELTA_LEVEL` (default 9) once the new file is out, so a phone that slept through a few files still
+//!   takes a small download. On Oklahoma (158 MB) a level 9 delta is 1.37 MB in 0.8 s against 0.75 MB in 18 s at 19,
+//!   and the full file is 20 MB.
 //!
 //! The folder:
 //! - `<ST>/full-<seq>.pack.zst`: the whole state at sequence `seq`.
-//! - `<ST>/delta-<from>-<seq>.zst`: from the file at `from` to the one at `seq`, for each of the last `POTHOLE_DELTAS` files
-//!   (`pack::apply_delta`, or `zstd -d --long=31 --patch-from=<the file at from>`). A phone further behind takes the
-//!   full file.
+//! - `<ST>/delta-<from>-<seq>.zst`: from the file at `from` to the one at `seq`, for each of the last `POTHOLE_DELTAS`
+//!   and `POTHOLE_OLD_DELTAS` files (`pack::unpack_into`, or `zstd -d --long=31 --patch-from=<the file at from>`). A
+//!   phone further behind takes the full file.
 //! - `index.json`: each state's newest sequence, its files, their sizes and SHA-256 hashes. It's written last, and
-//!   every file goes to a temporary name first, so a phone never sees a half-built one.
+//!   every file goes to a temporary name first, so a phone never sees a half-built one. It's written once with the
+//!   new file and its first deltas, and again when the older files' deltas are made.
+//!
+//! A refresh that changed nothing makes no new file (`pack::same_but_header`): each new file moves every phone on a
+//! number and has it write the whole state again, and 2 of 15 files on 2026-11-19 differed from the one before only in
+//! their number and time.
 
 use model::State;
 use serde::{Deserialize, Serialize};
@@ -51,6 +60,26 @@ fn kept() -> usize {
 fn delta_level() -> i32 {
     static L: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
     *L.get_or_init(|| env_number("POTHOLE_DELTA_LEVEL", LEVEL).clamp(1, 22))
+}
+
+/// The files before the last `POTHOLE_DELTAS` that also get a delta, a lighter one (`POTHOLE_OLD_DELTAS`).
+fn old_kept() -> usize {
+    static K: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *K.get_or_init(|| env_number("POTHOLE_OLD_DELTAS", 10usize).min(48))
+}
+
+/// Those deltas' zstd level (`POTHOLE_OLD_DELTA_LEVEL`).
+fn old_delta_level() -> i32 {
+    static L: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *L.get_or_init(|| env_number("POTHOLE_OLD_DELTA_LEVEL", 9).clamp(1, 22))
+}
+
+/// What packing a state came to.
+enum Packed {
+    /// A new file, with the bytes it holds (the older files' deltas are made from them once it's out).
+    New(Entry, Vec<u8>),
+    /// The refresh changed nothing: no new file.
+    Same,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -121,6 +150,9 @@ fn main() {
         index = Index { format: pack::FORMAT_VERSION, states: BTreeMap::new() };
     }
     eprintln!("packd: store {dir}, files in {}, {} states packed before", root.display(), index.states.len());
+    // The refreshes looked at that changed nothing, so they aren't looked at again (kept in memory: after a restart
+    // such a state is built once more and found the same).
+    let mut seen: std::collections::HashMap<State, i64> = std::collections::HashMap::new();
     loop {
         let states = states(&store, only.as_deref()).unwrap_or_else(|e| {
             eprintln!("packd: {e}");
@@ -128,18 +160,30 @@ fn main() {
         });
         for st in states {
             let last = index.states.get(st.usps()).cloned();
-            let result = due(&store, st, last.as_ref()).and_then(|due| match due {
-                Some(refreshed) => pack_state(&store, &root, st, last.as_ref(), refreshed, workers).map(Some),
+            let result = due(&store, st, last.as_ref(), seen.get(&st).copied()).and_then(|due| match due {
+                Some(refreshed) => pack_state(&store, &root, st, last.as_ref(), refreshed, workers).map(|p| Some((refreshed, p))),
                 None => Ok(None),
             });
             match result {
-                Ok(Some(entry)) => {
+                Ok(Some((_, Packed::New(mut entry, bytes)))) => {
                     index.states.insert(st.usps().to_owned(), entry.clone());
                     match write_atomic(&root.join("index.json"), &serde_json::to_vec_pretty(&index).unwrap()) {
                         // Old files go only once the index no longer names them.
                         Ok(()) => prune(&root.join(st.usps()), &entry),
                         Err(e) => eprintln!("packd: index.json: {e}"),
                     }
+                    // The new file is out; now the older files' deltas, and the index again with them.
+                    let more = old_deltas(&root, st, &entry, &bytes, workers);
+                    if !more.is_empty() {
+                        entry.deltas.extend(more);
+                        index.states.insert(st.usps().to_owned(), entry);
+                        if let Err(e) = write_atomic(&root.join("index.json"), &serde_json::to_vec_pretty(&index).unwrap()) {
+                            eprintln!("packd: index.json: {e}");
+                        }
+                    }
+                }
+                Ok(Some((refreshed, Packed::Same))) => {
+                    seen.insert(st, refreshed);
                 }
                 Ok(None) => {}
                 Err(e) => eprintln!("packd: {st}: {e}"),
@@ -155,9 +199,9 @@ fn states(store: &Store, only: Option<&[State]>) -> Result<Vec<State>, String> {
     Ok(State::all().filter(|st| only.is_none_or(|l| l.contains(st))).filter(|st| r.stores_in(*st).is_ok_and(|s| !s.is_empty())).collect())
 }
 
-/// Whether a state wants a new file: one of its areas finished since the last file (or a product merge changed). A
-/// state never packed is packed now. Gives the latest finish.
-fn due(store: &Store, st: State, last: Option<&Entry>) -> Result<Option<i64>, String> {
+/// Whether a state wants a new file: one of its areas finished since the last file (or a product merge changed), and
+/// since the last refresh `seen` to have changed nothing. A state never packed is packed now. Gives the latest finish.
+fn due(store: &Store, st: State, last: Option<&Entry>, seen: Option<i64>) -> Result<Option<i64>, String> {
     let e = |e: store::Error| e.to_string();
     let r = store.read().map_err(e)?;
     let areas: Vec<model::RefreshArea> = r.areas().map_err(e)?.into_iter().filter(|a| a.state == Some(st)).collect();
@@ -165,7 +209,7 @@ fn due(store: &Store, st: State, last: Option<&Entry>) -> Result<Option<i64>, St
     let merged = r.merges_changed_at().map_err(e)?.map_or(0, |t| t.0);
     let latest = areas.iter().filter_map(|a| a.last_run_at).map(|t| t.0).max().unwrap_or(0).max(merged);
     let Some(last) = last else { return Ok(Some(latest)) };
-    Ok((latest > last.refreshed_at).then_some(latest))
+    Ok((latest > last.refreshed_at.max(seen.unwrap_or(0))).then_some(latest))
 }
 
 fn full_name(seq: u64) -> String {
@@ -202,8 +246,9 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 /// The state's new file built on the last one (so texts and product groups keep their numbers), its full download,
-/// and a delta from each of the last `POTHOLE_DELTAS` files.
-fn pack_state(store: &Store, root: &Path, st: State, last: Option<&Entry>, refreshed: i64, workers: u32) -> Result<Entry, String> {
+/// and a delta from each of the last `POTHOLE_DELTAS` files (`old_deltas` makes the ones before those). No file when
+/// the refresh changed nothing.
+fn pack_state(store: &Store, root: &Path, st: State, last: Option<&Entry>, refreshed: i64, workers: u32) -> Result<Packed, String> {
     let t = std::time::Instant::now();
     let dir = root.join(st.usps());
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -218,14 +263,21 @@ fn pack_state(store: &Store, root: &Path, st: State, last: Option<&Entry>, refre
         pack::write(&file).map_err(|e| e.to_string())?
     };
     let built = t.elapsed().as_secs_f64();
+    if let (Some(raw), Some(l)) = (&last_raw, last)
+        && pack::same_but_header(raw, &bytes)
+    {
+        eprintln!("packd: {st}: the refresh changed nothing since {}; no new file (built in {built:.0} s)", l.seq);
+        return Ok(Packed::Same);
+    }
     let zst = compress(&bytes, workers)?;
     write_atomic(&dir.join(full_name(seq)), &zst)?;
     let full = FileRef { file: format!("{}/{}", st.usps(), full_name(seq)), bytes: zst.len() as u64, sha256: sha256(&zst) };
-    // Deltas from the last file and the ones kept before it.
-    let from: Vec<u64> = last.map_or(vec![], |l| std::iter::once(l.seq).chain(l.kept.iter().copied()).take(kept()).collect());
+    // Deltas from the last file and the ones kept before it; the files before those stay for `old_deltas`.
+    let older: Vec<u64> = last.map_or(vec![], |l| std::iter::once(l.seq).chain(l.kept.iter().copied()).take(kept() + old_kept()).collect());
+    let (from, later) = older.split_at(older.len().min(kept()));
     let mut deltas = Vec::new();
     let mut kept = Vec::new();
-    for f in from {
+    for &f in from {
         let reference = match (&last_raw, last) {
             (Some(raw), Some(l)) if l.seq == f => std::borrow::Cow::Borrowed(raw),
             _ => match read_full(&dir, f) {
@@ -242,6 +294,7 @@ fn pack_state(store: &Store, root: &Path, st: State, last: Option<&Entry>, refre
         deltas.push(Delta { from: f, file: format!("{}/{name}", st.usps()), bytes: d.len() as u64, sha256: sha256(&d) });
         kept.push(f);
     }
+    kept.extend(later.iter().copied().filter(|f| dir.join(full_name(*f)).exists()));
     let list = deltas.iter().map(|d| format!("from {} {:.2} MB", d.from, d.bytes as f64 / 1e6)).collect::<Vec<_>>();
     eprintln!(
         "packd: {st} {seq}: {:.1} MB, full {:.1} MB, deltas {}; built in {built:.0} s, all in {:.0} s",
@@ -250,7 +303,7 @@ fn pack_state(store: &Store, root: &Path, st: State, last: Option<&Entry>, refre
         if list.is_empty() { "none".into() } else { list.join(", ") },
         t.elapsed().as_secs_f64()
     );
-    Ok(Entry {
+    let entry = Entry {
         seq,
         built_at: normalize::deals::iso(now),
         refreshed_at: refreshed,
@@ -259,7 +312,33 @@ fn pack_state(store: &Store, root: &Path, st: State, last: Option<&Entry>, refre
         pack_sha256: sha256(&bytes),
         deltas,
         kept,
-    })
+    };
+    Ok(Packed::New(entry, bytes))
+}
+
+/// The lighter deltas from the kept files `entry` has none from yet (the ones before the last `POTHOLE_DELTAS`), to
+/// its file's `bytes`. Made after the new file is out, so they don't hold it back.
+fn old_deltas(root: &Path, st: State, entry: &Entry, bytes: &[u8], workers: u32) -> Vec<Delta> {
+    let t = std::time::Instant::now();
+    let dir = root.join(st.usps());
+    let mut out = Vec::new();
+    for &f in entry.kept.iter().filter(|f| !entry.deltas.iter().any(|d| d.from == **f)) {
+        let made = read_full(&dir, f).and_then(|reference| {
+            let d = pack::delta(&reference, bytes, old_delta_level(), workers).map_err(|e| e.to_string())?;
+            let name = format!("delta-{f}-{}.zst", entry.seq);
+            write_atomic(&dir.join(&name), &d)?;
+            Ok(Delta { from: f, file: format!("{}/{name}", st.usps()), bytes: d.len() as u64, sha256: sha256(&d) })
+        });
+        match made {
+            Ok(d) => out.push(d),
+            Err(e) => eprintln!("packd: {st}: no delta from {f}: {e}"),
+        }
+    }
+    if !out.is_empty() {
+        let list = out.iter().map(|d| format!("from {} {:.2} MB", d.from, d.bytes as f64 / 1e6)).collect::<Vec<_>>();
+        eprintln!("packd: {st} {}: older deltas {}; in {:.0} s", entry.seq, list.join(", "), t.elapsed().as_secs_f64());
+    }
+    out
 }
 
 /// Removes the state's files the index no longer names (temporary ones too).

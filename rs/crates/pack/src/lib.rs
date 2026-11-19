@@ -593,9 +593,71 @@ pub fn apply_delta(reference: &[u8], delta: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
+/// How many bytes a full download or a delta unpacks to, as its zstd frame says (packd writes the size into both).
+pub fn unpacked_size(zst: &[u8]) -> Option<u64> {
+    zstd::zstd_safe::get_frame_content_size(zst).ok().flatten()
+}
+
+/// Unpacks a full download (`reference` empty) or a delta made from `reference` straight into `out`, which is
+/// `unpacked_size` long. The phone gives a memory-mapped new file as `out`, so a state's update takes no memory of
+/// its own: `apply_delta` builds the whole file in a `Vec` first (387 MB for Michigan).
+pub fn unpack_into(reference: &[u8], zst: &[u8], out: &mut [u8]) -> Result<(), Error> {
+    use zstd::zstd_safe::{DCtx, DParameter, get_error_name};
+    let e = |code: usize| Error(get_error_name(code).to_owned());
+    let mut d = DCtx::create();
+    d.set_parameter(DParameter::WindowLogMax(31)).map_err(e)?;
+    if !reference.is_empty() {
+        d.ref_prefix(reference).map_err(e)?;
+    }
+    let n = d.decompress(out, zst).map_err(e)?;
+    if n != out.len() {
+        return Err(Error(format!("{n} bytes came out, not the {} the file says", out.len())));
+    }
+    Ok(())
+}
+
+/// Whether two state files differ only in their sequence number and build time: a refresh that changed nothing.
+/// Both are whole files as `write` gives them (the root, with those two fields, is at the end).
+pub fn same_but_header(a: &[u8], b: &[u8]) -> bool {
+    let root = std::mem::size_of::<ArchivedStateFile>();
+    if a.len() != b.len() || a.len() < root {
+        return false;
+    }
+    let at = a.len() - root;
+    let seq = at + std::mem::offset_of!(ArchivedStateFile, seq);
+    let built = at + std::mem::offset_of!(ArchivedStateFile, built_at);
+    let (first, second) = (seq.min(built), seq.max(built));
+    a[..first] == b[..first] && a[first + 8..second] == b[first + 8..second] && a[second + 8..] == b[second + 8..]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file built again with only a new number and time is the same but for its header; any other change isn't.
+    #[test]
+    fn same_but_for_the_header() {
+        let mut s = StringTable::default();
+        let mut f = StateFile { version: FORMAT_VERSION, state: 37, seq: 4, built_at: 1_000, ..Default::default() };
+        f.stores.id.push(7);
+        f.stores.name.push(s.id("Green Door"));
+        f.items.thc.push(23.5);
+        f.strings = s.finish();
+        let a = write(&f).unwrap();
+        let mut again = f.clone();
+        again.seq = 5;
+        again.built_at = 9_999_999_999;
+        let b = write(&again).unwrap();
+        assert_ne!(a, b);
+        assert!(same_but_header(&a, &b));
+        let mut changed = again.clone();
+        changed.items.thc[0] = 24.0;
+        assert!(!same_but_header(&a, &write(&changed).unwrap()));
+        let mut longer = again.clone();
+        longer.stores.id.push(8);
+        assert!(!same_but_header(&a, &write(&longer).unwrap()));
+        assert!(!same_but_header(&a, &[]));
+    }
 
     #[test]
     fn round_trip() {
@@ -630,6 +692,21 @@ mod tests {
         let d = delta(&old, &new, 19, 0).unwrap();
         assert!(d.len() < 200, "{} bytes", d.len());
         assert_eq!(apply_delta(&old, &d).unwrap(), new);
+        // Straight into a buffer of the size the delta says, as the phone does; a lighter level gives the same file.
+        assert_eq!(unpacked_size(&d), Some(new.len() as u64));
+        let mut out = vec![0u8; new.len()];
+        unpack_into(&old, &d, &mut out).unwrap();
+        assert_eq!(out, new);
+        let light = delta(&old, &new, 9, 2).unwrap();
+        out.fill(0);
+        unpack_into(&old, &light, &mut out).unwrap();
+        assert_eq!(out, new);
+        // A full file (no reference) the same way, and the wrong size is an error, not a short file.
+        let full = zstd::encode_all(&new[..], 3).unwrap();
+        out.fill(0);
+        unpack_into(&[], &full, &mut out).unwrap();
+        assert_eq!(out, new);
+        assert!(unpack_into(&old, &d, &mut vec![0u8; new.len() - 1]).is_err());
     }
 
     /// Each source's item page cut after its marker, photos after the host's last "/", and the two parts whole again.
