@@ -307,8 +307,8 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
       after a 429 or 5xx (`Net::retried`): `send` retries those up to 4 times without a word in the run log, so this
       is the only place a pace that's slightly too fast shows.
   - **Speed analysis of the whole app (2026-11-19, Joseph: "full analysis of the whole app of what would make all of
-    the search and delivery points and UI as fast and responsive as possible"). Nothing in this list is built: it's
-    the list to pick from. Search speed (format 8) is still on hold.** Measured on the x86 emulator (app 0.6.8, 15
+    the search and delivery points and UI as fast and responsive as possible"). The list as measured before
+    anything was built; Joseph then said "Build it all please" (the next note says what was built).** Measured on the x86 emulator (app 0.6.8, 15
     states) and on minime; a real arm64 phone hasn't been timed.
     - **Where a search's time goes (Tulsa 25 mi, 80,305 offers, warm):** the engine 60 to 80 ms (price walk 20 to 26,
       groups 8 to 10, facets 8 to 15, the stores 7 to 16, typical prices 4 to 12), writing the answer 18 to 36 ms,
@@ -387,6 +387,84 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
       Views, LMDB on minime are each the fast end of their job. What's left is in how they're used: don't wait on
       the network before a search, keep work off the screen's thread, build the search for speed, work out more on
       minime ahead of time (format 8, held), a push message instead of a 15-minute poll, and a CDN for downloads.
+  - **The speed list, built (2026-11-19, Joseph: "Build it all please"; packd on `pothole-fetcherd:fb5eb22`, fetcherd
+    untouched on `a659f17`; app 0.6.9 (119) on the download page). Still waiting on Joseph: the push message
+    (needs his Firebase project) and Cloudflare R2 (his Cloudflare account).** Measured on the x86 emulator and the
+    PC; a real arm64 phone still hasn't been timed.
+    - **Search engine, about 3 times faster with the same answers (`crates/search`, 160dc03).** No format change:
+      format 7 files, old apps keep working. What changed:
+      - Only the rows shown are put in order. The default sort walks the file's kept cheapest-first order and stops at
+        the last row shown (A1's early stop: possible once the counts stopped needing the order); any other sort picks
+        its first `limit` rows out (`first_k`) and sorts those. "Each product once" takes each group's first row the
+        same way. Groups are counted only for the rows shown (the old list had a slot for every group in the state).
+      - The filter counts take one pass over the rows, not eight (`Tally`); terpenes are counted by text id.
+      - Typical prices nearby are worked out after the walk, for the types and sizes of the rows shown (all of them
+        for the Deal sort).
+      - A row's price per 100 mg THC is worked out for the rows shown unless a tracker, its own sort or the Deal sort
+        reads it off every row (an edible's THC is read from its name each time). Texts are read from the file only
+        by the filters that look at them. Typed words go through the word index in one pass. A discounted price is
+        worked out once per (discount, price): a search with a discount or "deals I qualify for" set was 69 ms, now 15.
+      - The phone's (lean) rows carry the 34 fields its screens read (not the API's 58), and its store list leaves each
+        store's deals to the Deals screen (`search::store_deals`, read when that screen opens) and gives the store's
+        newest menu time (`menuFetchedMs`). That last one also fixed the map: since the lean list (11-17) a store
+        with a menu over a week old had stopped fading, because the lean list had no menu times.
+      - Checked: 582 searches (8 states' files, 2 or 3 cities each, every sort, text, filters, groups, discounts,
+        nearest, a drawn box, the whole state, full and lean) give what the build before gave, field for field
+        (`rs/target/bench`: `queries.py`, `run.sh`, `compare.py`; not in git). Times on the PC, before to after
+        (ms): Tulsa 25 mi 29.3 to 13.8, "blue dream" 20.8 to 10.4, by product name 42.6 to 13.3, with a discount 69.0
+        to 14.9, all Oklahoma 94 to 39; Detroit 138 to 26, all Michigan 486 to 85; Phoenix 93 to 17; all 582 together
+        20.3 s to 6.2 s. New tests: `lower_case_order_without_the_copies`, `the_first_rows_of_an_order`, and
+        `limits_and_lean_on_a_real_file` (with `POTHOLE_TEST_PACK`: a search cut at 60 rows is the first 60 of the
+        same search uncut, lean rows are the full rows' fields, `store_deals` is the full list's deals).
+      - Not done from the old format 8 plan, on these numbers: filter bitmaps (A2), the word FST (A3), per-store
+        medians (A4, would change the typical prices), integer columns and the 16 KB layout (A5 to A7), rows straight
+        to wire bytes (A8: turning the result into the app's bytes is 0.7 ms on the PC now, the search 12). What's
+        left of a Tulsa search is the walk of the area's prices (3 ms of 13 on the PC).
+    - **App 0.6.9 (fb5eb22):**
+      - No network before a search: `Core.stateAt` answers from the states on the phone when one's outline holds the
+        spot (`Phone::state_holding`) and asks Photon only when none does, waiting 4 s at most. A search with no
+        network now works (checked in airplane mode).
+      - Result cards are made as their rows scroll into view (`rows`' `getItem`), not all 500 before the first show.
+      - The library is built for speed (`[profile.phone] opt-level = 3`): arm64 `libpothole.so` 10.3 to 11.2 MB, the
+        arm64 download 12.6 to 13.4 MB (the 32-bit one got smaller, 11.5 to 11.4).
+      - Only the state searched last is read in when the app opens (`last_state` in the app's files folder; `warm`
+        once per file); another state starts being read in as soon as the map's area is set in it (`Core.warm`, op
+        22, from `showArea`), so its first search rarely waits on storage.
+      - While a screen is open the app asks for newer state files every minute (`PotHoleApp`, `Updates.whileOpen`;
+        first 10 s after opening). Seen in logcat on the emulator: a check every 60 s, 10 ms each when nothing is new.
+        The background job stays at 15 min. Settings' "Last updated" and "Next update" lines are read when that screen
+        opens and don't follow these checks while it stays open.
+      - A state's update is unpacked straight into its new file through a memory map (`pack::unpack_into`, zstd's
+        one-shot decoder with the old file as its prefix), so it takes no memory of its own; the size comes from the
+        index's `packBytes`. A delta that doesn't apply falls back to the whole file. Seen on the emulator: Arizona
+        #27 to #28 by a 0.7 MB delta, Oklahoma #105 to #106 on its own.
+      - Emulator, 0.6.8 then 0.6.9, same session: opening the app 910 to 1,620 ms (median about 1,500) down to 550 to
+        800 (about 610); a warm Tulsa search "in all" 75 to 131 ms down to 31 to 53; the results frame 180 to 240 ms
+        down to about 50 (no frame stands out any more), and nothing waits on Photon before it (0.6.8's results were
+        on screen 410 to 490 ms after the tap when Photon was quick). First search in a state not searched last, with
+        the map's area set a few seconds before: Portland 55 ms, Boston 29, Denver 35, Detroit 455 (387 MB still
+        being read in; all four were 0.8 to 1.6 s before `Core.warm`).
+    - **packd (2acac83):**
+      - A refresh that changed nothing makes no new file (`pack::same_but_header`: the same bytes but for the number
+        and the build time). The log says "the refresh changed nothing since N; no new file". Kept in memory, so
+        after a restart such a state is built once more and found the same.
+      - The 10 files before the last 2 also get a delta, at level 9, after the new file is out (`POTHOLE_OLD_DELTAS`,
+        `POTHOLE_OLD_DELTA_LEVEL`; the index is written a second time with them). Each state now keeps up to 12 old
+        full files (about 4.4 GB for all 40 once they've built up; 218 GB free). Live: "OK 106: older deltas from 103
+        1.77 MB; in 1 s", "AZ 28: older deltas from 25 1.79 MB; in 1 s". The lists grow by one a file until 12.
+    - **Tests:** minime, with Oklahoma's live file: store, packd, fetcherd, net, search, pack, normalize, pothole-cli
+      and ffi pass, but for `ffi`'s `trackers_on_a_real_file`, which fails the same way on the commit before this
+      work ("every store fell": the first store is +2.2% with today's file; the test takes yesterday's prices from
+      history and one store's really rose). Not looked into further. On minime the test and deploy builds share
+      `pothole-rs-target`: after building an older checkout there, touch the sources (`find crates bins -name "*.rs"
+      -exec touch {} +`) or cargo keeps the older crates.
+    - **Building on Windows:** `rs\cargo-win.cmd` by its full path (`cmd /c "D:\Projects\potHole\rs\cargo-win.cmd test
+      --release -p ffi"`); plain `cargo` builds search, pack and normalize but not `net`'s BoringSSL. With
+      `POTHOLE_TEST_PACK` set to a `full-N.pack.zst` the real-file tests run on the PC too.
+    - **History:** main's last 85 commits were rewritten during this work (not by this session) to take a
+      Co-Authored-By trailer off one commit; the tag `backup-before-trailer-strip` is the old tip (18e9789). The
+      commit ids in the notes above from before that (a659f17, df382c3, 3837464 and earlier) are the old ones; the
+      image tags on minime keep those names.
   - **Random cities, round 2:** Columbus, Philadelphia, Miami, Portland OR, Baltimore (fixes above).
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
