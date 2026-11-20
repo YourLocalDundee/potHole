@@ -208,7 +208,8 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
   tile fetch, `Core.useLocalRoads`, `route::set_local`). APKs: arm64 13.38 to 10.26 MB, 32-bit 11.39 to 8.42 MB.
   - Drive times, drive-time areas and trip routes now come from the public server only (`Router::new(&[])` in
     ffi/roads.rs): minime's /valhalla answers 502 with its Valhalla stopped, which cost a request each minute. With
-    no signal a drive-time area is still a circle. Checked in airplane mode on the emulator.
+    no signal a drive-time area is still a circle, and drive times and route plans say they need a connection (`roads::plain`, trip_plan.rs)
+    instead of the client error; checked in airplane mode on the emulator.
   - The home area stays (deals, widget, morning notice, demand refreshes, the state offered first): HomeArea.kt,
     same "roads" preferences so a set home stays set. Tiles an older version downloaded (files/roads) are deleted on
     first open (`HomeArea.dropOldRoads`); checked on the emulator with planted files.
