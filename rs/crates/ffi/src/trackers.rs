@@ -594,6 +594,7 @@ mod tests {
         assert!(area.days.len() > 1, "its past days come from the price history");
         let flower = area.days.last().unwrap().lines.iter().find(|l| l.category == "Flower").unwrap();
         assert!(flower.listed > 100 && flower.typical > 1.0 && flower.cheapest <= flower.typical);
+        let flower_today = flower.typical;
         assert!(!area.latest_stores.is_empty());
 
         // A product (the first Flower item in the area) and a brand, over the whole state.
@@ -625,6 +626,7 @@ mod tests {
         let t0 = &mut phone.trackers.list[0];
         t0.baseline_day = today - 1;
         let yesterday = t0.days.iter().find(|d| d.day == today - 1).cloned().unwrap();
+        let flower_yesterday = yesterday.lines.iter().find(|l| l.category == "Flower").map(|l| l.typical);
         // Yesterday's stores as the baseline's.
         t0.baseline_stores = t0.latest_stores.clone();
         assert!(!yesterday.lines.is_empty());
@@ -647,15 +649,27 @@ mod tests {
             }
             eprintln!("  {cat}: {now:.2}{unit} (was {then:.2}), {change:+.1}%, cheapest {cheapest:.2}, {listed} offers, {points} days");
             if cat == "Flower" {
-                // Yesterday's prices from history are today's file's, before the cut.
-                assert!((change + 10.0).abs() < 1.5, "flower down about 10%: {change}");
+                // Now is today's file less 10%; then is yesterday's line, from the price history (which moves day to
+                // day on a real file, so the change is measured against it, not taken to be 10%).
+                assert!((now / (flower_today * 0.9) - 1.0).abs() < 0.02, "flower now {now}, today before the cut {flower_today}");
+                let then_was = flower_yesterday.expect("a flower line yesterday");
+                assert!((then - then_was).abs() < 0.01, "flower then {then}, yesterday {then_was}");
+                assert!((change - (now / then - 1.0) * 100.0).abs() < 0.1, "the change is now against then: {change}");
             }
         }
         let stores = a.u32().unwrap();
         assert!(stores > 0);
-        let (sid, sname, _city, schange) = (a.u32().unwrap(), a.text().unwrap().to_owned(), a.text().unwrap().to_owned(), a.f64().unwrap());
-        eprintln!("{stores} stores; first {sid} {sname} {schange:+.1}%");
-        assert!(schange < -5.0, "every store fell");
+        // Every price fell 10%, so nearly every store does. Not all: an item cut below the area request's $1 floor
+        // leaves the count, which can lift a store's median (a store of mostly ~$1 gear came out +2.2%).
+        let mut fell = 0;
+        for n in 0..stores {
+            let (sid, sname, _city, schange, _offers) = (a.u32().unwrap(), a.text().unwrap().to_owned(), a.text().unwrap().to_owned(), a.f64().unwrap(), a.u32().unwrap());
+            if n == 0 {
+                eprintln!("{stores} stores; the biggest rise {sid} {sname} {schange:+.1}%");
+            }
+            fell += u32::from(schange < -5.0);
+        }
+        assert!(fell * 10 >= stores * 9, "{fell} of {stores} stores fell");
 
         let items = phone.trackers(&Out::default().u8(7).u32(id).u32(0).text("Flower").finish()).unwrap();
         let mut it = In::new(&items).skip_ok();
