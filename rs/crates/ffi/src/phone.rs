@@ -35,7 +35,7 @@ impl Kept {
 /// list and adding to the cart.
 pub(crate) struct Last {
     pub(crate) state: State,
-    pub(crate) result: Value,
+    pub(crate) result: search::Lean,
 }
 
 pub struct Phone {
@@ -171,8 +171,8 @@ impl Phone {
 
     /// The middle of the last search's area (its first centre).
     pub(crate) fn centre(&self) -> Option<(f64, f64)> {
-        let c = &self.last.as_ref()?.result["centers"][0];
-        Some((c["lat"].as_f64()?, c["lon"].as_f64()?))
+        let (lon, lat) = *self.last.as_ref()?.result.centers.first()?;
+        (lat.is_finite() && lon.is_finite()).then_some((lat, lon))
     }
 
     /// Takes in a downloaded state file (zstd-compressed or not): checks it, then keeps it under its state's name,
@@ -248,7 +248,7 @@ impl Phone {
     pub(crate) fn state_holding(&self, request: &[u8]) -> Result<Option<State>, String> {
         let mut r = In::new(request);
         let (lat, lon) = (r.f64()?, r.f64()?);
-        Ok(self.states.iter().find(|k| outline_of(k).contains(lon, lat)).map(|k| warm(Arc::clone(k)).state))
+        Ok(self.states.iter().find(|k| search::state_holds(k.file(), lon, lat)).map(|k| warm(Arc::clone(k)).state))
     }
 
     /// Reads a search request and gets it ready to run: its state's file, the query with the phone's settings (which
@@ -283,7 +283,7 @@ impl Phone {
             self.states.iter().find(|k| k.state.usps().eq_ignore_ascii_case(state)).ok_or_else(|| format!("{state} isn't downloaded"))?
         } else {
             // No state named: the one the spot is in (a search in Phoenix searches Arizona, not the first state kept).
-            let inside = at.and_then(|[lon, lat]| self.states.iter().find(|k| outline_of(k).contains(lon, lat)));
+            let inside = at.and_then(|[lon, lat]| self.states.iter().find(|k| search::state_holds(k.file(), lon, lat)));
             // The whole state with none named (a brand page): the last search's state.
             let last = self.last.as_ref().and_then(|l| self.states.iter().find(|k| k.state == l.state));
             inside.or(if mode == 2 { last } else { None }).or_else(|| self.states.first()).ok_or("No state is downloaded yet")?
@@ -373,7 +373,7 @@ pub struct Prepared {
 /// A search's result (`Prepared::run`).
 pub struct Found {
     pub(crate) state: State,
-    pub(crate) result: Value,
+    pub(crate) result: search::Lean,
     ms: f64,
     square_miles: f64,
 }
@@ -382,9 +382,9 @@ impl Prepared {
     /// Runs the search, asking the routing server for drive-time areas and drive minutes when it wants them.
     pub fn run(&self) -> Result<Found, String> {
         let started = Instant::now();
-        let mut result = search::search_with(self.kept.file(), &self.query, now_ms(), Some(&crate::roads::PhoneRoads)).map_err(|e| e.0)?;
+        let mut result = search::search_lean(self.kept.file(), &self.query, now_ms(), Some(&crate::roads::PhoneRoads)).map_err(|e| e.0)?;
         let ms = started.elapsed().as_secs_f64() * 1000.0;
-        mark_limits(&mut result, self.kept.file(), self.query.filters.product_types.as_deref().unwrap_or(&[]));
+        mark_limits(&mut result.facets, self.kept.file(), self.query.filters.product_types.as_deref().unwrap_or(&[]));
         Ok(Found { state: self.kept.state, result, ms, square_miles: self.square_miles })
     }
 
@@ -398,7 +398,7 @@ impl Prepared {
 /// The size choices over the state's purchase limit for the chosen type, labeled ("over the limit", or "over the
 /// recreational limit" when medical buyers may buy more). Joseph: "the limits for concentrate to show up under my
 /// sizes. Per state". Nothing is hidden: the sizes are shown and marked, as he chose for limits on 2026-10-17.
-fn mark_limits(result: &mut Value, f: &pack::ArchivedStateFile, types: &[String]) {
+fn mark_limits(facets: &mut Value, f: &pack::ArchivedStateFile, types: &[String]) {
     let [ty] = types else { return };
     let Some(ty) = model::ProductType::from_text(ty) else { return };
     let st = model::State::from_code(f.state).map_or("", model::State::usps);
@@ -419,7 +419,7 @@ fn mark_limits(result: &mut Value, f: &pack::ArchivedStateFile, types: &[String]
     if caps.is_empty() {
         return;
     }
-    let Some(list) = result["facets"]["sizesG"].as_array_mut() else { return };
+    let Some(list) = facets["sizesG"].as_array_mut() else { return };
     for x in list {
         let Some(g) = x["value"].as_str().and_then(|v| v.parse::<f64>().ok()) else { continue };
         let over: Vec<model::License> = caps.iter().filter(|(_, c)| g > *c + 1e-9).map(|(l, _)| *l).collect();
@@ -435,76 +435,64 @@ fn mark_limits(result: &mut Value, f: &pack::ArchivedStateFile, types: &[String]
 }
 
 /// A search's answer for the screen (see `Phone::search`).
-fn answer(result: &Value, took: f64, square_miles: f64) -> Vec<u8> {
-    {
-        let items = result["items"].as_array().map_or(&[][..], Vec::as_slice);
-        let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_owned();
-        let num = |v: &serde_json::Value| v.as_f64().unwrap_or(f64::NAN);
-        let mut o = Out::ok();
-        o.u32(result["total"]["offers"].as_u64().unwrap_or(0) as u32)
-            .u32(result["total"]["stores"].as_u64().unwrap_or(0) as u32)
-            .f64(took)
-            .f64(square_miles)
-            .u32(items.len() as u32);
-        for it in items {
-            o.text(&text(&it["name"])).text(&text(&it["brand"])).text(&text(&it["storeName"])).text(&text(&it["city"]));
-            o.f64(num(&it["weightG"])).text(&text(&it["label"])).f64(num(&it["price"])).f64(num(&it["effPrice"]));
-            o.f64(num(&it["effPricePerG"])).f64(num(&it["miles"])).text(&text(&it["source"]));
-            o.u32(it["groupOffers"].as_u64().unwrap_or(0) as u32).u32(it["groupStores"].as_u64().unwrap_or(0) as u32);
-            let joined = |v: &serde_json::Value| v.as_array().map_or(String::new(), |a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; "));
-            o.i64(it["id"].as_i64().unwrap_or(0)).u32(it["tier"].as_u64().unwrap_or(0) as u32).u32(it["storeId"].as_u64().unwrap_or(0) as u32);
-            o.f64(num(&it["originalPrice"])).f64(num(&it["afterTax"])).f64(num(&it["typicalPricePerG"])).f64(num(&it["confidence"]));
-            o.text(&text(&it["licenseType"])).f64(num(&it["thc"])).text(&text(&it["thcUnit"])).i64(it["stock"].as_i64().unwrap_or(-1));
-            // Notes about which sources list the store ("listed as ... (leafly)") stay off the phone (Joseph, 2026-11-07).
-            let notes: Vec<&str> = it["confidenceNotes"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).filter(|n| !n.starts_with("listed as")).collect();
-            o.text(&joined(&it["dealReasons"])).text(&notes.join("; ")).f64(num(&it["driveMin"]));
-            // Edibles, drinks and the like: the type, the package's THC in mg, and price per 100 mg (also typical nearby).
-            o.text(&text(&it["productType"])).f64(num(&it["thcMg"])).f64(num(&it["effPricePer100mgThc"])).f64(num(&it["typicalPricePer100mg"]));
-        }
-        // Pins coloured by each store's cheapest matching price per gram, green to red (`priceColor`).
-        let stores = result["stores"].as_array().map_or(&[][..], Vec::as_slice);
-        let best: Vec<f64> = stores.iter().filter_map(|x| x["bestPricePerG"].as_f64()).collect();
-        let (lo, hi) = (best.iter().copied().fold(f64::INFINITY, f64::min), best.iter().copied().fold(f64::NEG_INFINITY, f64::max));
-        o.u32(stores.len() as u32);
-        for x in stores {
-            let matches = x["matches"].as_u64().unwrap_or(0) as u32;
-            let ppg = x["bestPricePerG"].as_f64();
-            let colour = if matches > 0 { price_colour(ppg, lo, hi) } else { GREY };
-            let mut label = ppg.map_or(String::new(), |v| format!("${v:.2}/g"));
-            // A store whose newest menu is over a week old fades on the map and says how old (its prices may be gone).
-            // The phone's search gives the newest fetch itself (`menuFetchedMs`); the full list gives each source's.
-            let newest = x["menuFetchedMs"].as_i64().or_else(|| {
-                x["sources"].as_array().into_iter().flatten()
-                    .filter_map(|l| l["menuFetchedAt"].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok()).map(|t| t.as_millisecond()))
-                    .max()
-            });
-            let days = newest.map(|t| (crate::screens::now_ms() - t) as f64 / 86_400_000.0);
-            let colour = match days {
-                Some(d) if d > 7.0 => {
-                    label = format!("{label}{}menu {d:.0} d old", if label.is_empty() { "" } else { " · " });
-                    (colour & 0x00FF_FFFF) | 0x5500_0000
-                }
-                _ => colour,
-            };
-            o.u32(x["id"].as_u64().unwrap_or(0) as u32);
-            o.f64(num(&x["lat"])).f64(num(&x["lon"])).text(&text(&x["name"])).u32(matches).u32(colour).text(&label);
-        }
-        let facets = result["facets"].as_object().cloned().unwrap_or_default();
-        o.u32(facets.len() as u32);
-        for (name, list) in &facets {
-            let list = list.as_array().map_or(&[][..], Vec::as_slice);
-            o.text(name).u32(list.len() as u32);
-            for f in list {
-                o.text(&text(&f["value"])).u32(f["count"].as_u64().unwrap_or(0) as u32).text(&text(&f["label"]));
-            }
-        }
-        let warnings = result["warnings"].as_array().map_or(&[][..], Vec::as_slice);
-        o.u32(warnings.len() as u32);
-        for w in warnings {
-            o.text(&text(w));
-        }
-        o.finish()
+fn answer(result: &search::Lean, took: f64, square_miles: f64) -> Vec<u8> {
+    // A number that isn't one goes as NaN, the screen's "none" (the search's JSON has null for those).
+    let num = |v: Option<f64>| v.filter(|x| x.is_finite()).unwrap_or(f64::NAN);
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or("").to_owned();
+    let mut o = Out::ok();
+    o.u32(result.offers as u32).u32(result.stores_matched as u32).f64(took).f64(square_miles).u32(result.rows.len() as u32);
+    for it in &result.rows {
+        o.text(&it.name).text(it.brand.as_deref().unwrap_or("")).text(&it.store_name).text(it.city.as_deref().unwrap_or(""));
+        o.f64(num(it.weight_g)).text(it.label.as_deref().unwrap_or("")).f64(num(Some(it.price))).f64(num(Some(it.eff)));
+        o.f64(num(it.eff_ppg)).f64(num(Some(it.miles))).text(it.source);
+        o.u32(it.group_offers as u32).u32(it.group_stores as u32);
+        o.i64(i64::try_from(it.id).unwrap_or(0)).u32(u32::from(it.tier)).u32(it.store_id);
+        o.f64(num(it.original)).f64(num(Some(it.after_tax))).f64(num(it.typical_ppg)).f64(num(Some(it.confidence)));
+        o.text(it.license.unwrap_or("")).f64(num(it.thc)).text(it.thc_unit.unwrap_or("")).i64(it.stock.map_or(-1, i64::from));
+        // Notes about which sources list the store ("listed as ... (leafly)") stay off the phone (Joseph, 2026-11-07).
+        let notes: Vec<&str> = it.notes.iter().map(String::as_str).filter(|n| !n.starts_with("listed as")).collect();
+        o.text(&it.reasons.join("; ")).text(&notes.join("; ")).f64(num(it.drive_min));
+        // Edibles, drinks and the like: the type, the package's THC in mg, and price per 100 mg (also typical nearby).
+        o.text(it.product_type.unwrap_or("")).f64(num(it.thc_mg)).f64(num(it.eff_per100)).f64(num(it.typical_per100));
     }
+    // Pins coloured by each store's cheapest matching price per gram, green to red (`priceColor`).
+    let best_of = |x: &search::LeanStore| x.best_ppg.filter(|v| v.is_finite());
+    let best: Vec<f64> = result.stores.iter().filter_map(best_of).collect();
+    let (lo, hi) = (best.iter().copied().fold(f64::INFINITY, f64::min), best.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+    let now = crate::screens::now_ms();
+    o.u32(result.stores.len() as u32);
+    for x in &result.stores {
+        let matches = x.matches as u32;
+        let ppg = best_of(x);
+        let colour = if matches > 0 { price_colour(ppg, lo, hi) } else { GREY };
+        let mut label = ppg.map_or(String::new(), |v| format!("${v:.2}/g"));
+        // A store whose newest menu is over a week old fades on the map and says how old (its prices may be gone).
+        let days = x.menu_fetched_ms.map(|t| (now - t) as f64 / 86_400_000.0);
+        let colour = match days {
+            Some(d) if d > 7.0 => {
+                label = format!("{label}{}menu {d:.0} d old", if label.is_empty() { "" } else { " \u{b7} " });
+                (colour & 0x00FF_FFFF) | 0x5500_0000
+            }
+            _ => colour,
+        };
+        o.u32(x.id);
+        o.f64(num(Some(x.lat))).f64(num(Some(x.lon))).text(&x.name).u32(matches).u32(colour).text(&label);
+    }
+    let none = serde_json::Map::new();
+    let facets = result.facets.as_object().unwrap_or(&none);
+    o.u32(facets.len() as u32);
+    for (name, list) in facets {
+        let list = list.as_array().map_or(&[][..], Vec::as_slice);
+        o.text(name).u32(list.len() as u32);
+        for f in list {
+            o.text(&text(&f["value"])).u32(f["count"].as_u64().unwrap_or(0) as u32).text(&text(&f["label"]));
+        }
+    }
+    o.u32(result.warnings.len() as u32);
+    for w in &result.warnings {
+        o.text(w);
+    }
+    o.finish()
 }
 
 /// A pin with no price per gram.
@@ -648,7 +636,7 @@ mod tests {
         let mut req = Out::default();
         req.text("").u8(0).f64(36.8745).f64(-94.8775).f64(0.0).u32(0).u8(0).u32(2000).text("").text("drive").u32(0);
         req.f64(20.0).u8(1);
-        let result = phone.prepare(&req.finish(), None).unwrap().run().unwrap().result;
+        let result = phone.prepare(&req.finish(), None).unwrap().run().unwrap().result.json();
         let items = result["items"].as_array().unwrap();
         let stores = result["stores"].as_array().unwrap();
         eprintln!("{} offers at {} stores; warnings {}", result["total"]["offers"], stores.len(), result["warnings"]);

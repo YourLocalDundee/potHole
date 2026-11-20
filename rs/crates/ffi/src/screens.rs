@@ -262,19 +262,17 @@ impl Phone {
         let kinds: Vec<String> = (0..r.u32()?).map(|_| r.text().map(str::to_owned)).collect::<Result<_, _>>()?;
         let no_cards = r.u8()? == 1;
         let last = self.last.as_ref().ok_or("Search first: the deals are the searched stores'")?;
-        let stores = last.result["stores"].as_array().map_or(&[][..], Vec::as_slice);
+        let stores = &last.result.stores;
         // Each searched store's deals, read from its state's file now: the search's own list leaves them out, since
         // only this screen reads them (`search::store_deals`).
         let now = now_ms();
         let file = self.file().ok_or("No state is downloaded yet")?;
         let row_of: std::collections::HashMap<u32, usize> = (0..file.stores.id.len()).map(|i| (file.stores.id[i].to_native(), i)).collect();
-        let deals_of: Vec<(&Value, Vec<Value>)> = stores
-            .iter()
-            .map(|s| (s, s["id"].as_u64().and_then(|id| row_of.get(&(id as u32))).map_or_else(Vec::new, |row| search::store_deals(file, *row, now))))
-            .collect();
+        let deals_of: Vec<(&search::LeanStore, Vec<Value>)> =
+            stores.iter().map(|s| (s, row_of.get(&s.id).map_or_else(Vec::new, |row| search::store_deals(file, *row, now)))).collect();
         let total: usize = deals_of.iter().map(|(_, d)| d.len()).sum();
         let with_deals = deals_of.iter().filter(|(_, d)| !d.is_empty()).count();
-        let mut rows: Vec<(&Value, &Value)> = deals_of
+        let mut rows: Vec<(&search::LeanStore, &Value)> = deals_of
             .iter()
             .flat_map(|(s, deals)| deals.iter().map(move |d| (*s, d)))
             .filter(|(_, d)| kinds.is_empty() || d["kind"].as_str().is_some_and(|k| kinds.iter().any(|x| x == k)))
@@ -284,9 +282,8 @@ impl Phone {
                 words.iter().all(|w| t.contains(w.as_str()))
             })
             .collect();
-        let miles = |s: &Value| s["miles"].as_f64().unwrap_or(f64::INFINITY);
-        let name = |s: &Value| s["name"].as_str().unwrap_or("").to_owned();
-        rows.sort_by(|a, b| (miles(a.0) * 2.0).total_cmp(&(miles(b.0) * 2.0)).then_with(|| name(a.0).cmp(&name(b.0))));
+        let miles = |s: &search::LeanStore| if s.miles.is_finite() { s.miles } else { f64::INFINITY };
+        rows.sort_by(|a, b| (miles(a.0) * 2.0).total_cmp(&(miles(b.0) * 2.0)).then_with(|| a.0.name.cmp(&b.0.name)));
         let mut o = Out::ok();
         o.u32(total as u32).u32(with_deals as u32).u32(rows.len() as u32);
         for (s, d) in rows {
@@ -303,7 +300,7 @@ impl Phone {
                 .filter_map(|e| e.as_str())
                 .map(|e| Eligibility::from_text(e).map_or_else(|| e.to_owned(), |x| eligibility_label(x).to_owned()))
                 .collect();
-            o.text(&name(s)).text(&t(&s["city"])).f64(miles(s)).f64(s["lat"].as_f64().unwrap_or(f64::NAN)).f64(s["lon"].as_f64().unwrap_or(f64::NAN));
+            o.text(&s.name).text(s.city.as_deref().unwrap_or("")).f64(miles(s)).f64(s.lat).f64(s.lon);
             o.text(&t(&d["title"])).text(d["kind"].as_str().map_or("", kind_label)).text(if more.is_empty() { &label } else { "" });
             o.text(&more).text(&who.join(", ")).text(&when(d, ends, now)).text(&ending_soon(ends, &source, now));
             o.text(source_name(&source));
@@ -681,24 +678,24 @@ impl Phone {
     fn cart_line(&self, id: i64, tier: u32) -> Result<CartLine, String> {
         let st = self.last.as_ref().map(|l| l.state).or_else(|| self.first_state()).map_or("", State::usps).to_owned();
         if let Some(last) = &self.last {
-            let items = last.result["items"].as_array().map_or(&[][..], Vec::as_slice);
-            if let Some(it) = items.iter().find(|i| i["id"].as_i64() == Some(id) && i["tier"].as_u64() == Some(u64::from(tier))) {
-                let t = |k: &str| it[k].as_str().unwrap_or("").to_owned();
-                let store_id = it["storeId"].as_u64().unwrap_or(0) as u32;
-                let store = last.result["stores"].as_array().into_iter().flatten().find(|s| s["id"].as_u64() == Some(u64::from(store_id)));
-                let w = it["weightG"].as_f64();
-                let size = if t("label").is_empty() { w.map_or(String::new(), |w| format!("{} g", normalize::js::num_text(w))) } else { t("label") };
+            if let Some(it) = last.result.rows.iter().find(|i| i.id as i64 == id && u32::from(i.tier) == tier) {
+                // A number that isn't one counts as none, as the search's JSON has it.
+                let num = |v: Option<f64>| v.filter(|x| x.is_finite());
+                let store = last.result.stores.iter().find(|s| s.id == it.store_id);
+                let w = num(it.weight_g);
+                let label = it.label.clone().unwrap_or_default();
+                let size = if label.is_empty() { w.map_or(String::new(), |w| format!("{} g", normalize::js::num_text(w))) } else { label };
                 // For the bill, as the results table adds them (`ResultsTable`).
-                let typical = it["typicalPricePerG"].as_f64().zip(w.filter(|w| *w != 0.0)).map(|(p, w)| trip::bill::cents(p * w));
+                let typical = num(it.typical_ppg).zip(w.filter(|w| *w != 0.0)).map(|(p, w)| trip::bill::cents(p * w));
                 return Ok(CartLine {
-                    item_id: id, tier, store_id, store: t("storeName"), city: t("city"), state: st,
-                    lat: store.and_then(|s| s["lat"].as_f64()).unwrap_or(f64::NAN), lon: store.and_then(|s| s["lon"].as_f64()).unwrap_or(f64::NAN),
-                    name: t("name"), size, weight_g: w,
-                    thc_mg: (it["thcUnit"].as_str() == Some("mg")).then(|| it["thc"].as_f64()).flatten(),
-                    product_type: it["productType"].as_str().map(str::to_owned), license: it["licenseType"].as_str().map(str::to_owned),
-                    price: it["effPrice"].as_f64().unwrap_or(0.0), after_tax: it["afterTax"].as_f64(), done: false,
-                    original_price: if it["onSale"].as_bool() == Some(true) { it["originalPrice"].as_f64() } else { None },
-                    tax_rate: it["taxRate"].as_f64(), tax_included: it["taxIncluded"].as_bool().unwrap_or(false), typical_price: typical,
+                    item_id: id, tier, store_id: it.store_id, store: it.store_name.clone(), city: it.city.clone().unwrap_or_default(), state: st,
+                    lat: store.and_then(|s| num(Some(s.lat))).unwrap_or(f64::NAN), lon: store.and_then(|s| num(Some(s.lon))).unwrap_or(f64::NAN),
+                    name: it.name.clone(), size, weight_g: w,
+                    thc_mg: (it.thc_unit == Some("mg")).then(|| num(it.thc)).flatten(),
+                    product_type: it.product_type.map(str::to_owned), license: it.license.map(str::to_owned),
+                    price: num(Some(it.eff)).unwrap_or(0.0), after_tax: num(Some(it.after_tax)), done: false,
+                    original_price: if it.on_sale == Some(true) { num(it.original) } else { None },
+                    tax_rate: num(Some(it.tax_rate)), tax_included: it.tax_included, typical_price: typical,
                 });
             }
         }
@@ -975,7 +972,7 @@ impl Phone {
 /// Runs saved searches got ready by `Phone::saved_runs`, with no lock held: each one's result by its id (one that
 /// fails is left out).
 pub fn ran(runs: Vec<(u32, Prepared)>) -> HashMap<u32, Value> {
-    runs.into_iter().filter_map(|(id, p)| Some((id, p.run().ok()?.result))).collect()
+    runs.into_iter().filter_map(|(id, p)| Some((id, p.run().ok()?.result.json()))).collect()
 }
 
 fn eligibility_label(e: Eligibility) -> &'static str {

@@ -597,7 +597,7 @@ mod tests {
         assert!(!area.latest_stores.is_empty());
 
         // A product (the first Flower item in the area) and a brand, over the whole state.
-        let item = phone.prepare(&req, Some(("price_per_g", 1, false))).unwrap().run().unwrap().result["items"][0]["id"].as_i64().unwrap();
+        let item = phone.prepare(&req, Some(("price_per_g", 1, false))).unwrap().run().unwrap().result.rows[0].id as i64;
         phone.trackers(&Out::default().u8(2).text("").u8(2).i64(item).u32(0).finish()).unwrap();
         phone.trackers(&Out::default().u8(2).text("Kind Love").u8(3).text("Kind Love").u32(1).text("Flower").finish()).unwrap();
         assert_eq!(phone.trackers.list.len(), 3);
