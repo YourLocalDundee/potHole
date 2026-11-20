@@ -155,6 +155,23 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
   `normalize::weights::pre_roll_pack_size` takes the name's pack ("pack in name") or leaves the size out with a
   note in the flags, at save and at packing. After both: all 40 files checked, 0 repeats, 0 packs over 5 g a
   pre-roll. The phone's own refresh uses the same packing: the next app build carries it.
+- **Sizes from names are read again at every build (33efe49), and two readings fixed; a placeholder size dropped
+  (a5d5001). Engines on `pothole-fetcherd:a5d5001`, every state rebuilt.** A fix to how sizes are read from names only
+  reached a store when its menu changed (an unchanged menu isn't saved again): Michigan, Mississippi and California
+  still had 1,306 "7pk | 3.5g" names at 7 × 3.5 g from before the 11-17 fix. `save::name_size_now` re-reads a
+  "parsed from name" or "multipack in name (N × p g)" size with today's code when a state file is built, so
+  `repack-all` brings every state up to date after a reading fix. Fixed readings: "Cones 1-1/4\"" and "1 1/4th"
+  were a quarter ounce (rolling papers at $0.43/g topped pre-roll sorts: 2,336 rows in MI, 963 in MS, 574 in MN);
+  the "$40 oz" price rule took the $ in "Canna Whoop A$$ 3.5g" for a price (0.5 g). Weedmaps' "specials" posted as
+  products carry 999.999 g (206 rows in CA at $0.00/g): no size now. Still cheap per gram and left alone: store-given
+  sizes on bulk shake (MI "Simply Shake 70G" $9) and non-flower filed as flower (drinks, plant food in MT/NM): the
+  size is the store's, and the categories need their own look.
+- **Sizes a thousand times the name's (36a82c7; engines on `pothole-fetcherd:36a82c7`, every state rebuilt):**
+  Leafly lists 1 g cartridges as "1000 grams" variants and Weedmaps has "1000 g" tiers on 1 g joints and 2 g
+  disposables ($0.03/g at the top of CA's and OK's vape sorts); such a size takes the name's ("parsed from name").
+  A kilo or more of a vape, concentrate or pre-roll has no size ("FSO - 1000 g" for $25). All of these checks live
+  in `save::fix_sizes` (save and build). The app's own refresh builds with the same code, so the next app build
+  carries them; 0.6.11 has the repeat fix only.
 - **`trackers_on_a_real_file` passes again** (5db3cce): it assumed yesterday's history price equals today's and that
   every store falls with a 10% cut; on a live file prices move overnight and a store of ~$1 gear rose (items cut
   under the $1 floor leave the median). It now checks the figures' meaning. All ffi, search and pack tests pass with
