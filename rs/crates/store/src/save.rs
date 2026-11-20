@@ -732,15 +732,24 @@ pub fn name_size_now(source: &str, name: &str, price: f64, weight_g: Option<f64>
     differs(now).then_some((now, now_source))
 }
 
-/// `normalize::weights::pre_roll_pack_size` on an item's prices: a size that can't be is put right from the name's pack
-/// (or left out, with no price per gram). Gives each changed tier, the note for its flags, and whether the size came
-/// from the name.
+/// Weedmaps' placeholder size: its "specials" posted as products ("FTP SPECIAL", "FIRST 3 VISITS", $1 each) carry
+/// 999.999 g as their compliance weight, which made them $0.00/g at the top of California's flower (2026-11-20).
+const PLACEHOLDER_G: f64 = 999.999;
+
+/// `normalize::weights::pre_roll_pack_size` on an item's prices, and Weedmaps' placeholder size (`PLACEHOLDER_G`): a
+/// size that can't be is put right from the name's pack, or left out (no price per gram). Gives each changed tier, the
+/// note for its flags, and whether the size came from the name.
 pub fn fix_pre_roll_packs(product_type: Option<model::ProductType>, name: &str, prices: &mut [Price]) -> Vec<(u8, String, bool)> {
     let Some(ty) = product_type else { return vec![] };
     let mut changed = Vec::new();
     for p in prices.iter_mut() {
         let Some(w) = p.weight_g else { continue };
-        if let Some((size, note)) = normalize::weights::pre_roll_pack_size(ty.text(), name, w) {
+        let fix = if (w - PLACEHOLDER_G).abs() < 0.0005 {
+            Some((None, "size listed as 999.999 g, a placeholder".to_owned()))
+        } else {
+            normalize::weights::pre_roll_pack_size(ty.text(), name, w)
+        };
+        if let Some((size, note)) = fix {
             p.weight_g = size;
             p.price_per_g = normalize::weights::price_per_gram(Some(p.price), size, ty.text());
             changed.push((p.tier, note, size.is_some()));
@@ -837,6 +846,17 @@ mod tests {
 
     fn candidate(name: &str, address: &str, city: &str, phone: Option<&str>, miles: f64) -> Candidate {
         Candidate { id: 1, name: name.into(), address: Some(address.into()), city: Some(city.into()), phone: phone.map(Into::into), miles, sources: vec![Source::Weedmaps] }
+    }
+
+    #[test]
+    fn a_placeholder_size_is_no_size() {
+        let mut ps = vec![Price {
+            tier: 1, price: 1.0, original_price: None, on_sale: None, label: None, weight_g: Some(999.999), weight_source: None,
+            price_per_g: Some(0.0), price_per_100mg_thc: None, flags: vec![], auto_flags: vec![], stock: None,
+        }];
+        let fixed = fix_pre_roll_packs(Some(model::ProductType::Flower), "FTP SPECIAL", &mut ps);
+        assert_eq!((ps[0].weight_g, ps[0].price_per_g), (None, None));
+        assert_eq!(fixed, [(1, "size listed as 999.999 g, a placeholder".to_owned(), false)]);
     }
 
     #[test]
