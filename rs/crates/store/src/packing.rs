@@ -396,6 +396,8 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
         }
     }
     spent[0] = since(started);
+    // The few size-source texts, read once.
+    let mut source_texts: HashMap<StrId, String> = HashMap::new();
     for id in ids {
         let Some(s) = v.store(id)? else { continue };
         let row = f.stores.id.len() as u32;
@@ -589,6 +591,24 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             let mut prices = v.prices_of(&key)?;
             prices.sort_by_key(|p| p.tier);
             crate::save::drop_repeated_sizes(&mut prices);
+            // Sizes from the name, read as today (`save::name_size_now`): each tier changed, with its source now.
+            let mut sources_now: Vec<(u8, String)> = Vec::new();
+            for p in prices.iter_mut() {
+                let Some(ws) = p.weight_source else { continue };
+                let ws = match source_texts.get(&ws) {
+                    Some(t) => t.clone(),
+                    None => {
+                        let t = v.text(ws)?.unwrap_or_default();
+                        source_texts.insert(ws, t.clone());
+                        t
+                    }
+                };
+                if let Some((w, now)) = crate::save::name_size_now(&ws, &name, p.price, p.weight_g) {
+                    p.weight_g = w;
+                    p.price_per_g = normalize::weights::price_per_gram(Some(p.price), w, it.product_type.map_or("", |t| t.text()));
+                    sources_now.push((p.tier, now));
+                }
+            }
             let pack_fixes = crate::save::fix_pre_roll_packs(it.product_type, &name, &mut prices);
             spent[5] += since(at);
             for p in prices {
@@ -618,6 +638,9 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
                 }
                 let end = f.flags.len() as u32;
                 let (label, mut ws) = (t.opt(p.label)?, t.opt(p.weight_source)?);
+                if let Some((_, now)) = sources_now.iter().find(|(tier, _)| *tier == p.tier) {
+                    ws = if now.is_empty() { NONE } else { t.text(now) };
+                }
                 match fix {
                     Some((_, _, true)) => ws = t.text("pack in name"),
                     Some((_, _, false)) => ws = NONE,

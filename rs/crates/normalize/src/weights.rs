@@ -67,12 +67,15 @@ pub fn weight_from_name(name: &str) -> Option<f64> {
     static ONE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| js::re(&format!(r"{NUMBER}{GRAMS}"), "i"));
     static OZ: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| js::re(&format!(r"{NUMBER}\s*oz\b"), "i"));
 
-    // "$40 oz", "($15/Oz)", "$5 per g": a price for a unit, not the size sold.
-    let unpriced = js_re!(r"\$\s*\d*\.?\d+\s*(?:/|per|an?|each)?\s*(?:oz|ounces?|g|gr|grams?)\b", "i").replace_all(name, " ");
+    // "$40 oz", "($15/Oz)", "$5 per g": a price for a unit, not the size sold. The $ starts a word: in "Canna Whoop
+    // A$$ 3.5g" it's part of a name (Dragon Fire Farms, 2026-11-20, read as 0.5 g).
+    let unpriced =
+        js_re!(r"(?:^|[^\w$])\$\s*\d*\.?\d+\s*(?:/|per|an?|each)?\s*(?:oz|ounces?|g|gr|grams?)\b", "i").replace_all(name, " ");
     let name: &str = &unpriced;
     // "1 1/4 Cone", "King Size 1 1/2 Papers": a paper size, not a quarter ounce.
     let papers = if js_re!(r"\b(?:cones?|papers?|rolling|wraps?)\b", "i").is_match(name) {
-        js_re!(r"\b\d+\s+\d/\d+\b|\b1\s*1/4\b|\b1\s*1/2\b", "i").replace_all(name, " ")
+        // "1 1/4", "1-1/4\"", "1 1/4th" (Zig-Zag and RAW cones read as a quarter ounce, 2026-11-20).
+        js_re!(r"\b\d+(?:\s+|\s*-\s*)\d/\d+(?:th)?\b|\b1\s*1/[24](?:th)?\b", "i").replace_all(name, " ")
     } else {
         std::borrow::Cow::Borrowed(name)
     };
@@ -237,6 +240,13 @@ mod unit_prices {
         assert_eq!(super::weight_from_name("Juicy J - Blue Haze 1 1/4 Cone (Terp Infused)"), None);
         assert_eq!(super::weight_from_name("RAW Cone 1 1/4 6pk"), None);
         assert_eq!(super::weight_from_name("Cones Pre-roll 1g"), Some(1.0));
+        assert_eq!(super::weight_from_name("Canna Whoop A$$ 3.5g 7pk .5g Prerolls - Dragon Fire Farms"), Some(3.5));
+        assert_eq!(super::weight_from_name("Oklafornia | $40 oz"), None);
+        assert_eq!(super::weight_from_name("Shake ($15/Oz) 28g"), Some(28.0));
+        assert_eq!(super::weight_from_name("$5 per g Pre-roll 1g"), Some(1.0));
+        for cones in ["Zig-Zag - Unbleached Pre-rolled Cones 1-1/4\" Size - 2 P", "RAW Cone Ethereal 1 1/4th | 6ct", "Element Cones - 6pk - 1 1/4", "King Size 1 1/2 Papers"] {
+            assert_eq!(super::weight_from_name(cones), None, "{cones}");
+        }
         assert_eq!(super::weight_from_name("Purple Punch 1/4 oz"), Some(7.0));
     }
 }

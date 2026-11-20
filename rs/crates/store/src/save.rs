@@ -712,6 +712,26 @@ pub fn drop_repeated_sizes(prices: &mut Vec<Price>) {
     *prices = kept;
 }
 
+/// A size read from the item's name when its menu was saved, read again as the name is read today: a fix to the
+/// reading otherwise waits for the menu to change (a menu that comes back the same isn't saved again), up to two weeks
+/// in areas no phone asks about. "7pk | 3.5g" was 7 × 3.5 g before 2026-11-17 (1,306 names in MS, CA and MI still had
+/// it on 2026-11-20); "Cones 1-1/4\"" was a quarter ounce before 2026-11-20. Gives the size and its source today (the
+/// source empty when the name no longer gives it), or None when it reads the same.
+pub fn name_size_now(source: &str, name: &str, price: f64, weight_g: Option<f64>) -> Option<(Option<f64>, String)> {
+    let w = weight_g?;
+    let differs = |x: Option<f64>| x.is_none_or(|x| (x - w).abs() > 0.001);
+    if source == "parsed from name" {
+        let now = normalize::weights::weight_from_name(name);
+        return differs(now).then(|| (now, if now.is_some() { source.to_owned() } else { String::new() }));
+    }
+    // "multipack in name (7 × 3.5 g)": the tier's own size was one piece's (3.5 g), multiplied by the name's count.
+    let inside = source.strip_prefix("multipack in name (")?.strip_suffix(" g)")?;
+    let piece: f64 = inside.split('×').nth(1)?.trim().parse().ok()?;
+    let today = normalize::products::pack_change(1, price, Some(piece), normalize::products::pack_size(name));
+    let (now, now_source) = today.unwrap_or((Some(piece), String::new()));
+    differs(now).then_some((now, now_source))
+}
+
 /// `normalize::weights::pre_roll_pack_size` on an item's prices: a size that can't be is put right from the name's pack
 /// (or left out, with no price per gram). Gives each changed tier, the note for its flags, and whether the size came
 /// from the name.
@@ -817,6 +837,19 @@ mod tests {
 
     fn candidate(name: &str, address: &str, city: &str, phone: Option<&str>, miles: f64) -> Candidate {
         Candidate { id: 1, name: name.into(), address: Some(address.into()), city: Some(city.into()), phone: phone.map(Into::into), miles, sources: vec![Source::Weedmaps] }
+    }
+
+    #[test]
+    fn a_size_from_the_name_is_read_again_as_today() {
+        // Saved before the 2026-11-17 fix: 7 × 3.5 g; today the eighth is the pack's total.
+        assert_eq!(name_size_now("multipack in name (7 × 3.5 g)", "Mag High | 3.5g | Oreoz | 7pk", 20.0, Some(24.5)), Some((Some(3.5), String::new())));
+        // A pack read the same today is left alone.
+        assert_eq!(name_size_now("multipack in name (5 × 0.5 g)", "Pre-roll 5pk 0.5g", 20.0, Some(2.5)), None);
+        // Cones read as a quarter ounce: no size today.
+        assert_eq!(name_size_now("parsed from name", "RAW Cone Ethereal 1 1/4th | 6ct", 4.34, Some(7.0)), Some((None, String::new())));
+        assert_eq!(name_size_now("parsed from name", "Badder | 7g", 40.0, Some(7.0)), None);
+        // Other sources aren't the name's.
+        assert_eq!(name_size_now("size option", "RAW Cone Ethereal 1 1/4th | 6ct", 4.34, Some(7.0)), None);
     }
 
     #[test]
