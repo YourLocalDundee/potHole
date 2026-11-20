@@ -5,6 +5,9 @@
 //!                                              websites with a BBOX, leafly with STATE[/TOWN,...], registry with ST into the LMDB store in DIR (the Rust fetcher)
 //!   pothole-cli request AREA_ID DIR            asks fetcherd for one area's refresh now, as "Refresh now" does
 //!   pothole-cli pack-diff OLD NEW               how big a zstd --patch-from delta is for each column of two state files
+//!   pothole-cli tables DIR                     each table's rows and pages in the store, biggest first
+//!   pothole-cli census DIR                     how much of the item tables is items on menus and how much off them
+//!   pothole-cli rebuild FROM TO                a fresh, full-paged copy of the store (fetcherd and packd stopped)
 //!   pothole-cli check-states DIR               checks packd's folder as a phone would: every hash, every delta applied
 //!   pothole-cli repack FILE DIR OUT            a state file into a new store in DIR (`store::unpack`) and packed again
 //!   pothole-cli trend DAY DIR                  one Central-time day's price trend (YYYY-MM-DD), worked out, as JSON lines
@@ -58,6 +61,13 @@ async fn main() {
         ["search", file, query, at, out] => search_file(file, query, at, out),
         ["searches", st, dir, rest @ ..] => searches(st, dir, rest.first().copied()),
         ["kept", st, dir] => kept(st, dir),
+        ["tables", dir] => tables(dir),
+        ["rebuild", from, to] => rebuild(from, to),
+        ["census", dir] => {
+            let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("can't open the store");
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+            print!("{}", store.census(model::Time(now)).expect("census"));
+        }
         ["areas", dir] => list_areas(dir),
         ["due", dir] => due(dir),
         ["pass", dir] => pass(dir),
@@ -818,6 +828,43 @@ fn set_area(id: &str, hours: &str, args: &str, dir: &str) {
 
 /// Menus kept back in a state: each listing whose last refresh was kept (failed, empty or shrunk), with its source,
 /// the menu's age and why, oldest first; then the reasons counted.
+/// A fresh copy of the store in FROM at TO (`store::rebuild`), with nothing writing to FROM, checked row for row.
+fn rebuild(from: &str, to: &str) {
+    let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
+    let old = store::Store::open(std::path::Path::new(from), map).expect("can't open the store");
+    let new = store::Store::open(std::path::Path::new(to), map).expect("can't open the new store");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let rows = store::rebuild::rebuild(&old, &new, model::Time(now), &|line| eprintln!("rebuild: {line}")).expect("rebuild");
+    let wrong = store::rebuild::compare(&old, &new).expect("compare");
+    if !wrong.is_empty() {
+        eprintln!("rebuild: the copy differs:
+{}", wrong.join("
+"));
+        std::process::exit(1);
+    }
+    eprintln!("rebuild: {rows} rows, every table's count the same");
+}
+
+/// Each table's rows and room in the store, biggest first (read only).
+fn tables(dir: &str) {
+    let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("can't open the store");
+    let (tables, last_page, in_use) = store.table_sizes().expect("table sizes");
+    let mut rows: Vec<(u64, String)> = tables
+        .iter()
+        .map(|(name, s)| {
+            let pages = (s.branch_pages + s.leaf_pages + s.overflow_pages) as u64;
+            let bytes = pages * s.page_size as u64;
+            (bytes, format!("{name:24} {:>12} rows {:>9.2} GB  (leaf {}, branch {}, overflow {}, depth {})", s.entries, bytes as f64 / 1e9, s.leaf_pages, s.branch_pages, s.overflow_pages, s.depth))
+        })
+        .collect();
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, line) in &rows {
+        println!("{line}");
+    }
+    let file = (last_page as u64 + 1) * 4096;
+    println!("file in use to page {last_page}: {:.2} GB; pages holding data {:.2} GB; free pages {:.2} GB", file as f64 / 1e9, in_use as f64 / 1e9, file.saturating_sub(in_use) as f64 / 1e9);
+}
+
 fn kept(st: &str, dir: &str) {
     use store::View;
     let state = model::State::parse(st).expect("a state code");

@@ -232,6 +232,17 @@ pub fn run_due(store: &Store, now: Time, log: &dyn Fn(&str)) -> Result<()> {
         w.commit()?;
         log(&format!("price patterns by weekday: {} changes ({} s)", w_json["changes"], started.elapsed().as_secs()));
     }
+    {
+        let r = store.read()?;
+        if r.meta_text(crate::HISTORY_SINCE)?.is_none()
+            && let Some(since) = r.history_since()?
+        {
+            drop(r);
+            let mut w = store.write()?;
+            w.put_meta_text(crate::HISTORY_SINCE, &since.0.to_string())?;
+            w.commit()?;
+        }
+    }
     let days = due_days(&store.read()?, now)?;
     for day in days {
         let started = std::time::Instant::now();

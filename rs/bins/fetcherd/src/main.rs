@@ -368,7 +368,7 @@ async fn refresh_area(app: &App, d: schedule::Due) -> Result<(), String> {
     result.map(|_| ())
 }
 
-/// Snapshot pruning, and the daily backup: a compacted copy of the store (`mdb_copy -c`). Refreshes keep running during
+/// Snapshot pruning, moving items long off their menus out of the way (`move_off`), and the daily backup: a compacted copy of the store (`mdb_copy -c`). Refreshes keep running during
 /// the copy, since LMDB readers don't block the writer.
 async fn housekeeping(app: Arc<App>) {
     let backups = std::env::var("POTHOLE_BACKUP_DIR").ok().map(std::path::PathBuf::from);
@@ -385,6 +385,7 @@ async fn housekeeping(app: Arc<App>) {
             if let Err(err) = pruned {
                 eprintln!("fetcherd: snapshot pruning failed: {err}");
             }
+            move_off(&app.store);
             // LMDB's map doesn't grow by itself: a warning well before it fills, so it can be raised by hand.
             if let Ok((used, map)) = app.store.space()
                 && used > map / 2
@@ -481,6 +482,36 @@ async fn cameras(app: Arc<App>) {
     }
 }
 
+/// Items off their menus for `store::OFF_AFTER_DAYS` move out of the tables refreshes read, a batch to a write so
+/// refreshes wait at most a moment for the writer.
+fn move_off(store: &Store) {
+    const BATCH: usize = 2_000;
+    let before = model::Time(now().0 - store::OFF_AFTER_DAYS * 86_400_000);
+    let (t, mut moved) = (std::time::Instant::now(), 0);
+    loop {
+        let done = store.write().and_then(|mut w| {
+            let n = w.move_off(before, BATCH)?;
+            w.commit()?;
+            Ok(n)
+        });
+        match done {
+            Ok((n, looked)) => {
+                moved += n;
+                if looked < BATCH {
+                    break;
+                }
+            }
+            Err(err) => {
+                eprintln!("fetcherd: moving items off their menus out failed: {err}");
+                break;
+            }
+        }
+    }
+    if moved > 0 {
+        eprintln!("fetcherd: {moved} items off their menus for {} days moved out in {:.1} s", store::OFF_AFTER_DAYS, t.elapsed().as_secs_f64());
+    }
+}
+
 /// A compacted copy when the newest is a day old: written under a temporary name, then renamed, then old ones pruned.
 fn backup(store: &Store, dir: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -499,23 +530,20 @@ fn backup(store: &Store, dir: &std::path::Path) -> Result<(), String> {
     }
     let stamp: String = normalize::deals::iso(now().0)[..16].replace(['-', ':', 'T'], "");
     let path = dir.join(format!("pothole-{stamp}.mdb.zst"));
-    let part = dir.join(format!("pothole-{stamp}.mdb.part"));
     let zst_part = dir.join(format!("pothole-{stamp}.mdb.zst.part"));
     let t = std::time::Instant::now();
-    store.copy_compacted(&part).map_err(|e| e.to_string())?;
-    // zstd at level 3 on two threads: a 2 GB slice of a backup came to 296 MB (2026-11-07).
-    let compressed = (|| -> std::io::Result<()> {
-        let mut input = std::io::BufReader::new(std::fs::File::open(&part)?);
-        let mut enc = zstd::stream::Encoder::new(std::io::BufWriter::new(std::fs::File::create(&zst_part)?), 3)?;
-        enc.multithread(2)?;
-        std::io::copy(&mut input, &mut enc)?;
-        std::io::Write::flush(&mut enc.finish()?)?;
-        Ok(())
+    // zstd at level 3 on two threads: a 2 GB slice of a backup came to 296 MB (2026-11-07). The compacted copy goes
+    // straight into it, not to a file first.
+    let compressed = (|| -> Result<(), String> {
+        let file = std::fs::File::create(&zst_part).map_err(|e| e.to_string())?;
+        let mut enc = zstd::stream::Encoder::new(std::io::BufWriter::new(file), 3).map_err(|e| e.to_string())?;
+        enc.multithread(2).map_err(|e| e.to_string())?;
+        store.copy_compacted_to(&mut enc).map_err(|e| e.to_string())?;
+        std::io::Write::flush(&mut enc.finish().map_err(|e| e.to_string())?).map_err(|e| e.to_string())
     })();
-    let _ = std::fs::remove_file(&part);
     if let Err(err) = compressed {
         let _ = std::fs::remove_file(&zst_part);
-        return Err(format!("compressing the backup: {err}"));
+        return Err(format!("the backup: {err}"));
     }
     std::fs::rename(&zst_part, &path).map_err(|e| e.to_string())?;
     let mb = std::fs::metadata(&path).map_or(0, |m| m.len()) / 1_000_000;

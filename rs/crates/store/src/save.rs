@@ -674,10 +674,9 @@ pub fn replace_menu(w: &mut Writer, store_id: u32, source: Source, items: &[Norm
         };
         let row = to_item(w, store_id, source, it, old.as_ref(), now)?;
         let key = w.put_item(&it.source_item_id, &row)?;
-        w.delete_prices(&key)?;
-        for p in &it.prices {
-            let price = to_price(w, p)?;
-            w.put_price(&key, &price)?;
+        let prices: Vec<Price> = it.prices.iter().map(|p| to_price(w, p)).collect::<Result<_>>()?;
+        w.set_prices(&key, &prices)?;
+        for price in prices {
             // Price history: a new row only when a size's price differs from the last one seen.
             let last = w.last_history(&key, price.tier)?;
             let same = last.is_some_and(|l| {

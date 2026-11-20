@@ -118,8 +118,27 @@ fn year(t: Time) -> i64 {
     normalize::deals::iso(t.0)[..4].parse().unwrap_or(2026)
 }
 
-/// Brands other menus list (at two or more stores), for finding a brand inside names that come with none.
-pub fn known_brands(v: &impl View) -> StoreResult<BrandFinder> {
+/// The brand list is worked out again after this long. Working it out reads every item in the store (6.3 GB of pages
+/// on minime, 2026-11-20), which every refresh run did, about eight an hour; a brand that reaches a second store now
+/// is found inside names from the next hour on.
+const BRANDS_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Brands other menus list (at two or more stores), for finding a brand inside names that come with none: worked out
+/// at most every `BRANDS_EVERY` and shared by the runs in between (a run that comes while it's being worked out waits
+/// for it rather than reading the items too).
+pub fn known_brands(store: &Store, v: &impl View) -> StoreResult<std::sync::Arc<BrandFinder>> {
+    let mut kept = store.brands.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, brands)) = kept.as_ref()
+        && at.elapsed() < BRANDS_EVERY
+    {
+        return Ok(brands.clone());
+    }
+    let brands = std::sync::Arc::new(brands_now(v)?);
+    *kept = Some((std::time::Instant::now(), brands.clone()));
+    Ok(brands)
+}
+
+fn brands_now(v: &impl View) -> StoreResult<BrandFinder> {
     // Items come grouped by store, so a brand's stores are counted by noting when its store changes.
     let mut stores_of: HashMap<model::StrId, (u32, u32)> = HashMap::new();
     v.each_item(&mut |_, it| {
@@ -224,7 +243,7 @@ pub async fn dutchie(net: &Net, store: &Store, args: &Args) -> Result<Summary, S
     sum.say(format!("dutchie: {} stores in box, {} inside the area", all.len(), stores.len()));
     let (brands, got) = {
         let r = store.read().map_err(|e| e.to_string())?;
-        (known_brands(&r).map_err(|e| e.to_string())?, got_recently(&r, Source::Dutchie, args.skip_got_within_hours, args.stable_skip, started).map_err(|e| e.to_string())?)
+        (known_brands(store, &r).map_err(|e| e.to_string())?, got_recently(&r, Source::Dutchie, args.skip_got_within_hours, args.stable_skip, started).map_err(|e| e.to_string())?)
     };
     let skipping = stores.iter().filter(|s| got.contains_key(&normalize::js::string_of(s.get("id")))).count();
     if skipping > 0 {
@@ -354,7 +373,7 @@ pub async fn weedmaps(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
     sum.say(format!("weedmaps: {} stores in box, {} inside the area", all.len(), listings.len()));
     let (brands, got) = {
         let r = store.read().map_err(|e| e.to_string())?;
-        (known_brands(&r).map_err(|e| e.to_string())?, got_recently(&r, Source::Weedmaps, args.skip_got_within_hours, args.stable_skip, started).map_err(|e| e.to_string())?)
+        (known_brands(store, &r).map_err(|e| e.to_string())?, got_recently(&r, Source::Weedmaps, args.skip_got_within_hours, args.stable_skip, started).map_err(|e| e.to_string())?)
     };
     let skipping = listings.iter().filter(|l| got.contains_key(&normalize::js::string_of(l.get("id")))).count();
     if skipping > 0 {
@@ -554,7 +573,7 @@ pub async fn jane(net: &Net, store: &Store, args: &Args) -> Result<Summary, Stri
     sum.say(format!("jane: {} stores in box, {} inside the area", all.len(), stores.len()));
     let (brands, got) = {
         let r = store.read().map_err(e)?;
-        (known_brands(&r).map_err(e)?, got_recently(&r, Source::Jane, args.skip_got_within_hours, args.stable_skip, started).map_err(e)?)
+        (known_brands(store, &r).map_err(e)?, got_recently(&r, Source::Jane, args.skip_got_within_hours, args.stable_skip, started).map_err(e)?)
     };
     for (n, s) in stores.iter().enumerate() {
         net.check_open("https://iheartjane.com/").map_err(|e| e.to_string())?;
@@ -832,7 +851,7 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
     sum.say(format!("leafly: {} of {} stores inside the area", keep.len(), seen.len()));
     let (brands, got) = {
         let r = store.read().map_err(e)?;
-        let brands = if args.no_menus { None } else { Some(known_brands(&r).map_err(e)?) };
+        let brands = if args.no_menus { None } else { Some(known_brands(store, &r).map_err(e)?) };
         (brands, got_recently(&r, Source::Leafly, args.skip_got_within_hours, args.stable_skip, started).map_err(e)?)
     };
     // A few stores at once, as Weedmaps (2026-11-19): the log keeps the stores' order.
@@ -885,7 +904,7 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
                             unchanged = true;
                         } else {
                             menu = Some(match sources::leafly::fetch_menu_items(net, &slug, 0.0).await {
-                                Ok(raw) => MenuResult::Ok(raw.iter().map(|i| sources::leafly::normalize_item(i, &slug, brands.as_ref())).collect()),
+                                Ok(raw) => MenuResult::Ok(raw.iter().map(|i| sources::leafly::normalize_item(i, &slug, brands.as_deref())).collect()),
                                 Err(err) => MenuResult::Failed(err.to_string()),
                             });
                         }
@@ -1158,7 +1177,7 @@ pub async fn websites(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
             });
         }
         rows.sort_by(|a, b| a.name.cmp(&b.name));
-        (rows, known_brands(&r).map_err(e)?)
+        (rows, known_brands(store, &r).map_err(e)?)
     };
     let total = rows.len();
     let stores: Vec<Here> = rows.into_iter().filter(|r| r.website.is_some() && keep(r.lon, r.lat)).collect();

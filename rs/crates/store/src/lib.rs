@@ -31,6 +31,13 @@
 //!   to `model::TrendDay`. `outside_medians`: source + 0 + state code + city + 0 + size to `model::OutsideMedian`.
 //! - `strings`: string id (u32) to the text; `string_ids`: the text's xxh3-128 hash to its id.
 //! - `meta`: the format version and the id counters.
+//! - `items_off`, `prices_off`, `price_history_off`: items off their menus for `OFF_AFTER_DAYS`, with their prices and
+//!   history, keyed as the tables they came from. The tables every refresh and state file reads keep the items on
+//!   menus (2026-11-20 on minime: 5.4 million of 11.1 million items were off, in the same pages as the rest, and read
+//!   with them). An item that comes back moves back with its history (`Writer::put_item`); `View::item`, the daily
+//!   scans (`each_history`, `each_item_with_prices`) and the counts take in both. `items_removed`: when an item went
+//!   off (i64 sign flipped) + its key, empty values, for `Writer::move_off`. `strings_off`: texts only items off
+//!   their menus used when the store was last rebuilt (`rebuild`); `View::text` looks there for any it doesn't find.
 //!
 //! One writer owns all writes (`Writer`); readers open their own read transactions. Both read through `View`.
 
@@ -41,6 +48,7 @@ pub mod copy;
 pub mod flags;
 pub mod migrate;
 pub mod packing;
+pub mod rebuild;
 pub mod run;
 pub mod save;
 pub mod schedule;
@@ -139,10 +147,22 @@ pub struct Dbs {
     searches: Db,
     /** Sponsored spots: day (u32) + store id (u32) -> shown (u32) + tapped (u32), from phones' check-ins. */
     sponsor_stats: Db,
+    items_off: Db,
+    prices_off: Db,
+    price_history_off: Db,
+    strings_off: Db,
+    items_removed: Db,
 }
 
+/// `meta`'s name for the earliest price history time (`View::history_since`).
+pub const HISTORY_SINCE: &str = "history_since";
+
 /// Room for a few more tables; LMDB only reserves slots for them.
-const DB_COUNT: u32 = 40;
+const DB_COUNT: u32 = 64;
+
+/// Items off their menus this long move out of the tables refreshes read (`Writer::move_off`): an item out of stock
+/// for a day or two comes back where it was, and the day's price trend still finds yesterday's.
+pub const OFF_AFTER_DAYS: i64 = 3;
 
 /// A listing's last menu as `save::save_menu` saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +187,8 @@ fn menu_hash_key(source: Source, sid: &str) -> Vec<u8> {
 pub struct Store {
     env: Env,
     dbs: Dbs,
+    /// The brands other menus list, kept between refresh runs (`run::known_brands`).
+    pub(crate) brands: std::sync::Mutex<Option<(std::time::Instant, std::sync::Arc<normalize::products::BrandFinder>)>>,
 }
 
 /// Takes a store at `version` to `FORMAT_VERSION` with `steps`, or says why it can't.
@@ -231,6 +253,11 @@ fn price_key(item: &[u8], tier: u8) -> Vec<u8> {
     let mut k = item.to_vec();
     k.push(tier);
     k
+}
+
+/// `items_removed`'s key: when the item went off its menu, then its key.
+fn removed_key(at: Time, item: &[u8]) -> Vec<u8> {
+    [&time_bytes(at)[..], item].concat()
 }
 
 fn history_key(item: &[u8], tier: u8, at: Time) -> Vec<u8> {
@@ -494,6 +521,50 @@ fn phone_key(digits: &str) -> Vec<u8> {
     k
 }
 
+/// A history table's series, one tier at a time (item key, tier, points oldest first).
+fn each_series(txn: &RoTxn<'_>, db: Db, f: &mut dyn FnMut(&[u8], u8, &[PricePoint]) -> Result<()>) -> Result<()> {
+    let mut key: Vec<u8> = Vec::new();
+    let mut points: Vec<PricePoint> = Vec::new();
+    for kv in db.iter(txn)? {
+        let (k, v) = kv?;
+        let series = &k[..k.len() - 8];
+        if series != key.as_slice() {
+            if let Some((&tier, item)) = key.split_last() {
+                f(item, tier, &points)?;
+            }
+            key = series.to_vec();
+            points.clear();
+        }
+        points.push(decode(v)?);
+    }
+    if let Some((&tier, item)) = key.split_last() {
+        f(item, tier, &points)?;
+    }
+    Ok(())
+}
+
+/// An item table's items with their prices from the matching price table, read side by side.
+fn items_with_prices(txn: &RoTxn<'_>, items: Db, prices: Db, f: &mut dyn FnMut(&[u8], Item, &[Price]) -> Result<()>) -> Result<()> {
+    let mut prices = prices.iter(txn)?.peekable();
+    let mut list: Vec<Price> = Vec::new();
+    for kv in items.iter(txn)? {
+        let (k, v) = kv?;
+        list.clear();
+        while let Some(Ok((pk, _))) = prices.peek() {
+            if pk.len() == k.len() + 1 && pk.starts_with(k) {
+                let (_, pv) = prices.next().unwrap()?;
+                list.push(decode(pv)?);
+            } else if *pk < k {
+                prices.next();
+            } else {
+                break;
+            }
+        }
+        f(k, decode(v)?, &list)?;
+    }
+    Ok(())
+}
+
 fn id_at_end(k: &[u8]) -> u32 {
     u32::from_be_bytes(k[k.len() - 4..].try_into().unwrap())
 }
@@ -588,6 +659,11 @@ impl Store {
             demand_time: db("demand_time")?,
             searches: db("searches")?,
             sponsor_stats: db("sponsor_stats")?,
+            items_off: db("items_off")?,
+            prices_off: db("prices_off")?,
+            price_history_off: db("price_history_off")?,
+            strings_off: db("strings_off")?,
+            items_removed: db("items_removed")?,
         };
         let version = match dbs.meta.get(&wtxn, b"format_version")? {
             None => FORMAT_VERSION,
@@ -596,7 +672,7 @@ impl Store {
         upgrade(&mut wtxn, &dbs, version, UPGRADES)?;
         convert_old_demand(&mut wtxn, &dbs)?;
         wtxn.commit()?;
-        Ok(Store { env, dbs })
+        Ok(Store { env, dbs, brands: Default::default() })
     }
 
     /// How much of the reserved map the store's file takes, and the map's size, in bytes.
@@ -621,10 +697,177 @@ impl Store {
         Ok(Writer { txn, dbs: self.dbs, next })
     }
 
-    /// Writes a compacted copy of the store (`mdb_copy -c`) to `path`, for backups.
-    pub fn copy_compacted(&self, path: &Path) -> Result<()> {
-        self.env.copy_to_path(path, heed::CompactionOption::Enabled)?;
-        Ok(())
+    /// Each table's rows and pages (4 KB each: branch, leaf, overflow), from LMDB's own counts, plus the file's last
+    /// page in use and the bytes in use (the rest of the file is free pages, kept for reuse), for working out what takes
+    /// the room.
+    pub fn table_sizes(&self) -> Result<(Vec<(String, heed::DatabaseStat)>, usize, u64)> {
+        let txn = self.env.read_txn()?;
+        let main: Database<Bytes, heed::types::DecodeIgnore> = self.env.open_database(&txn, None)?.ok_or_else(|| Error::Value("no main table".into()))?;
+        let mut names = Vec::new();
+        for row in main.iter(&txn)? {
+            let (name, ()) = row?;
+            names.push(String::from_utf8_lossy(name).into_owned());
+        }
+        let mut out = Vec::new();
+        for name in names {
+            if let Some(db) = self.env.open_database::<Bytes, Bytes>(&txn, Some(&name))? {
+                out.push((name, db.stat(&txn)?));
+            }
+        }
+        drop(txn);
+        let info = self.env.info();
+        // Its own read transaction, so after this one's done (a thread holds one at a time).
+        let in_use = self.env.non_free_pages_size()?;
+        Ok((out, info.last_page_number, in_use))
+    }
+
+    /// How much of the item tables is items still on a menu and how much is items taken off (and how long ago), with
+    /// their prices, history and the texts only they use; read only, for working out what the store could leave out
+    /// of the tables every refresh reads.
+    pub fn census(&self, now: Time) -> Result<String> {
+        use std::fmt::Write as _;
+        let txn = self.env.read_txn()?;
+        let d = &self.dbs;
+        const DAY: i64 = 86_400_000;
+        // Removed: under 7 days, 7-30, 30-90, over 90.
+        let bucket = |t: Time| -> usize {
+            let days = (now.0 - t.0) / DAY;
+            if days < 7 { 1 } else if days < 30 { 2 } else if days < 90 { 3 } else { 4 }
+        };
+        let names = ["live", "off <7 d", "off 7-30 d", "off 30-90 d", "off >90 d"];
+        let mut items = [(0u64, 0u64); 5];
+        let mut prices = [(0u64, 0u64); 5];
+        let mut history = [(0u64, 0u64); 5];
+        // Live items' history points by age: under 30 days, 30-90, 90-180, over 180.
+        let mut live_hist_age = [0u64; 4];
+        let max_str = d.meta.get(&txn, b"next_string")?.map_or(1 << 26, |b| u64::from_be_bytes(b.try_into().unwrap_or([0; 8])) as usize + 1);
+        let mut used_live = vec![0u64; max_str / 64 + 1];
+        let mut used_off = vec![0u64; max_str / 64 + 1];
+        let mark = |set: &mut Vec<u64>, s: Option<StrId>| {
+            if let Some(StrId(i)) = s {
+                let i = i as usize;
+                if i / 64 < set.len() {
+                    set[i / 64] |= 1 << (i % 64);
+                }
+            }
+        };
+        // The item tables share their key order: an item's prices and history come right after the items before it.
+        // One byte per item, in key order (its bucket); the prices and history walk the item keys again beside it.
+        let mut kind: Vec<u8> = Vec::new();
+        for kv in d.items.iter(&txn)? {
+            let (k, v) = kv?;
+            let it: Item = decode(v)?;
+            let b = it.removed_at.map_or(0, bucket);
+            items[b].0 += 1;
+            items[b].1 += (k.len() + v.len()) as u64;
+            let set = if b == 0 { &mut used_live } else { &mut used_off };
+            for s in [Some(it.name), it.brand, it.subtype, it.product_key, it.catalog_id, it.item_url, it.image_url, it.deal_title] {
+                mark(set, s);
+            }
+            if let Some(np) = &it.name_parts {
+                for s in [np.brand, Some(np.product), np.category] {
+                    mark(set, s);
+                }
+            }
+            for t in it.terpenes.iter().flatten() {
+                mark(set, Some(t.name));
+            }
+            kind.push(b as u8);
+        }
+        // The bucket of the item a price or history key starts with, walking the item keys forward as the keys rise.
+        struct Walk<'t> {
+            keys: heed::RoIter<'t, Bytes, heed::types::DecodeIgnore>,
+            at: Option<&'t [u8]>,
+            n: usize,
+        }
+        impl<'t> Walk<'t> {
+            fn of(&mut self, item: &[u8], kind: &[u8]) -> Result<usize> {
+                while self.at.is_some_and(|k| k < item) {
+                    self.at = self.keys.next().transpose()?.map(|(k, ())| k);
+                    self.n += 1;
+                }
+                Ok(if self.at == Some(item) { kind[self.n] as usize } else { 0 })
+            }
+        }
+        fn walk<'t>(items: Db, txn: &'t heed::RoTxn<'_>) -> Result<Walk<'t>> {
+            let mut keys = items.remap_data_type::<heed::types::DecodeIgnore>().iter(txn)?;
+            let at = keys.next().transpose()?.map(|(k, ())| k);
+            Ok(Walk { keys, at, n: 0 })
+        }
+        let mut w = walk(d.items, &txn)?;
+        for kv in d.prices.iter(&txn)? {
+            let (k, v) = kv?;
+            let b = w.of(&k[..k.len() - 1], &kind)?;
+            prices[b].0 += 1;
+            prices[b].1 += (k.len() + v.len()) as u64;
+            let p: Price = decode(v)?;
+            let set = if b == 0 { &mut used_live } else { &mut used_off };
+            for s in [p.label, p.weight_source].into_iter().chain(p.flags.iter().chain(&p.auto_flags).map(|s| Some(*s))) {
+                mark(set, s);
+            }
+        }
+        let mut w = walk(d.items, &txn)?;
+        for kv in d.price_history.iter(&txn)? {
+            let (k, v) = kv?;
+            let b = w.of(&k[..k.len() - 9], &kind)?;
+            history[b].0 += 1;
+            history[b].1 += (k.len() + v.len()) as u64;
+            if b == 0 {
+                let p: PricePoint = decode(v)?;
+                let days = (now.0 - p.observed_at.0) / DAY;
+                live_hist_age[if days < 30 { 0 } else if days < 90 { 1 } else if days < 180 { 2 } else { 3 }] += 1;
+            }
+        }
+        let (mut only_off, mut neither) = ((0u64, 0u64), (0u64, 0u64));
+        let mut key_bytes = 0u64;
+        for kv in d.strings.iter(&txn)? {
+            let (k, v) = kv?;
+            let i = u32::from_be_bytes(k.try_into().unwrap_or([0; 4])) as usize;
+            key_bytes += (k.len() + v.len()) as u64;
+            let (live, off) = if i / 64 < used_live.len() { (used_live[i / 64] >> (i % 64) & 1 == 1, used_off[i / 64] >> (i % 64) & 1 == 1) } else { (false, false) };
+            if !live && off {
+                only_off.0 += 1;
+                only_off.1 += v.len() as u64;
+            } else if !live {
+                neither.0 += 1;
+                neither.1 += v.len() as u64;
+            }
+        }
+        let mut out = String::new();
+        let gb = |b: u64| b as f64 / 1e9;
+        for (t, rows) in [("items", &items), ("prices", &prices), ("price_history", &history)] {
+            for (n, (count, bytes)) in rows.iter().enumerate() {
+                let _ = writeln!(out, "{t:14} {:12} {count:>10} rows {:>7.2} GB of keys and values", names[n], gb(*bytes));
+            }
+        }
+        let _ = writeln!(out, "live items' history points: <30 d {}, 30-90 d {}, 90-180 d {}, >180 d {}", live_hist_age[0], live_hist_age[1], live_hist_age[2], live_hist_age[3]);
+        let _ = writeln!(out, "strings: {:.2} GB in all; used only by items off menus {} ({:.2} GB of text); used by no item or price {} ({:.2} GB)", gb(key_bytes), only_off.0, gb(only_off.1), neither.0, gb(neither.1));
+        Ok(out)
+    }
+
+    /// Writes a compacted copy of the store (`mdb_copy -c`) into `out` as LMDB makes it, for backups: through a pipe,
+    /// so the copy (17 GB on minime, 2026-11-20) isn't written to disk and read back to be compressed. Returns how many
+    /// bytes it was.
+    pub fn copy_compacted_to(&self, out: &mut (impl std::io::Write + ?Sized)) -> Result<u64> {
+        let io = |e: std::io::Error| Error::Value(format!("copying the store: {e}"));
+        let (mut reader, writer) = std::io::pipe().map_err(io)?;
+        #[cfg(unix)]
+        let mut file = std::fs::File::from(std::os::fd::OwnedFd::from(writer));
+        #[cfg(windows)]
+        let mut file = std::fs::File::from(std::os::windows::io::OwnedHandle::from(writer));
+        std::thread::scope(|scope| {
+            let copy = scope.spawn(move || {
+                let done = self.env.copy_to_file(&mut file, heed::CompactionOption::Enabled);
+                drop(file);
+                done
+            });
+            let copied = std::io::copy(&mut reader, out);
+            // A failed write leaves LMDB's side of the pipe with no reader, so its copy stops too.
+            drop(reader);
+            let made = copy.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            made?;
+            copied.map_err(io)
+        })
     }
 }
 
@@ -639,16 +882,22 @@ pub trait View {
             outlines: d.outlines.len(t)?,
             stores: d.stores.len(t)?,
             store_sources: d.store_sources.len(t)?,
-            items: d.items.len(t)?,
-            prices: d.prices.len(t)?,
-            price_history: d.price_history.len(t)?,
+            items: d.items.len(t)? + d.items_off.len(t)?,
+            prices: d.prices.len(t)? + d.prices_off.len(t)?,
+            price_history: d.price_history.len(t)? + d.price_history_off.len(t)?,
             deals: d.deals.len(t)?,
-            strings: d.strings.len(t)?,
+            strings: d.strings.len(t)? + d.strings_off.len(t)?,
         })
     }
 
     fn text(&self, id: StrId) -> Result<Option<String>> {
-        Ok(self.dbs().strings.get(self.txn(), &id.0.to_be_bytes())?.map(|b| String::from_utf8_lossy(b).into_owned()))
+        let (t, d) = (self.txn(), self.dbs());
+        let key = id.0.to_be_bytes();
+        let bytes = match d.strings.get(t, &key)? {
+            Some(b) => Some(b),
+            None => d.strings_off.get(t, &key)?,
+        };
+        Ok(bytes.map(|b| String::from_utf8_lossy(b).into_owned()))
     }
 
     fn opt_text(&self, id: Option<StrId>) -> Result<Option<String>> {
@@ -765,8 +1014,13 @@ pub trait View {
         Ok(())
     }
 
+    /// An item by its key, on a menu or off (`items_off`).
     fn item(&self, key: &[u8]) -> Result<Option<Item>> {
-        self.dbs().items.get(self.txn(), key)?.map(decode).transpose()
+        let (t, d) = (self.txn(), self.dbs());
+        match d.items.get(t, key)? {
+            Some(v) => Ok(Some(decode(v)?)),
+            None => d.items_off.get(t, key)?.map(decode).transpose(),
+        }
     }
 
     /// The key of the item a source lists under this id.
@@ -800,57 +1054,38 @@ pub trait View {
         Ok(out)
     }
 
-    /// Every price's history, one tier at a time (item key, tier, points oldest first).
+    /// Every price's history, one tier at a time (item key, tier, points oldest first): the items on menus, then those
+    /// off them (`price_history_off`).
     fn each_history(&self, f: &mut dyn FnMut(&[u8], u8, &[PricePoint]) -> Result<()>) -> Result<()> {
-        let mut key: Vec<u8> = Vec::new();
-        let mut points: Vec<PricePoint> = Vec::new();
-        for kv in self.dbs().price_history.iter(self.txn())? {
-            let (k, v) = kv?;
-            let series = &k[..k.len() - 8];
-            if series != key.as_slice() {
-                if let Some((&tier, item)) = key.split_last() {
-                    f(item, tier, &points)?;
-                }
-                key = series.to_vec();
-                points.clear();
-            }
-            points.push(decode(v)?);
-        }
-        if let Some((&tier, item)) = key.split_last() {
-            f(item, tier, &points)?;
+        for db in [self.dbs().price_history, self.dbs().price_history_off] {
+            each_series(self.txn(), db, f)?;
         }
         Ok(())
     }
 
-    /// The earliest price history time.
+    /// The earliest price history time: kept in `meta` once known (`trend::run_due` puts it there and `put_history`
+    /// keeps it), since finding it reads every history key (17 million on minime, 2026-11-20), hourly.
     fn history_since(&self) -> Result<Option<Time>> {
+        if let Some(t) = self.meta_text(HISTORY_SINCE)?.and_then(|t| t.parse::<i64>().ok()) {
+            return Ok(Some(Time(t)));
+        }
         let mut first: Option<i64> = None;
-        for kv in self.dbs().price_history.iter(self.txn())? {
-            let (k, _) = kv?;
-            let t = (u64::from_be_bytes(k[k.len() - 8..].try_into().unwrap()) ^ (1 << 63)) as i64;
-            first = Some(first.map_or(t, |x| x.min(t)));
+        for db in [self.dbs().price_history, self.dbs().price_history_off] {
+            for kv in db.remap_data_type::<heed::types::DecodeIgnore>().iter(self.txn())? {
+                let (k, ()) = kv?;
+                let t = (u64::from_be_bytes(k[k.len() - 8..].try_into().unwrap()) ^ (1 << 63)) as i64;
+                first = Some(first.map_or(t, |x| x.min(t)));
+            }
         }
         Ok(first.map(Time))
     }
 
-    /// Every item with its prices, read side by side (an item's price keys sort right after its own key).
+    /// Every item with its prices (on menus, then off them), read side by side (an item's price keys sort right after
+    /// its own key).
     fn each_item_with_prices(&self, f: &mut dyn FnMut(&[u8], Item, &[Price]) -> Result<()>) -> Result<()> {
-        let mut prices = self.dbs().prices.iter(self.txn())?.peekable();
-        let mut list: Vec<Price> = Vec::new();
-        for kv in self.dbs().items.iter(self.txn())? {
-            let (k, v) = kv?;
-            list.clear();
-            while let Some(Ok((pk, _))) = prices.peek() {
-                if pk.len() == k.len() + 1 && pk.starts_with(k) {
-                    let (_, pv) = prices.next().unwrap()?;
-                    list.push(decode(pv)?);
-                } else if *pk < k {
-                    prices.next();
-                } else {
-                    break;
-                }
-            }
-            f(k, decode(v)?, &list)?;
+        let d = self.dbs();
+        for (items, prices) in [(d.items, d.prices), (d.items_off, d.prices_off)] {
+            items_with_prices(self.txn(), items, prices, f)?;
         }
         Ok(())
     }
@@ -1340,7 +1575,13 @@ impl Writer<'_> {
         if let Some(old) = self.item_key_of(it.source, source_item_id)?
             && old != key
         {
+            self.bring_back(&old)?;
             self.move_item(&old, &key)?;
+        }
+        // An item off its menu long enough to have moved out (`move_off`) comes back with its prices and history.
+        self.bring_back(&key)?;
+        if let Some(t) = it.removed_at {
+            self.dbs.items_removed.put(&mut self.txn, &removed_key(t, &key), &[])?;
         }
         self.dbs.items.put(&mut self.txn, &key, &encode(it)?)?;
         self.dbs.items_by_source.put(&mut self.txn, &source_key(it.source, source_item_id)?, &key)?;
@@ -1348,6 +1589,68 @@ impl Writer<'_> {
             self.next[2] = it.id + 1;
         }
         Ok(key)
+    }
+
+    /// Moves an item, its prices and its history from one set of tables to the other: off its menu (`items_off`, ...)
+    /// or back. Returns whether there was an item to move.
+    fn shift_item(&mut self, key: &[u8], off: bool) -> Result<bool> {
+        let d = self.dbs;
+        let (from, to) = if off {
+            ([d.items, d.prices, d.price_history], [d.items_off, d.prices_off, d.price_history_off])
+        } else {
+            ([d.items_off, d.prices_off, d.price_history_off], [d.items, d.prices, d.price_history])
+        };
+        let Some(item) = from[0].get(&self.txn, key)?.map(<[u8]>::to_vec) else { return Ok(false) };
+        from[0].delete(&mut self.txn, key)?;
+        to[0].put(&mut self.txn, key, &item)?;
+        for (n, extra) in [(1, 1), (2, 9)] {
+            let rows: Vec<(Vec<u8>, Vec<u8>)> = from[n]
+                .prefix_iter(&self.txn, key)?
+                .filter_map(|kv| kv.ok())
+                .filter(|(k, _)| k.len() == key.len() + extra)
+                .map(|(k, v)| (k.to_vec(), v.to_vec()))
+                .collect();
+            for (k, v) in rows {
+                from[n].delete(&mut self.txn, &k)?;
+                to[n].put(&mut self.txn, &k, &v)?;
+            }
+        }
+        Ok(true)
+    }
+
+    /// An item that moved off (`move_off`) back into the tables refreshes read, if it's there.
+    fn bring_back(&mut self, key: &[u8]) -> Result<()> {
+        if self.dbs.items.get(&self.txn, key)?.is_none() {
+            self.shift_item(key, false)?;
+        }
+        Ok(())
+    }
+
+    /// Moves up to `limit` items that went off their menus before `before` out of the tables refreshes and state
+    /// files read, with their prices and history (nothing is deleted: `View::item`, `each_history` and the counts
+    /// still find them, and one that comes back moves back). Returns how many it moved and how many it looked at;
+    /// an item listed again since it went off is only taken off the list.
+    pub fn move_off(&mut self, before: Time, limit: usize) -> Result<(usize, usize)> {
+        let due: Vec<Vec<u8>> = self
+            .dbs
+            .items_removed
+            .remap_data_type::<heed::types::DecodeIgnore>()
+            .iter(&self.txn)?
+            .map_while(|kv| kv.ok().map(|(k, ())| k.to_vec()))
+            .take_while(|k| k.len() > 8 && k[..8] < time_bytes(before)[..])
+            .take(limit)
+            .collect();
+        let mut moved = 0;
+        for k in &due {
+            self.dbs.items_removed.delete(&mut self.txn, k)?;
+            let (at, key) = (&k[..8], &k[8..]);
+            let Some(v) = self.dbs.items.get(&self.txn, key)? else { continue };
+            let it: Item = decode(v)?;
+            if it.removed_at.is_some_and(|t| time_bytes(t)[..] == at[..]) && self.shift_item(key, true)? {
+                moved += 1;
+            }
+        }
+        Ok((moved, due.len()))
     }
 
     fn move_item(&mut self, old: &[u8], new: &[u8]) -> Result<()> {
@@ -1372,6 +1675,40 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Puts an item's prices as given, by tier (a later price of a tier wins, as separate puts had it), writing only
+    /// those that differ from what's stored and removing the tiers it no longer has. A refresh used to delete and
+    /// write back every price of every item it saw, the same or not (6.6 million on minime, 2026-11-20): each one a
+    /// page copied and written, and pages left half full.
+    pub fn set_prices(&mut self, item: &[u8], prices: &[Price]) -> Result<()> {
+        let mut new: Vec<(u8, rkyv::util::AlignedVec)> = Vec::with_capacity(prices.len());
+        for p in prices {
+            let bytes = encode(p)?;
+            match new.iter_mut().find(|(t, _)| *t == p.tier) {
+                Some(same_tier) => same_tier.1 = bytes,
+                None => new.push((p.tier, bytes)),
+            }
+        }
+        let old: Vec<(Vec<u8>, Vec<u8>)> = self
+            .dbs
+            .prices
+            .prefix_iter(&self.txn, item)?
+            .filter_map(|kv| kv.ok())
+            .filter(|(k, _)| k.len() == item.len() + 1)
+            .map(|(k, v)| (k.to_vec(), v.to_vec()))
+            .collect();
+        for (k, _) in &old {
+            if !new.iter().any(|(t, _)| *t == k[k.len() - 1]) {
+                self.dbs.prices.delete(&mut self.txn, k)?;
+            }
+        }
+        for (tier, bytes) in &new {
+            if !old.iter().any(|(k, v)| k[k.len() - 1] == *tier && v.as_slice() == bytes.as_slice()) {
+                self.dbs.prices.put(&mut self.txn, &price_key(item, *tier), bytes)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Removes an item's prices (before writing the fresh ones).
     pub fn delete_prices(&mut self, item: &[u8]) -> Result<()> {
         let keys: Vec<Vec<u8>> = self
@@ -1390,6 +1727,12 @@ impl Writer<'_> {
 
     pub fn put_history(&mut self, item: &[u8], tier: u8, p: &PricePoint) -> Result<()> {
         self.dbs.price_history.put(&mut self.txn, &history_key(item, tier, p.observed_at), &encode(p)?)?;
+        // An imported point older than the kept earliest time moves it back.
+        if let Some(since) = self.meta_text(HISTORY_SINCE)?.and_then(|t| t.parse::<i64>().ok())
+            && p.observed_at.0 < since
+        {
+            self.put_meta_text(HISTORY_SINCE, &p.observed_at.0.to_string())?;
+        }
         Ok(())
     }
 
@@ -1793,6 +2136,177 @@ mod tests {
         let c = r.counts().unwrap();
         assert_eq!((c.items, c.prices, c.price_history, c.strings), (2, 3, 3, 1));
         assert_eq!(item_key_parts(&k12), Some((7, Source::Dutchie, "12".into())));
+    }
+
+    #[test]
+    fn prices_written_only_when_they_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), 16 << 20).unwrap();
+        let mut w = store.write().unwrap();
+        let k = w.put_item("1", &item(7, 1)).unwrap();
+        w.set_prices(&k, &[price(1, 20.0), price(2, 35.0), price(3, 60.0)]).unwrap();
+        w.commit().unwrap();
+        // The same prices again: nothing changes, so the price stays where it was in the file (LMDB hands out values
+        // in place). A delete and put copies its page to a new one.
+        let at = |store: &Store| {
+            let r = store.read().unwrap();
+            r.dbs.prices.get(&r.txn, &price_key(&k, 2)).unwrap().unwrap().as_ptr() as usize
+        };
+        let before = at(&store);
+        let mut w = store.write().unwrap();
+        w.set_prices(&k, &[price(1, 20.0), price(2, 35.0), price(3, 60.0)]).unwrap();
+        w.commit().unwrap();
+        assert_eq!(at(&store), before);
+        // One changed, one gone, a tier given twice (the later wins, as puts had it).
+        let mut w = store.write().unwrap();
+        w.set_prices(&k, &[price(1, 20.0), price(2, 30.0), price(2, 32.0)]).unwrap();
+        w.commit().unwrap();
+        let got: Vec<(u8, f64)> = store.read().unwrap().prices_of(&k).unwrap().iter().map(|p| (p.tier, p.price)).collect();
+        assert_eq!(got, [(1, 20.0), (2, 32.0)]);
+        let mut w = store.write().unwrap();
+        w.set_prices(&k, &[]).unwrap();
+        w.commit().unwrap();
+        assert!(store.read().unwrap().prices_of(&k).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_earliest_history_time_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), 16 << 20).unwrap();
+        let point = |t: i64| PricePoint { observed_at: Time(t), price: 1.0, original_price: None, on_sale: None, weight_g: None };
+        let mut w = store.write().unwrap();
+        let k = w.put_item("1", &item(7, 1)).unwrap();
+        w.put_history(&k, 1, &point(500)).unwrap();
+        w.commit().unwrap();
+        assert_eq!(store.read().unwrap().history_since().unwrap(), Some(Time(500)));
+        let mut w = store.write().unwrap();
+        w.put_meta_text(HISTORY_SINCE, "500").unwrap();
+        // Later points leave it; an older one (an import) moves it back.
+        w.put_history(&k, 1, &point(900)).unwrap();
+        w.commit().unwrap();
+        assert_eq!(store.read().unwrap().history_since().unwrap(), Some(Time(500)));
+        let mut w = store.write().unwrap();
+        w.put_history(&k, 2, &point(100)).unwrap();
+        w.commit().unwrap();
+        assert_eq!(store.read().unwrap().history_since().unwrap(), Some(Time(100)));
+    }
+
+    #[test]
+    fn a_backup_copy_through_the_pipe_opens_as_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), 64 << 20).unwrap();
+        let mut w = store.write().unwrap();
+        for n in 0..3000u32 {
+            let k = w.put_item(&n.to_string(), &item(7, n as u64 + 1)).unwrap();
+            w.set_prices(&k, &[price(1, n as f64)]).unwrap();
+        }
+        w.commit().unwrap();
+        let mut copy = Vec::new();
+        let n = store.copy_compacted_to(&mut copy).unwrap();
+        assert_eq!(n as usize, copy.len());
+        let restored = tempfile::tempdir().unwrap();
+        std::fs::write(restored.path().join("data.mdb"), &copy).unwrap();
+        let again = Store::open(restored.path(), 64 << 20).unwrap();
+        let r = again.read().unwrap();
+        assert_eq!(r.counts().unwrap().items, 3000);
+        let k = item_key(7, Source::Dutchie, "2999").unwrap();
+        assert_eq!(r.prices_of(&k).unwrap()[0].price, 2999.0);
+    }
+
+    /// An item, a price and a history point each for "on" (on its menu), "late" (off a day), "gone" (off ten days).
+    fn three_items(store: &Store, day: i64) -> [Vec<u8>; 3] {
+        let mut w = store.write().unwrap();
+        // The shared one first: `item` names every item StrId(1).
+        let shared = w.string("everyone uses this").unwrap();
+        let name = w.string("only gone uses this").unwrap();
+        let mut keys = Vec::new();
+        for (n, (sid, off_days)) in [("on", None), ("late", Some(1)), ("gone", Some(10))].into_iter().enumerate() {
+            let mut it = item(7, n as u64 + 1);
+            it.removed_at = off_days.map(|d: i64| Time(100 * day - d * day));
+            it.name = if sid == "gone" { name } else { shared };
+            it.brand = Some(shared);
+            let k = w.put_item(sid, &it).unwrap();
+            w.set_prices(&k, &[price(1, 10.0 + n as f64)]).unwrap();
+            w.put_history(&k, 1, &PricePoint { observed_at: Time(5), price: 10.0, original_price: None, on_sale: None, weight_g: None }).unwrap();
+            keys.push(k);
+        }
+        w.commit().unwrap();
+        keys.try_into().unwrap()
+    }
+
+    #[test]
+    fn items_long_off_their_menus_move_out_and_back() {
+        let day = 86_400_000;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), 16 << 20).unwrap();
+        let [on, late, gone] = three_items(&store, day);
+        let before = store.read().unwrap().counts().unwrap();
+        let mut w = store.write().unwrap();
+        // Off before day 97: "gone" only; "late" stays listed for later.
+        assert_eq!(w.move_off(Time(97 * day), 100).unwrap(), (1, 1));
+        w.commit().unwrap();
+        let r = store.read().unwrap();
+        assert_eq!(r.items_of(7).unwrap().iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), [on.clone(), late.clone()]);
+        assert!(r.prices_of(&gone).unwrap().is_empty());
+        assert!(r.history_of(&gone, 1).unwrap().is_empty());
+        assert_eq!(r.counts().unwrap(), before);
+        assert!(r.item(&gone).unwrap().is_some());
+        let mut series = 0;
+        r.each_history(&mut |_, _, _| { series += 1; Ok(()) }).unwrap();
+        let mut with_prices = 0;
+        r.each_item_with_prices(&mut |_, _, p| { with_prices += p.len(); Ok(()) }).unwrap();
+        assert_eq!((series, with_prices), (3, 3));
+        drop(r);
+        // "late" comes back on its menu before it's due: taken off the list, left where it is.
+        let mut w = store.write().unwrap();
+        let mut back = w.item(&late).unwrap().unwrap();
+        back.removed_at = None;
+        w.put_item("late", &back).unwrap();
+        assert_eq!(w.move_off(Time(1000 * day), 100).unwrap(), (0, 1));
+        assert_eq!(w.items_of(7).unwrap().len(), 2);
+        // "gone" comes back: with its price and history.
+        let mut again = w.item(&gone).unwrap().unwrap();
+        again.removed_at = None;
+        w.put_item("gone", &again).unwrap();
+        assert_eq!(w.prices_of(&gone).unwrap().len(), 1);
+        assert_eq!(w.history_of(&gone, 1).unwrap().len(), 1);
+        assert_eq!(w.counts().unwrap(), before);
+        assert_eq!(w.dbs.items_off.len(&w.txn).unwrap(), 0);
+        w.commit().unwrap();
+    }
+
+    #[test]
+    fn a_rebuild_keeps_every_row_and_sorts_out_items_off_their_menus() {
+        let day = 86_400_000;
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let from = Store::open(a.path(), 16 << 20).unwrap();
+        let [on, late, gone] = three_items(&from, day);
+        let mut w = from.write().unwrap();
+        for n in 0..5000u32 {
+            let k = w.put_item(&format!("more {n}"), &item(8, 10 + n as u64)).unwrap();
+            w.set_prices(&k, &[price(1, n as f64), price(2, 2.0 * n as f64)]).unwrap();
+        }
+        w.add_flag(7, "a flag").unwrap();
+        w.commit().unwrap();
+        let to = Store::open(b.path(), 64 << 20).unwrap();
+        rebuild::rebuild(&from, &to, Time(100 * day), &|_| {}).unwrap();
+        assert_eq!(rebuild::compare(&from, &to).unwrap(), Vec::<String>::new());
+        let r = to.read().unwrap();
+        assert_eq!(r.counts().unwrap(), from.read().unwrap().counts().unwrap());
+        assert_eq!(r.items_of(7).unwrap().len(), 2);
+        assert!(r.item(&gone).unwrap().is_some() && r.item(&late).unwrap().is_some());
+        assert_eq!(r.prices_of(&on).unwrap()[0].price, 10.0);
+        // The texts: the one only "gone" used is off, and both still read.
+        assert_eq!((r.dbs.strings.len(&r.txn).unwrap(), r.dbs.strings_off.len(&r.txn).unwrap()), (1, 1));
+        assert_eq!(r.text(r.item(&gone).unwrap().unwrap().name).unwrap().as_deref(), Some("only gone uses this"));
+        assert_eq!(r.flags_of(7).unwrap(), ["a flag"]);
+        drop(r);
+        // "late" is still listed, so it moves off when it's due; and writing goes on from the counters.
+        let mut w = to.write().unwrap();
+        assert_eq!(w.move_off(Time(1000 * day), 100).unwrap(), (1, 1));
+        assert_eq!(w.string("everyone uses this").unwrap(), from.read().unwrap().items_of(7).unwrap()[0].1.brand.unwrap());
+        assert_eq!(w.new_item_id(), from.write().unwrap().new_item_id());
+        w.commit().unwrap();
     }
 
     #[test]
