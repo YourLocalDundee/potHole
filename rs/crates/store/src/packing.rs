@@ -588,6 +588,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             let at = std::time::Instant::now();
             let mut prices = v.prices_of(&key)?;
             prices.sort_by_key(|p| p.tier);
+            crate::save::drop_repeated_sizes(&mut prices);
             spent[5] += since(at);
             for p in prices {
                 let at = std::time::Instant::now();

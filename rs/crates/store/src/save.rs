@@ -674,7 +674,8 @@ pub fn replace_menu(w: &mut Writer, store_id: u32, source: Source, items: &[Norm
         };
         let row = to_item(w, store_id, source, it, old.as_ref(), now)?;
         let key = w.put_item(&it.source_item_id, &row)?;
-        let prices: Vec<Price> = it.prices.iter().map(|p| to_price(w, p)).collect::<Result<_>>()?;
+        let mut prices: Vec<Price> = it.prices.iter().map(|p| to_price(w, p)).collect::<Result<_>>()?;
+        drop_repeated_sizes(&mut prices);
         w.set_prices(&key, &prices)?;
         for price in prices {
             // Price history: a new row only when a size's price differs from the last one seen.
@@ -689,6 +690,19 @@ pub fn replace_menu(w: &mut Writer, store_id: u32, source: Source, items: &[Norm
         }
     }
     put_snapshot(w, store_id, source, &unique, now)
+}
+
+/// Leaves out a size that repeats an earlier one of the same item in everything but its tier number: Leafly lists
+/// some items' one size twice (Arizona, 2026-11-20: 294 of 654 Leafly rows in Phoenix-area searches were a second
+/// card for the same "each" at the same price), and the second only showed as a duplicate result.
+pub fn drop_repeated_sizes(prices: &mut Vec<Price>) {
+    let mut kept: Vec<Price> = Vec::with_capacity(prices.len());
+    for p in prices.drain(..) {
+        if !kept.iter().any(|k| Price { tier: p.tier, ..k.clone() } == p) {
+            kept.push(p);
+        }
+    }
+    *prices = kept;
 }
 
 fn to_item(w: &mut Writer, store_id: u32, source: Source, it: &NormalizedItem, old: Option<&Item>, now: Time) -> Result<Item> {

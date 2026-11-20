@@ -2139,6 +2139,15 @@ mod tests {
     }
 
     #[test]
+    fn a_size_repeated_but_for_its_tier_is_left_out() {
+        let mut each = price(2, 20.0);
+        each.label = Some(StrId(4));
+        let mut list = vec![price(1, 20.0), each.clone(), price(3, 20.0), price(4, 35.0), Price { tier: 5, ..each }];
+        save::drop_repeated_sizes(&mut list);
+        assert_eq!(list.iter().map(|p| p.tier).collect::<Vec<_>>(), [1, 2, 4]);
+    }
+
+    #[test]
     fn prices_written_only_when_they_change() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path(), 16 << 20).unwrap();
