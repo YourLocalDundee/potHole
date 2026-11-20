@@ -566,7 +566,14 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             its.thc.push(nan(it.thc.map(|p| p.value)));
             its.thc_unit.push(model::code_of(it.thc.and_then(|p| p.unit)));
             its.thca.push(nan(it.thca));
-            its.thc_mg.push(nan(it.thc_mg));
+            // An edible's or drink's THC as its whole package, from its name when it gives it ("100mg | 10ct"), as
+            // searches count it: worked out once here instead of in every search (`search::dose_mg`), which read every
+            // edible's name in the area to do it.
+            let thc_mg = match it.product_type {
+                Some(ProductType::Edibles | ProductType::Drinks) => normalize::dose::package_mg(&name).or(it.thc_mg),
+                _ => it.thc_mg,
+            };
+            its.thc_mg.push(nan(thc_mg));
             its.cbd.push(nan(it.cbd.map(|p| p.value)));
             its.cbd_unit.push(model::code_of(it.cbd.and_then(|p| p.unit)));
             its.item_url_head.push(x.5.0);
