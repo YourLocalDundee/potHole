@@ -178,6 +178,31 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
   a live Oklahoma file as `POTHOLE_TEST_PACK`.
 - Random cities on the emulator (0.6.11): Bozeman MT, Frederick MD, Eugene OR, Spokane WA, Albuquerque NM, Reno NV,
   Hartford CT, Trenton NJ, Anchorage AK, Providence RI all search fine (the Providence pack was the one wrong top).
+- **Third speed and size sweep; app 0.6.12 (122) on the download page** (Joseph: faster in every way, lighter). All
+  measured on the desktop emulator with the startup profile compiled, or on the PC where noted:
+  - App start (be3516e): the map is made after the first frame (`startMap`), and the map's and potHole's libraries
+    load on a background thread from `PotHoleApp`. Launch to first frame: median ~810 ms with the map in onCreate,
+    ~695 ms now; the map shows drawn by 1.2 s. The grey band at the top of the map with a search is the shading
+    outside the search area (the same in 0.6.11).
+  - Memory after a search (cc87acd): `warm` no longer reads in the price history, item URLs and sources' item ids
+    (`cold_ranges`): Oklahoma held 142.8 MB of the file in memory instead of 159.5, and Tulsa's first search after a
+    cold start is unchanged (74 to 147 ms). Leaving the strings cold made it 1.3 s, so they stay warm.
+  - An edible's package THC is worked out when a file is built (26be490, `items.thc_mg`) instead of in every search
+    (`search::DOSES_PACKED_SINCE`, the file's built_at); 582 bench searches byte-identical.
+  - Product page 3x faster (91d8aa8): the look-alike scoring uses sorted trigram codes; 300 pages byte-identical,
+    46 to 15.5 ms a page on the PC.
+  - Suggestions as you type 10x faster (d3f42f2): `SuggestIndex` once per file (154 ms on the PC, on the warm thread),
+    then 5 ms a keystroke instead of 50; 1,999 typed inputs give identical suggestions.
+  - Phone libraries' relocations packed (fc03720): arm64 libpothole.so 11.34 to 10.90 MB.
+  - Looked at and left: tab screens open in 60 to 250 ms, of which the app's main thread is ~12 ms (simpleperf; the
+    rest is the emulator drawing in software). All three map fonts are used (Italic for water). The brotli compressor
+    (~1 MB) is in libpothole.so only because wreq-util's Chrome TLS profile names it; taking it out means replacing
+    the browser profiles the menu sites see, so it stays. Compressed libraries in the APK stay (a choice from 11-17).
+  - Found on the way and fixed (37fdd80; engines on `pothole-fetcherd:37fdd80`, every state rebuilt): a pack's size
+    from 1.5 to 3.5 g in a pack of 3+ is the pack's total ("Roaring 20s - 6 Pack Prerolls 3g" was 18 g at $0.83/g,
+    Dogwalkers' "5pk 1.75g" minis 8.75 g), unless the name says "each". 8 rebuilt states checked: none left.
+  - 0.6.12 carries all of the above and the 11-20 size fixes (`fix_sizes`, `name_size_now`) for the phone's own
+    refresh. Push messages move to 0.6.13 (NEXT-STEPS.md).
 - Also seen: Dutchie answering 403 to fetcherd (`dutchie.com is paused: 3 refusals`), areas 12 and 15 failing.
   Valhalla holds 870 MB in swap but only 40 MB in memory (cold, potHole's own router): left alone.
 
