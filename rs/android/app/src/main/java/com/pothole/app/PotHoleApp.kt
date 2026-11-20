@@ -25,6 +25,9 @@ class PotHoleApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // The map's and potHole's native libraries load off the main thread while the first screen is built: the
+        // map's (10.8 MB) took 75 to 135 ms of the screen's start when MapLibre loaded it there (emulator, 2026-11-20).
+        Thread { runCatching { System.loadLibrary("maplibre") }; runCatching { Class.forName("com.pothole.app.Core") } }.start()
         Ui.dark = Ui.isDark(this)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(a: Activity) {

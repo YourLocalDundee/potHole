@@ -111,6 +111,10 @@ class MainActivity : Activity() {
         })
     }
     private lateinit var mapView: MapView
+    /** The saved state the map starts from (`startMap`), and whether the screen is started and in front. */
+    private var mapSaved: Bundle? = null
+    private var started = false
+    private var resumed = false
     private var map: MapLibreMap? = null
     private lateinit var status: TextView
     private lateinit var miles: EditText
@@ -175,11 +179,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(saved: Bundle?) {
         super.onCreate(saved)
-        MapLibre.getInstance(this)
         val number = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
 
         status = TextView(this).apply { text = "Opening…"; textSize = 13f; setTextColor(Ui.MUTED); maxLines = 3 }
-        mapView = MapView(this).apply { onCreate(saved) }
         // Freehand and Edit: while drawing or editing, this layer over the map takes the touches, so the map doesn't move.
         draw = View(this).apply { visibility = View.GONE; setOnTouchListener { _, e -> if (mode == Mode.EDIT) edit(e) else freehand(e) } }
         where = field("City, address or ZIP", "", InputType.TYPE_CLASS_TEXT)
@@ -225,7 +227,6 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(dp(3), 0, dp(3), 0) })
         }
         mapBox = FrameLayout(this).apply {
-            addView(mapView, MATCH_PARENT, MATCH_PARENT)
             addView(draw, MATCH_PARENT, MATCH_PARENT)
         }
         mapBox.addView(android.widget.HorizontalScrollView(this).apply {
@@ -361,6 +362,32 @@ class MainActivity : Activity() {
         })
         pickMode()
 
+        // The map after the first frame: the screen and the states' list show first, then the map's engine (its 10.8 MB
+        // library and a GL surface) starts. Started in onCreate it held the first frame back 50 to 130 ms and the
+        // states' list up to 350 ms behind it (emulator, 2026-11-20).
+        mapSaved = saved
+        window.decorView.viewTreeObserver.addOnDrawListener(object : android.view.ViewTreeObserver.OnDrawListener {
+            var done = false
+            override fun onDraw() {
+                if (done) return
+                done = true
+                window.decorView.post {
+                    window.decorView.viewTreeObserver.removeOnDrawListener(this)
+                    startMap()
+                }
+            }
+        })
+        openStates()
+    }
+
+    /** Makes the map, under the drawing layer, and catches it up with the screen's state (see onCreate). */
+    private fun startMap() {
+        if (::mapView.isInitialized || isDestroyed) return
+        MapLibre.getInstance(this)
+        mapView = MapView(this).apply { onCreate(mapSaved) }
+        mapBox.addView(mapView, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        if (started) mapView.onStart()
+        if (resumed) mapView.onResume()
         mapView.getMapAsync { m ->
             map = m
             val h = Roads.home(this)
@@ -369,7 +396,6 @@ class MainActivity : Activity() {
             m.setStyle(OfflineMap.style(this)?.let { Style.Builder().fromJson(it) } ?: Style.Builder().fromUri(STYLE)) { style -> addLayers(style); showLayers() }
             m.addOnMapClickListener { at -> tapped(m, at) }
         }
-        openStates()
     }
 
     // ---- the area ----
@@ -1348,12 +1374,12 @@ class MainActivity : Activity() {
 
     // ---- the map's lifecycle ----
 
-    override fun onStart() { super.onStart(); mapView.onStart() }
-    override fun onResume() { super.onResume(); mapView.onResume(); AppUpdate.resume(this) }    override fun onPause() { mapView.onPause(); super.onPause() }
-    override fun onStop() { mapView.onStop(); super.onStop() }
-    override fun onDestroy() { mapView.onDestroy(); super.onDestroy() }
-    override fun onLowMemory() { super.onLowMemory(); mapView.onLowMemory() }
-    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); mapView.onSaveInstanceState(out) }
+    override fun onStart() { super.onStart(); started = true; if (::mapView.isInitialized) mapView.onStart() }
+    override fun onResume() { super.onResume(); resumed = true; if (::mapView.isInitialized) mapView.onResume(); AppUpdate.resume(this) }    override fun onPause() { resumed = false; if (::mapView.isInitialized) mapView.onPause(); super.onPause() }
+    override fun onStop() { started = false; if (::mapView.isInitialized) mapView.onStop(); super.onStop() }
+    override fun onDestroy() { if (::mapView.isInitialized) mapView.onDestroy(); super.onDestroy() }
+    override fun onLowMemory() { super.onLowMemory(); if (::mapView.isInitialized) mapView.onLowMemory() }
+    override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); if (::mapView.isInitialized) mapView.onSaveInstanceState(out) }
 
     private companion object {
         const val PICK = 1
