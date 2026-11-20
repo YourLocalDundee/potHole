@@ -39,21 +39,48 @@ fn opt(x: f64) -> Option<f64> {
 // ---- the product page ----
 
 /// pg_trgm's trigrams of a text: each word of letters and digits, in lower case, padded with two spaces before and
-/// one after.
-fn trigrams(s: &str) -> HashSet<[char; 3]> {
-    let mut out = HashSet::new();
-    for word in s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
-        let chars: Vec<char> = "  ".chars().chain(word.chars()).chain(" ".chars()).collect();
-        for w in chars.windows(3) {
-            out.insert([w[0], w[1], w[2]]);
+/// one after; each trigram packed in a u64 (21 bits a char), sorted, once each, into `out`. The product page scores
+/// every product key of the item's type in the state against the item's (tens of thousands for flower): as hash sets
+/// of char triples that took about 50 ms of each page's 50 on a fast PC (2026-11-20).
+fn trigrams_into(s: &str, out: &mut Vec<u64>) {
+    out.clear();
+    let lower = s.to_lowercase();
+    for word in lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+        let (mut a, mut b) = (' ', ' ');
+        for c in word.chars().chain(std::iter::once(' ')) {
+            out.push((a as u64) << 42 | (b as u64) << 21 | c as u64);
+            (a, b) = (b, c);
         }
     }
+    out.sort_unstable();
+    out.dedup();
+}
+
+fn trigrams(s: &str) -> Vec<u64> {
+    let mut out = Vec::new();
+    trigrams_into(s, &mut out);
     out
 }
 
-/// pg_trgm's `similarity`: shared trigrams over all of them.
-pub fn similarity(a: &HashSet<[char; 3]>, b: &HashSet<[char; 3]>) -> f64 {
-    let shared = a.intersection(b).count();
+/// The most trigrams a text can have: one a char of each word and one more a word (`trigrams_into` makes no more).
+fn most_trigrams(s: &str) -> usize {
+    s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(|w| w.chars().count() + 1).sum()
+}
+
+/// pg_trgm's `similarity` of two sorted trigram lists: shared trigrams over all of them.
+pub fn similarity(a: &[u64], b: &[u64]) -> f64 {
+    let (mut i, mut j, mut shared) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                shared += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
     let all = a.len() + b.len() - shared;
     if all == 0 { 0.0 } else { shared as f64 / all as f64 }
 }
@@ -150,6 +177,7 @@ impl Phone {
         if key != NONE {
             let own = strings.get(key);
             let mine = trigrams(own);
+            let mut theirs: Vec<u64> = Vec::new();
             let mut seen: HashMap<u32, usize> = HashMap::new();
             for j in 0..it.id.len() {
                 let k = it.product_key[j].to_native();
@@ -168,7 +196,14 @@ impl Phone {
                     seen.insert(k, usize::MAX);
                     continue;
                 }
-                let score = similarity(&mine, &trigrams(other));
+                // Fewer trigrams than SIMILAR of the item's can't reach it (shared ≤ theirs, all ≥ mine): not built.
+                // (ASCII only: lower case can lengthen other text.)
+                if other.is_ascii() && (most_trigrams(other) as f64) < SIMILAR * mine.len() as f64 {
+                    seen.insert(k, usize::MAX);
+                    continue;
+                }
+                trigrams_into(other, &mut theirs);
+                let score = similarity(&mine, &theirs);
                 if score >= SIMILAR {
                     seen.insert(k, similar.len());
                     similar.push((other.to_owned(), it.name[j].to_native(), it.brand[j].to_native(), score, "similar name", 1));

@@ -76,8 +76,9 @@ fn outline_of(k: &Kept) -> model::Outline {
     model::Outline { polygons }
 }
 
-/// The parts of a state file a search doesn't read, only a product's page: the price history, the item and image URLs
-/// and the sources' item ids (17 MB of Oklahoma's 159). Left out of `warm`, they load when a page reads them. The
+/// The parts of a state file a search doesn't read, only a product's page for its own item: the price history, the
+/// item URLs and the sources' item ids (14 MB of Oklahoma's 159). Left out of `warm`, they load when a page reads them.
+/// (The image URLs stay warm: a product page looks through every item's for the same photo.) The
 /// strings stay warm: a search reads the names of the rows it shows, one page of the string blob each, and with them
 /// cold Tulsa's first search took 1.3 s on the emulator instead of 0.1 (2026-11-20). Sorted byte ranges within the map.
 fn cold_ranges(k: &Kept) -> Vec<(usize, usize)> {
@@ -94,8 +95,6 @@ fn cold_ranges(k: &Kept) -> Vec<(usize, usize)> {
         range(f.prices.history.as_slice(), base),
         range(it.item_url.as_slice(), base),
         range(it.item_url_head.as_slice(), base),
-        range(it.image_url.as_slice(), base),
-        range(it.image_url_head.as_slice(), base),
         range(it.source_item_id.as_slice(), base),
     ];
     cold.sort_unstable();
