@@ -146,6 +146,21 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
   5 mi + 15 drive minutes 29,444 at 47. The phones' road files are in `states/roads` (pothole-states), not served by
   Valhalla, so offline drive times are untouched. MapQuest's Surveillance Layer still only shows cameras: no setting
   routes around them (checked 2026-11-20); DeFlock and FlockHopper are the ones that route around them.
+- **Every state's file rebuilt clean (c975355, f5a1016; engines on `pothole-fetcherd:f5a1016`).** `pothole-cli
+  repack-all DIR` puts a time in `meta` (`repack_all_at`) that packd counts like a product merge, so a change in how
+  files are built reaches every state at once instead of with each one's next refresh (up to two weeks in demand
+  mode). Before: 116,053 repeated Leafly offers in 19 states (Maryland 34,763 of 136,224). Then a second fix:
+  about 160 pre-roll packs in 10 states had a store's size field over 5 g a pre-roll for the count in the name
+  ("Papaya 2pk" at 21 g topped Providence's $/g sort at $0.48/g; "0.5g/2pk" at 28 g; "3pk 1.875g" at 1,875 g);
+  `normalize::weights::pre_roll_pack_size` takes the name's pack ("pack in name") or leaves the size out with a
+  note in the flags, at save and at packing. After both: all 40 files checked, 0 repeats, 0 packs over 5 g a
+  pre-roll. The phone's own refresh uses the same packing: the next app build carries it.
+- **`trackers_on_a_real_file` passes again** (5db3cce): it assumed yesterday's history price equals today's and that
+  every store falls with a 10% cut; on a live file prices move overnight and a store of ~$1 gear rose (items cut
+  under the $1 floor leave the median). It now checks the figures' meaning. All ffi, search and pack tests pass with
+  a live Oklahoma file as `POTHOLE_TEST_PACK`.
+- Random cities on the emulator (0.6.11): Bozeman MT, Frederick MD, Eugene OR, Spokane WA, Albuquerque NM, Reno NV,
+  Hartford CT, Trenton NJ, Anchorage AK, Providence RI all search fine (the Providence pack was the one wrong top).
 - Also seen: Dutchie answering 403 to fetcherd (`dutchie.com is paused: 3 refusals`), areas 12 and 15 failing.
   Valhalla holds 870 MB in swap but only 40 MB in memory (cold, potHole's own router): left alone.
 
