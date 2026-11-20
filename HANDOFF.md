@@ -137,6 +137,15 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
   582 bench searches the same as the baseline, 20.3 s to 3.75 s over the set) and the repeat fix in the phone's own
   refresh. Emulator: 0.6.10 and 0.6.11 both start in 700 to 800 ms today; searches in MI, MO, OK and AZ cities fine.
   All of Joseph's GitHub repos are private now (19 were public, forks included; none served a Pages site).
+- **minime's Valhalla stopped (Joseph, 2026-11-20: option 1, stop it and keep its files).** It had answered no route
+  in a week (two /status calls), held 40 MB of memory and 870 MB of cold swap (swap use fell 3,764 to 2,934 MB on
+  stopping). `docker stop valhalla-valhalla-1`; its restart policy is unless-stopped, so it stays off through
+  reboots; its 30 GB in `~/docker/valhalla/custom_files` is kept. Start it again with `docker start
+  valhalla-valhalla-1` if routing use grows. The app's router (`route`) skips minime's `/valhalla` (now 502) and asks
+  the public server (valhalla1.openstreetmap.de). Checked on the emulator: Tulsa 5 mi 12,953 offers at 23 stores;
+  5 mi + 15 drive minutes 29,444 at 47. The phones' road files are in `states/roads` (pothole-states), not served by
+  Valhalla, so offline drive times are untouched. MapQuest's Surveillance Layer still only shows cameras: no setting
+  routes around them (checked 2026-11-20); DeFlock and FlockHopper are the ones that route around them.
 - Also seen: Dutchie answering 403 to fetcherd (`dutchie.com is paused: 3 refusals`), areas 12 and 15 failing.
   Valhalla holds 870 MB in swap but only 40 MB in memory (cold, potHole's own router): left alone.
 
