@@ -128,6 +128,15 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
   hourly brand list's first pass, then a Missouri refresh), then 0 MB in the next 4. Cleaned up after the check:
   the old store, the trial copies, and 44 old engine images (kept: 1e96c31, 0c2e269, a659f17). minime 217 GB free.
   If it's ever needed again (months of new off-menu texts, pages thinning), run the same script.
+- **Same day, after the swap:** Leafly lists some items' one size twice (same label, weight and price, another
+  tier): near Flagstaff 2,934 of 5,927 offers were repeats, and Phoenix-area searches showed a second card for the same
+  offer (294 of 654 Leafly rows). `save::drop_repeated_sizes` leaves the repeat out when a menu is saved and when a
+  state file is built (6ebebe1, engines deployed; AZ's Leafly refresh asked for so its file is rebuilt now; other
+  states clean up on their next file). Offer counts and typical prices no longer count the repeat twice. **App
+  0.6.11 (121) is on the download page:** the second speed sweep's engine (memory reuse, shared typical prices; all
+  582 bench searches the same as the baseline, 20.3 s to 3.75 s over the set) and the repeat fix in the phone's own
+  refresh. Emulator: 0.6.10 and 0.6.11 both start in 700 to 800 ms today; searches in MI, MO, OK and AZ cities fine.
+  All of Joseph's GitHub repos are private now (19 were public, forks included; none served a Pages site).
 - Also seen: Dutchie answering 403 to fetcherd (`dutchie.com is paused: 3 refusals`), areas 12 and 15 failing.
   Valhalla holds 870 MB in swap but only 40 MB in memory (cold, potHole's own router): left alone.
 
