@@ -676,6 +676,13 @@ pub fn replace_menu(w: &mut Writer, store_id: u32, source: Source, items: &[Norm
         let key = w.put_item(&it.source_item_id, &row)?;
         let mut prices: Vec<Price> = it.prices.iter().map(|p| to_price(w, p)).collect::<Result<_>>()?;
         drop_repeated_sizes(&mut prices);
+        for (tier, note, from_name) in fix_pre_roll_packs(row.product_type, &it.name, &mut prices) {
+            let (note, source) = (w.string(&note)?, if from_name { Some(w.string("pack in name")?) } else { None });
+            if let Some(p) = prices.iter_mut().find(|p| p.tier == tier) {
+                p.flags.push(note);
+                p.weight_source = source;
+            }
+        }
         w.set_prices(&key, &prices)?;
         for price in prices {
             // Price history: a new row only when a size's price differs from the last one seen.
@@ -703,6 +710,23 @@ pub fn drop_repeated_sizes(prices: &mut Vec<Price>) {
         }
     }
     *prices = kept;
+}
+
+/// `normalize::weights::pre_roll_pack_size` on an item's prices: a size that can't be is put right from the name's pack
+/// (or left out, with no price per gram). Gives each changed tier, the note for its flags, and whether the size came
+/// from the name.
+pub fn fix_pre_roll_packs(product_type: Option<model::ProductType>, name: &str, prices: &mut [Price]) -> Vec<(u8, String, bool)> {
+    let Some(ty) = product_type else { return vec![] };
+    let mut changed = Vec::new();
+    for p in prices.iter_mut() {
+        let Some(w) = p.weight_g else { continue };
+        if let Some((size, note)) = normalize::weights::pre_roll_pack_size(ty.text(), name, w) {
+            p.weight_g = size;
+            p.price_per_g = normalize::weights::price_per_gram(Some(p.price), size, ty.text());
+            changed.push((p.tier, note, size.is_some()));
+        }
+    }
+    changed
 }
 
 fn to_item(w: &mut Writer, store_id: u32, source: Source, it: &NormalizedItem, old: Option<&Item>, now: Time) -> Result<Item> {

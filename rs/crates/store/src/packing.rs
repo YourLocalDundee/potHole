@@ -589,6 +589,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             let mut prices = v.prices_of(&key)?;
             prices.sort_by_key(|p| p.tier);
             crate::save::drop_repeated_sizes(&mut prices);
+            let pack_fixes = crate::save::fix_pre_roll_packs(it.product_type, &name, &mut prices);
             spent[5] += since(at);
             for p in prices {
                 let at = std::time::Instant::now();
@@ -606,13 +607,22 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
                     let n = t.id(*x)?;
                     f.flags.push(n);
                 }
+                let fix = pack_fixes.iter().find(|(tier, ..)| *tier == p.tier);
+                if let Some((_, note, _)) = fix {
+                    f.flags.push(t.text(note));
+                }
                 let al = f.flags.len() as u32;
                 for x in &p.auto_flags {
                     let n = t.id(*x)?;
                     f.flags.push(n);
                 }
                 let end = f.flags.len() as u32;
-                let (label, ws) = (t.opt(p.label)?, t.opt(p.weight_source)?);
+                let (label, mut ws) = (t.opt(p.label)?, t.opt(p.weight_source)?);
+                match fix {
+                    Some((_, _, true)) => ws = t.text("pack in name"),
+                    Some((_, _, false)) => ws = NONE,
+                    None => {}
+                }
                 if p.auto_flags.is_empty()
                     && let (Some(ty), Some(w)) = (it.product_type, p.weight_g)
                 {

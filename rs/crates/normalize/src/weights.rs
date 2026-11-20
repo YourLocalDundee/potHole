@@ -145,6 +145,28 @@ pub fn piece_count(name: &str) -> Option<f64> {
     (n > 1.0 && n <= 100.0).then_some(n)
 }
 
+/// The most one pre-roll weighs: the biggest joints and blunts sold run 2 to 5 g.
+const MOST_A_PRE_ROLL_G: f64 = 5.0;
+
+/// A pre-roll pack's listed size that can't be right: more than `MOST_A_PRE_ROLL_G` a pre-roll for the count in its
+/// name. Stores' size fields (2026-11-20, about 160 in 10 states): "Papaya 2pk" at 21 g, "0.5g/2pk" at 28 g, "3pk
+/// 1.875g" at 1,875 g; each topped the price-per-gram sort. Gives the size to use instead (the name's pack, or none,
+/// so no price per gram) and a note saying why; None when the size is possible.
+pub fn pre_roll_pack_size(product_type: &str, name: &str, weight_g: f64) -> Option<(Option<f64>, String)> {
+    if !matches!(product_type, "Pre-rolls" | "Infused Pre-rolls") {
+        return None;
+    }
+    let count = piece_count(name)?;
+    if !(weight_g / count > MOST_A_PRE_ROLL_G) {
+        return None;
+    }
+    let listed = js::num_text(weight_g);
+    Some(match crate::products::pack_size(name) {
+        Some(p) => (Some(p.total_g), format!("size listed as {listed} g; the name says {} × {} g", p.count, js::num_text(p.piece_g))),
+        None => (None, format!("size listed as {listed} g, too much for {} pre-rolls", count as u32)),
+    })
+}
+
 /// The first milligram amount in a name: "Gummies | 100mg | 10ct" -> 100 (`mgFromName`).
 pub fn mg_from_name(name: &str) -> Option<f64> {
     static MG: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| js::re(&format!(r"{NUMBER}\s*mg\b"), "i"));
@@ -185,6 +207,21 @@ mod pack_thc {
         assert_eq!(piece_count("Midnight Berries 15mg 4pk Seltzers"), Some(4.0));
         assert_eq!(mg_from_name("Bar 1.5mg"), Some(1.5));
         assert_eq!(mg_from_name("Eighth Brother"), None);
+    }
+
+    #[test]
+    fn a_pre_roll_pack_too_heavy_for_its_count() {
+        // Aura of Rhode Island (Dutchie, 2026-11-20): a "21g" size option on a two-pack.
+        assert_eq!(pre_roll_pack_size("Pre-rolls", "Preroll Pack | Papaya 2pk | Vibez", 21.0), Some((None, "size listed as 21 g, too much for 2 pre-rolls".into())));
+        // The name has the pack: its size.
+        let (w, note) = pre_roll_pack_size("Pre-rolls", "Maui Skunk Cookies 0.5g/2pk Pre-Roll", 28.0).unwrap();
+        assert_eq!((w, note.as_str()), (Some(1.0), "size listed as 28 g; the name says 2 × 0.5 g"));
+        assert_eq!(pre_roll_pack_size("Infused Pre-rolls", "Cali Blaze Infused Joints 3pk 1.875g - Tropical Smoothie (H)", 1875.0).unwrap().0, Some(5.625));
+        // Possible sizes, other types and names with no count are left alone.
+        assert_eq!(pre_roll_pack_size("Pre-rolls", "Mini Joints 10pk", 5.0), None);
+        assert_eq!(pre_roll_pack_size("Pre-rolls", "Big Blunt 2pk", 8.0), None);
+        assert_eq!(pre_roll_pack_size("Flower", "Shake 2pk", 28.0), None);
+        assert_eq!(pre_roll_pack_size("Pre-rolls", "Jar of joints", 28.0), None);
     }
 }
 
