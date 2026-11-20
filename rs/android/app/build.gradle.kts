@@ -37,8 +37,8 @@ android {
         minSdk = 26
         targetSdk = 36
         // Above today's app (0.4.10 is 25), so at the cutover Play's build updates it in place, signed with the same key.
-        versionCode = 119
-        versionName = "0.6.9"
+        versionCode = 120
+        versionName = "0.6.10"
         // The three ABIs the plan ships ("Native library rules"); MapLibre would add 32-bit x86 too.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
@@ -95,7 +95,10 @@ android {
     // so they take about 11 MB more on the phone.
     packaging { jniLibs { useLegacyPackaging = true } }
 
+    buildFeatures { buildConfig = true }
     buildTypes {
+        // BENCH: each search shows its times (Wire.kt, `Search.withTimes`). Off in every build people install.
+        debug { buildConfigField("boolean", "BENCH", "false") }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -103,6 +106,14 @@ android {
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             // Play shows crash stacks from native code with these.
             ndk { debugSymbolLevel = "SYMBOL_TABLE" }
+            buildConfigField("boolean", "BENCH", "false")
+        }
+        // The release build with the times shown, for measuring on the emulator (`./gradlew assembleNextBench`). Never
+        // uploaded: build.sh and the download page take `release`.
+        create("bench") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            buildConfigField("boolean", "BENCH", "true")
         }
     }
 

@@ -38,7 +38,7 @@ bash deploy/minime/push/setup.sh "C:/Users/yourl/Downloads/<the key file>.json"
 bash deploy/minime/push/setup.sh try OK
 ```
 The first copies the key to minime (readable only by you there) and starts the sender. The second sends one test
-message. Then I build the app as 0.6.10 with push in it, try it on the emulator, and put it on the download page.
+message. Then I build the app as 0.6.11 with push in it, try it on the emulator, and put it on the download page.
 After that, move the key file from Downloads to your SECRETS drive and delete the copy in Downloads.
 
 **Three things to know:**
@@ -72,7 +72,7 @@ takes 3 seconds of that. It becomes a problem at roughly dozens of new installs 
 ## 3. Speed testing (nothing for you to do)
 
 Speed is measured on the emulator on the desktop, not by you on a phone (your call, 2026-11-19). The numbers for
-0.6.9, Tulsa at 25 miles: the search itself 25 to 50 ms, 31 to 53 ms with the answer read; opening the app about
+0.6.9 and 0.6.10, Tulsa at 25 miles: the search itself 25 to 50 ms, 31 to 53 ms with the answer read; opening the app about
 0.6 s. The emulator runs the PC's kind of processor, so these show what got faster and by how much; they can't say
 what a particular phone will show. Running a phone's processor on the PC is far slower than any phone, so it
 wouldn't say either.

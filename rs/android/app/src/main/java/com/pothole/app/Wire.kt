@@ -130,15 +130,10 @@ fun ringRequest(points: List<DoubleArray>): ByteArray {
 }
 
 object Search {
-    /** Settings' "Show search step times": each search's step times come back as its last warning. */
-    fun times(context: android.content.Context) =
-        context.getSharedPreferences("search", android.content.Context.MODE_PRIVATE).getBoolean("times", false)
-
-    fun setTimes(context: android.content.Context, on: Boolean) =
-        context.getSharedPreferences("search", android.content.Context.MODE_PRIVATE).edit().putBoolean("times", on).apply()
-
-    /** Read from Settings when the search screen comes back. */
-    var withTimes = false
+    /** Each search shows how long it took and its step times (its last warning): only in the `bench` build, which is
+     *  the release build with this on, for measuring on the emulator. The app people install never shows them
+     *  (Joseph, 2026-11-19: "it should never ship to production"). */
+    val withTimes = BuildConfig.BENCH
 
     fun request(state: String, area: Area, wants: Wants, limit: Int): ByteArray {
         val w = WireOut().text(state)

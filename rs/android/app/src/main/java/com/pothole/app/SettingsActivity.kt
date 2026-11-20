@@ -97,11 +97,6 @@ class SettingsActivity : Activity() {
             timerText, updateText,
             text("Updates from"), server,
             row(button("Save server") { saveServer() }, button("Load a state file") { pick() }),
-            CheckBox(this).apply {
-                text = "Show search step times (for measuring speed)"
-                isChecked = Search.times(this@SettingsActivity)
-                setOnCheckedChangeListener { _, on -> Search.setTimes(this@SettingsActivity, on) }
-            },
             button("Show the prices I hid again (${Hidden.all(this).size})") { Hidden.clear(this) }.apply {
                 setOnClickListener { Hidden.clear(this@SettingsActivity); text = "Show the prices I hid again (0)" }
             },

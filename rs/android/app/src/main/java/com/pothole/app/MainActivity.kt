@@ -784,7 +784,7 @@ class MainActivity : Activity() {
             if (sponsored >= 0) Sponsors.count(this, arranged[sponsored].storeId, false)
             val sq = if (f.squareMiles.isNaN()) "" else String.format(Locale.US, ", %,.0f sq mi", f.squareMiles)
             status.text = String.format(Locale.US, "%,d offers at %d stores%s", f.offers, f.stores, sq) +
-                (if (Search.times(this)) String.format(Locale.US, ": search %.0f ms, %d ms in all", f.ms, ms) else "") +
+                (if (Search.withTimes) String.format(Locale.US, ": search %.0f ms, %d ms in all", f.ms, ms) else "") +
                 f.warnings.joinToString("") { "\n⚠ $it" }
             showPins(f.pins)
             lastPins = f.pins
@@ -1339,7 +1339,7 @@ class MainActivity : Activity() {
     // ---- the map's lifecycle ----
 
     override fun onStart() { super.onStart(); mapView.onStart() }
-    override fun onResume() { super.onResume(); mapView.onResume(); Search.withTimes = Search.times(this); AppUpdate.resume(this) }    override fun onPause() { mapView.onPause(); super.onPause() }
+    override fun onResume() { super.onResume(); mapView.onResume(); AppUpdate.resume(this) }    override fun onPause() { mapView.onPause(); super.onPause() }
     override fun onStop() { mapView.onStop(); super.onStop() }
     override fun onDestroy() { mapView.onDestroy(); super.onDestroy() }
     override fun onLowMemory() { super.onLowMemory(); mapView.onLowMemory() }

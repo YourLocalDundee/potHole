@@ -477,6 +477,13 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
       once. Not tried: a real message end to end (needs his project). Not started on minime. Cloudflare R2 is NOT
       waiting on him: he turned it off on 2026-11-17 (cost past the free tier, risk); the note above that says
       otherwise was my mistake. The download folder is 16.7 GB (over R2's free 10 GB).
+    - **Search times never ship (Joseph, 2026-11-19: speed is measured "on an emulator or simulator on the desktop",
+      and the times "should never ship to production"). App 0.6.10 (120) is on the download page** without Settings'
+      "Show search step times". The times show only in the `bench` build type: the release build with
+      `BuildConfig.BENCH` on (`cd rs/android && ./gradlew assembleNextBench`, APKs in
+      `app/build/outputs/apk/next/bench/`), installed on the emulator for measuring and never uploaded. Seen on the
+      emulator: bench shows "search 31 ms, 57 ms in all" with the step times; release shows only the offers line.
+      With adb here, give Windows paths (`D:/...`): `MSYS_NO_PATHCONV=1` leaves `/d/...` as it is.
   - **Random cities, round 2:** Columbus, Philadelphia, Miami, Portland OR, Baltimore (fixes above).
 - **2026-11-16: Joseph ran the three deletions** (`lmdb-ok-only-2026-11-06`, image `673535a`, volume `rs-cargo-registry`); disk 48%, 230 GB free. Nothing left to delete.
 - **Verified after the fix:** Weedmaps FL (run 5164) 685 stores, 684 read, 1 kept, 0 failed, 118,239 items; DC
