@@ -609,7 +609,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
                     sources_now.push((p.tier, now));
                 }
             }
-            let pack_fixes = crate::save::fix_pre_roll_packs(it.product_type, &name, &mut prices);
+            let pack_fixes = crate::save::fix_sizes(it.product_type, &name, &mut prices);
             spent[5] += since(at);
             for p in prices {
                 let at = std::time::Instant::now();
@@ -642,8 +642,8 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
                     ws = if now.is_empty() { NONE } else { t.text(now) };
                 }
                 match fix {
-                    Some((_, _, true)) => ws = t.text("pack in name"),
-                    Some((_, _, false)) => ws = NONE,
+                    Some((_, _, Some(source))) => ws = t.text(source),
+                    Some((_, _, None)) => ws = NONE,
                     None => {}
                 }
                 if p.auto_flags.is_empty()

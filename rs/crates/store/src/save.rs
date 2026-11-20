@@ -676,8 +676,8 @@ pub fn replace_menu(w: &mut Writer, store_id: u32, source: Source, items: &[Norm
         let key = w.put_item(&it.source_item_id, &row)?;
         let mut prices: Vec<Price> = it.prices.iter().map(|p| to_price(w, p)).collect::<Result<_>>()?;
         drop_repeated_sizes(&mut prices);
-        for (tier, note, from_name) in fix_pre_roll_packs(row.product_type, &it.name, &mut prices) {
-            let (note, source) = (w.string(&note)?, if from_name { Some(w.string("pack in name")?) } else { None });
+        for (tier, note, source) in fix_sizes(row.product_type, &it.name, &mut prices) {
+            let (note, source) = (w.string(&note)?, source.map(|s| w.string(s)).transpose()?);
             if let Some(p) = prices.iter_mut().find(|p| p.tier == tier) {
                 p.flags.push(note);
                 p.weight_source = source;
@@ -736,23 +736,35 @@ pub fn name_size_now(source: &str, name: &str, price: f64, weight_g: Option<f64>
 /// 999.999 g as their compliance weight, which made them $0.00/g at the top of California's flower (2026-11-20).
 const PLACEHOLDER_G: f64 = 999.999;
 
-/// `normalize::weights::pre_roll_pack_size` on an item's prices, and Weedmaps' placeholder size (`PLACEHOLDER_G`): a
-/// size that can't be is put right from the name's pack, or left out (no price per gram). Gives each changed tier, the
-/// note for its flags, and whether the size came from the name.
-pub fn fix_pre_roll_packs(product_type: Option<model::ProductType>, name: &str, prices: &mut [Price]) -> Vec<(u8, String, bool)> {
+/// A size that can't be, put right where the name says it, or left out (no price per gram):
+/// - Weedmaps' placeholder (`PLACEHOLDER_G`);
+/// - a thousand times the name's size: milligrams written as grams ("Pretty Dope 1g Live Resin Cartridge" as a Leafly
+///   "1000 grams" variant, a "1g" joint's Weedmaps "1000 g" tier; $0.03/g at the top of California's vapes, 2026-11-20);
+/// - a kilo or more of a vape, concentrate or pre-roll (flower can be sold in bulk);
+/// - `normalize::weights::pre_roll_pack_size`.
+///
+/// Gives each changed tier, the note for its flags, and the size's source now (none when it's left out).
+pub fn fix_sizes(product_type: Option<model::ProductType>, name: &str, prices: &mut [Price]) -> Vec<(u8, String, Option<&'static str>)> {
+    use model::ProductType as T;
     let Some(ty) = product_type else { return vec![] };
     let mut changed = Vec::new();
+    let in_name = normalize::weights::weight_from_name(name).filter(|g| *g > 0.0);
     for p in prices.iter_mut() {
         let Some(w) = p.weight_g else { continue };
+        let listed = normalize::js::num_text(w);
         let fix = if (w - PLACEHOLDER_G).abs() < 0.0005 {
-            Some((None, "size listed as 999.999 g, a placeholder".to_owned()))
+            Some((None, "size listed as 999.999 g, a placeholder".to_owned(), None))
+        } else if let Some(g) = in_name.filter(|g| ty.by_weight() && (w - g * 1000.0).abs() <= 0.01 * w) {
+            Some((Some(g), format!("size listed as {listed} g; the name says {} g", normalize::js::num_text(g)), Some("parsed from name")))
+        } else if w >= 1000.0 && matches!(ty, T::VapePens | T::Concentrates | T::PreRolls | T::InfusedPreRolls) {
+            Some((None, format!("size listed as {listed} g, too much for a {}", ty.text().to_lowercase()), None))
         } else {
-            normalize::weights::pre_roll_pack_size(ty.text(), name, w)
+            normalize::weights::pre_roll_pack_size(ty.text(), name, w).map(|(size, note)| (size, note, size.map(|_| "pack in name")))
         };
-        if let Some((size, note)) = fix {
+        if let Some((size, note, source)) = fix {
             p.weight_g = size;
             p.price_per_g = normalize::weights::price_per_gram(Some(p.price), size, ty.text());
-            changed.push((p.tier, note, size.is_some()));
+            changed.push((p.tier, note, source));
         }
     }
     changed
@@ -854,9 +866,31 @@ mod tests {
             tier: 1, price: 1.0, original_price: None, on_sale: None, label: None, weight_g: Some(999.999), weight_source: None,
             price_per_g: Some(0.0), price_per_100mg_thc: None, flags: vec![], auto_flags: vec![], stock: None,
         }];
-        let fixed = fix_pre_roll_packs(Some(model::ProductType::Flower), "FTP SPECIAL", &mut ps);
+        let fixed = fix_sizes(Some(model::ProductType::Flower), "FTP SPECIAL", &mut ps);
         assert_eq!((ps[0].weight_g, ps[0].price_per_g), (None, None));
-        assert_eq!(fixed, [(1, "size listed as 999.999 g, a placeholder".to_owned(), false)]);
+        assert_eq!(fixed, [(1, "size listed as 999.999 g, a placeholder".to_owned(), None)]);
+    }
+
+    #[test]
+    fn milligrams_as_grams_and_kilos_of_vapes() {
+        let price = |w: f64| Price {
+            tier: 1, price: 26.0, original_price: None, on_sale: None, label: None, weight_g: Some(w), weight_source: None,
+            price_per_g: Some(26.0 / w), price_per_100mg_thc: None, flags: vec![], auto_flags: vec![], stock: None,
+        };
+        // Leafly's "1000 grams" variant of a 1 g cartridge: the name's gram.
+        let mut ps = vec![price(1000.0)];
+        let fixed = fix_sizes(Some(model::ProductType::VapePens), "Appletini Pretty Dope 1g Live Resin Cartridge - 1 Gram", &mut ps);
+        assert_eq!((ps[0].weight_g, ps[0].price_per_g), (Some(1.0), Some(26.0)));
+        assert_eq!(fixed, [(1, "size listed as 1000 g; the name says 1 g".to_owned(), Some("parsed from name"))]);
+        // "FSO - 1000 g" for $26: no size.
+        let mut ps = vec![price(1000.0)];
+        fix_sizes(Some(model::ProductType::Concentrates), "Gas Face CR FSO - 1000 g", &mut ps);
+        assert_eq!(ps[0].weight_g, None);
+        // A kilo of flower can be; a scale isn't sold by weight.
+        let mut ps = vec![price(1000.0)];
+        assert!(fix_sizes(Some(model::ProductType::Flower), "Bulk Trim 1000g", &mut ps).is_empty());
+        let mut ps = vec![price(1000.0)];
+        assert!(fix_sizes(Some(model::ProductType::Gear), "Fuzion Scale - 1000g - 0.1g - 1000g Scale", &mut ps).is_empty());
     }
 
     #[test]
