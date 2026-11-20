@@ -1,6 +1,6 @@
 # potHole: what's waiting on Joseph
 
-Written 2026-11-19. Three things, each ready up to the part only you can do. HANDOFF.md has the history.
+Written 2026-11-19. One thing needs you (push messages); the other two are here so nothing is left hanging. HANDOFF.md has the history.
 
 ## 1. Push messages (new prices reach a phone in the background at once)
 
@@ -69,17 +69,13 @@ unless you change your mind.
 **When it starts to matter:** your home line uploads at about 66 Mbps. A new phone downloading Oklahoma (20 MB)
 takes 3 seconds of that. It becomes a problem at roughly dozens of new installs in the same minute, not before.
 
-## 3. A real phone
+## 3. Speed testing (nothing for you to do)
 
-Every speed number so far is from the emulator on the PC. A real phone settles them.
+Speed is measured on the emulator on the desktop, not by you on a phone (your call, 2026-11-19). The numbers for
+0.6.9, Tulsa at 25 miles: the search itself 25 to 50 ms, 31 to 53 ms with the answer read; opening the app about
+0.6 s. The emulator runs the PC's kind of processor, so these show what got faster and by how much; they can't say
+what a particular phone will show. Running a phone's processor on the PC is far slower than any phone, so it
+wouldn't say either.
 
-1. On the phone, open https://pothole.minijoe.dev and install **0.6.9** (or accept the update the app offers).
-2. Open it, go to **Settings**, turn on **Show search step times (for measuring speed)**, and save.
-3. Search Tulsa at 25 miles three times. After each, the top line reads like
-   `80,534 offers at 115 stores: search 26 ms, 33 ms in all`.
-4. Send me those three lines, and say which phone it is.
-5. Also worth a look while you're there: the home screen widget, and a trip's "Navigate" link opening your map app.
-   Both were on your list from before.
-
-On the emulator those numbers are 25 to 50 ms for "search" and 31 to 53 "in all". A mid-range phone is usually
-somewhat slower than that; if "in all" is over 150 ms there's more to do.
+Still yours from before, whenever you have the app on your phone: the home screen widget, and a trip's "Navigate"
+link opening your map app.
