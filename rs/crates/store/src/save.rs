@@ -897,6 +897,8 @@ mod tests {
     fn a_size_from_the_name_is_read_again_as_today() {
         // Saved before the 2026-11-17 fix: 7 × 3.5 g; today the eighth is the pack's total.
         assert_eq!(name_size_now("multipack in name (7 × 3.5 g)", "Mag High | 3.5g | Oreoz | 7pk", 20.0, Some(24.5)), Some((Some(3.5), String::new())));
+        // Saved before 2026-11-20: 6 × 3 g; today a 3 g size in a 6-pack is the pack's.
+        assert_eq!(name_size_now("multipack in name (6 × 3 g)", "Roaring 20s - 6 Pack Prerolls 3g - Forest Fire", 15.0, Some(18.0)), Some((Some(3.0), String::new())));
         // A pack read the same today is left alone.
         assert_eq!(name_size_now("multipack in name (5 × 0.5 g)", "Pre-roll 5pk 0.5g", 20.0, Some(2.5)), None);
         // Cones read as a quarter ounce: no size today.

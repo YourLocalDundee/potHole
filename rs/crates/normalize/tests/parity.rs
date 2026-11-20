@@ -124,7 +124,11 @@ fn matches_the_typescript() {
             c.eq("weightFromName", it, json!(weights::weight_from_name(name)), &case["weightFromName"]);
         }
         // Changed on purpose (2026-11-17): "7pk 3.5g" is 3.5 g in all, not 7 × 3.5 g; "6-14pk ... 10pk" is no pack.
-        let packs_changed = eighth_pack.is_match(name) || products::ambiguous_pack(name);
+        // (2026-11-20) Any size from 1.5 g in a pack of three or more is the pack's ("5pk 2.5g"), where the
+        // TypeScript read it as each piece's.
+        let ts_pack = &case["packSize"];
+        let ts_piece_whole = ts_pack["count"].as_f64().is_some_and(|n| n > 2.0) && ts_pack["pieceG"].as_f64().is_some_and(|g| (1.5..=3.5).contains(&g));
+        let packs_changed = eighth_pack.is_match(name) || products::ambiguous_pack(name) || ts_piece_whole;
         if !packs_changed {
             c.eq("packSize", it, opt(pack, |p| json!({ "count": p.count, "pieceG": p.piece_g, "totalG": p.total_g })), &case["packSize"]);
             c.eq("packTier cheap", it, tiers_json(&products::pack_tier(tier(1.0), pack)), &case["packTierCheap"]);

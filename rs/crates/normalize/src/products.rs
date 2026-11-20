@@ -86,6 +86,7 @@ pub fn pack_size(name: &str) -> Option<Pack> {
             (js::re(&format!(r"\((\d+)\)\s*{g}"), "i"), true),
         ]
     });
+    static EACH: LazyLock<Regex> = LazyLock::new(|| js::re(r"\d\s*(?:g|grams?)\s*(?:each|ea)\b", "i"));
     // Two different counts ("6-14pk ... 10pk") or a range ("6-14pk"): no pack can be trusted (2026-11-17).
     if ambiguous_pack(name) {
         return None;
@@ -94,8 +95,12 @@ pub fn pack_size(name: &str) -> Option<Pack> {
         let Some(m) = re.captures(name) else { continue };
         let (a, b) = (js::number(&m[1]), js::number(&m[2]));
         let (count, piece_g) = if *count_first { (a, b) } else { (b, a) };
-        // "7pk | 3.5g": an eighth is the pack's total, not each joint's (St. Louis, 2026-11-17).
-        if count > 2.0 && count <= 100.0 && piece_g == 3.5 {
+        // "7pk | 3.5g": an eighth is the pack's total, not each joint's (St. Louis, 2026-11-17). So is any size from
+        // 1.5 g in a pack of three or more: "5pk 1.75g" (Dogwalkers minis), "5PK | 2g", "5pk 2.5g", "3pk 3g", read
+        // as 5 or 3 pieces of that size until 2026-11-20 (161 offers in 8 states, "6 Pack Prerolls 3g" at 18 g).
+        // Under 1.5 g it's each piece's ("Infused Blunts 1.3g 5 pack | 6.5g"), and so is any size the name says is
+        // each one's ("Infused Joints | 1.5g each | 5pk").
+        if count > 2.0 && count <= 100.0 && (1.5..=3.5).contains(&piece_g) && !EACH.is_match(name) {
             return Some(Pack { count: count as u32, piece_g: js::round(piece_g / count * 1000.0) / 1000.0, total_g: piece_g });
         }
         if count > 1.0 && count <= 100.0 && piece_g > 0.0 && piece_g <= 3.5 {
@@ -420,6 +425,11 @@ mod ambiguous_packs {
         assert!(!ambiguous_pack("Area 52 - 5 Pack 1g Prerolls"));
         assert_eq!(pack_size("Gush Mints Pre-Roll 7pk | 3.5g").map(|p| (p.count, p.total_g)), Some((7, 3.5)));
         assert_eq!(pack_size("Joints 2pk 3.5g").map(|p| p.total_g), Some(7.0));
+        assert_eq!(pack_size("Roaring 20s - 6 Pack Prerolls 3g - Forest Fire").map(|p| (p.count, p.total_g)), Some((6, 3.0)));
+        assert_eq!(pack_size("Dogwalkers Choclava Pre-Roll Pack 5 Pack | 1.75g").map(|p| (p.piece_g, p.total_g)), Some((0.35, 1.75)));
+        assert_eq!(pack_size("Lil Leftys Maui Pineapple | Infused Blunts 1.3g 5 pack | 6.5g").map(|p| p.total_g), Some(6.5));
+        assert_eq!(pack_size("Churro Cheesecake | Infused Joints | 1.5g each | 5pk").map(|p| p.total_g), Some(7.5));
+        assert_eq!(pack_size("Cantaloupe Haze | Mini Infused Pre-Roll | 2G | 5pk").map(|p| p.total_g), Some(2.0));
         assert!(!ambiguous_pack("Cali Vibes 2g Rice 3pk 8ct"));
     }
 }

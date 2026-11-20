@@ -328,8 +328,14 @@ fn changed_on_purpose(got: &Value) -> bool {
         v.get("weightSource").and_then(Value::as_str) == Some("parsed from name")
             || v.get("prices").and_then(Value::as_array).is_some_and(|p| p.iter().any(|t| t.get("weightSource").and_then(Value::as_str) == Some("parsed from name")))
     };
+    // A size from 1.5 g in a pack of three or more is the pack's ("Mini Infused Pre-Roll | 2G | 5pk", 2026-11-20).
+    let whole_pack = |n: &str| normalize::products::pack_size(n).is_some_and(|p| p.count > 2 && (1.5..=3.5).contains(&p.total_g) && p.piece_g < 1.5 && {
+        let total = normalize::js::num_text(p.total_g);
+        regex::Regex::new(&format!(r"(?i)(?:^|[^\d.]){}\s*(?:g|grams?)\b", regex::escape(&total))).unwrap().is_match(n)
+    });
     let one = |v: &Value| {
-        jane_size(v) || v.get("name").and_then(Value::as_str).is_some_and(|n| re.is_match(n) || eighth.is_match(n) || normalize::products::ambiguous_pack(n))
+        jane_size(v)
+            || v.get("name").and_then(Value::as_str).is_some_and(|n| re.is_match(n) || eighth.is_match(n) || normalize::products::ambiguous_pack(n) || whole_pack(n))
     };
     match got {
         Value::Array(a) => a.iter().any(one),

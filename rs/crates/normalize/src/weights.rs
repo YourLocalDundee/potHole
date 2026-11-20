@@ -219,7 +219,7 @@ mod pack_thc {
         // The name has the pack: its size.
         let (w, note) = pre_roll_pack_size("Pre-rolls", "Maui Skunk Cookies 0.5g/2pk Pre-Roll", 28.0).unwrap();
         assert_eq!((w, note.as_str()), (Some(1.0), "size listed as 28 g; the name says 2 × 0.5 g"));
-        assert_eq!(pre_roll_pack_size("Infused Pre-rolls", "Cali Blaze Infused Joints 3pk 1.875g - Tropical Smoothie (H)", 1875.0).unwrap().0, Some(5.625));
+        assert_eq!(pre_roll_pack_size("Infused Pre-rolls", "Cali Blaze Infused Joints 3pk 1.875g - Tropical Smoothie (H)", 1875.0).unwrap().0, Some(1.875));
         // Possible sizes, other types and names with no count are left alone.
         assert_eq!(pre_roll_pack_size("Pre-rolls", "Mini Joints 10pk", 5.0), None);
         assert_eq!(pre_roll_pack_size("Pre-rolls", "Big Blunt 2pk", 8.0), None);
