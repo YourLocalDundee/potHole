@@ -43,7 +43,6 @@ class SettingsActivity : Activity() {
     private lateinit var status: android.widget.TextView
     private lateinit var timerText: android.widget.TextView
     private lateinit var updateText: android.widget.TextView
-    private lateinit var roadsText: android.widget.TextView
     private lateinit var mapsText: android.widget.TextView
     private lateinit var homeZip: EditText
     private lateinit var homeMiles: EditText
@@ -75,7 +74,6 @@ class SettingsActivity : Activity() {
         status = text()
         timerText = text()
         updateText = text()
-        roadsText = text()
         mapsText = text()
         homeText = text()
         navText = text()
@@ -110,12 +108,8 @@ class SettingsActivity : Activity() {
             navText,
             button("Change the map app") { Nav.choose(this) { showNav() } },
             text("Home area", 16f),
-            text("Your ZIP code and how many miles around it. The phone keeps every road there for routing with no signal, and main roads elsewhere."),
+            text("Your ZIP code and how many miles around it: the stores there are kept fresh, and their deals come first."),
             row(homeZip, homeMiles, button("Save home") { saveHome() }), homeText,
-            text("Roads for routing with no signal", 16f),
-            text("With a state's roads on the phone, trips and drive times are worked out here, with no network: main roads across the state, every road in your home area. Download on Wi-Fi."),
-            roadsText,
-            row(button("Download roads") { offerRoads() }, button("Remove roads") { removeRoads() }),
             text("Map with no signal", 16f),
             text("The map of each state on the phone, to street level, so it draws with no network (Oklahoma about 70 MB, larger states more). Download on Wi-Fi."),
             mapsText,
@@ -127,38 +121,31 @@ class SettingsActivity : Activity() {
         read(Core.profile(WireOut().u8(1).bytes()))
         showStates()
         showInfo(updateInfo())
-        showRoads()
         showMaps()
         showHome()
     }
 
     private fun showHome(how: String = "") {
-        val h = Roads.home(this)
+        val h = HomeArea.home(this)
         if (h != null && !homeZip.hasFocus()) homeZip.setText(h.zip)
         if (!homeMiles.hasFocus()) homeMiles.setText((h?.miles ?: 35.0).toString().removeSuffix(".0"))
         homeText.text = (if (h == null) "Not set." else String.format(Locale.US, "%s, %s miles around", h.label, h.miles.toString().removeSuffix(".0"))) + how
     }
 
-    /** Finds the ZIP's centre (zippopotam.us, through Rust), keeps it, and fetches the local roads around it when any state's roads are here. */
+    /** Finds the ZIP's centre (zippopotam.us, through Rust) and keeps it. */
     private fun saveHome() {
         val zip = homeZip.text.toString().trim()
         val miles = homeMiles.text.toString().toDoubleOrNull()?.takeIf { it > 0 } ?: return showHome("\nMiles as a number above 0")
         if (!Regex("\\d{5}").matches(zip)) return showHome("\nA ZIP code is 5 digits")
         homeText.text = "Finding $zip…"
-        val base = base()
         Ui.work.execute {
             val found = readPlaces(Core.places(WireOut().text(zip).u8(0).bytes())).getOrNull()?.firstOrNull()
             if (found == null) return@execute runOnUiThread { showHome("\nNo place found for $zip") }
-            Roads.setHome(this, Home(zip, found.label, found.lat, found.lon, miles))
+            HomeArea.set(this, Home(zip, found.label, found.lat, found.lon, miles))
             CheckIn.send(this)
             runOnUiThread { homeZip.clearFocus(); homeMiles.clearFocus(); showHome() }
-            if (Roads.onPhone(this).isEmpty()) return@execute
-            val r = runCatching { Roads.fillHome(this, base, Roads.offered(base)) { line -> runOnUiThread { roadsText.text = line } } }
-            runOnUiThread { showRoads(r.exceptionOrNull()?.let { "\n${it.message}" } ?: "\nLocal roads are ready for your home area.") }
         }
     }
-
-    private fun base(): String = Roads.base()
 
     private fun showMaps(how: String = "") {
         val have = OfflineMap.onPhone(this)
@@ -194,49 +181,6 @@ class SettingsActivity : Activity() {
             }
             runOnUiThread { showMaps(notes.joinToString("") + "\nThe Search screen uses them the next time it opens.") }
         }
-    }
-
-    private fun showRoads(how: String = "") {
-        val have = Roads.onPhone(this)
-        val (n, bytes) = Roads.localOnPhone(this)
-        roadsText.text = (if (have.isEmpty()) "None on this phone." else have.entries.joinToString("\n") { (st, b) -> "$st main roads: ${b / 1_000_000} MB" }) +
-            (if (n > 0) "\nLocal roads around home: $n tiles, ${bytes / 1_000_000} MB" else if (have.isNotEmpty() && Roads.home(this) == null) "\nSet your home area above for its local roads." else "") + how
-    }
-
-    /** The server's road tiles for the phone's states first, then the rest, to download one. */
-    private fun offerRoads() {
-        roadsText.text = "Asking the server which roads it has…"
-        val base = base()
-        Ui.work.execute {
-            val r = runCatching { Roads.offered(base) }
-            val mine = readStates(Core.states()).getOrNull().orEmpty().map { it.state }.toSet()
-            runOnUiThread {
-                val index = r.getOrElse { showRoads("\n${it.message}"); return@runOnUiThread }
-                val list = index.states.sortedBy { if (it.state in mine) 0 else 1 }
-                if (list.isEmpty()) return@runOnUiThread showRoads("\nThe server has no road tiles yet.")
-                val labels = list.map { String.format(Locale.US, "%s main roads: %,d MB to download, %,d MB on the phone", it.state, it.bytes / 1_000_000, it.tarBytes / 1_000_000) }
-                AlertDialog.Builder(this).setTitle("Download roads").setItems(labels.toTypedArray()) { _, i -> downloadRoads(base, index, list[i]) }
-                    .setNegativeButton("Cancel") { _, _ -> showRoads() }.show()
-            }
-        }
-    }
-
-    private fun downloadRoads(base: String, index: RoadIndex, road: RoadFile) {
-        roadsText.text = "${road.state}: downloading roads…"
-        Ui.work.execute {
-            val t = SystemClock.elapsedRealtime()
-            val r = runCatching { Roads.download(this, base, index, road) { line -> runOnUiThread { roadsText.text = line } } }
-            val s = (SystemClock.elapsedRealtime() - t) / 1000
-            runOnUiThread { r.onFailure { showRoads("\n${it.message}") }.onSuccess { showRoads("\n${road.state}'s roads are ready (${s} s). Trips there now route on the phone.") } }
-        }
-    }
-
-    private fun removeRoads() {
-        val have = Roads.onPhone(this).keys.toList()
-        if (have.isEmpty()) return showRoads()
-        AlertDialog.Builder(this).setTitle("Remove roads").setItems(have.toTypedArray()) { _, i ->
-            Ui.work.execute { Roads.remove(this, have[i]); runOnUiThread { showRoads("\n${have[i]}'s roads removed.") } }
-        }.setNegativeButton("Cancel", null).show()
     }
 
     override fun onResume() {

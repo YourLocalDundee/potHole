@@ -228,7 +228,10 @@ impl TripAsk {
     /// Asks the routing server for the drive times between the stops, plans the order, then asks for its line.
     pub fn route(&self) -> Result<Routed, String> {
         let index_of: HashMap<u32, usize> = self.ids.iter().enumerate().map(|(i, id)| (*id, i + 1)).collect();
-        let m = block_on(router()?.matrix(&self.points))?.map_err(|e| e.to_string())?;
+        let m = block_on(router()?.matrix(&self.points))?.map_err(|e| match e {
+            route::Error::Unreachable(_) => "Planning the route needs a connection, and the routing server can't be reached.".to_owned(),
+            e => e.to_string(),
+        })?;
         let plan = plan_route(&self.ids, &self.stores, &m.sec, &m.miles, &index_of, self.minutes, self.not_before);
         if plan.stops.is_empty() {
             return Err("No road route reaches every store in the cart.".into());

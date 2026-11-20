@@ -35,7 +35,7 @@ class CheapestWidget : AppWidgetProvider() {
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(ComponentName(context, CheapestWidget::class.java))
             if (ids.isEmpty()) return
-            val home = Roads.home(context)
+            val home = HomeArea.home(context)
             if (home != null) {
                 val wants = Wants(25.0, 0, false, "", "price:asc", mapOf(
                     "productTypes" to Filter.Texts(listOf("Flower")), "sizesG" to Filter.Numbers(listOf(3.5)), "hideFlagged" to Filter.Yes,

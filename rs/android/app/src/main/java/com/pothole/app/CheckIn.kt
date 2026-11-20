@@ -28,7 +28,7 @@ object CheckIn {
     /** The home area (when set), and [pin] when given. */
     fun send(context: Context, pin: Pair<Double, Double>? = null) {
         val parts = mutableListOf("\"profile\":\"${profile(context)}\"")
-        Roads.home(context)?.let { h -> parts += String.format(Locale.US, "\"home\":{\"lat\":%.4f,\"lon\":%.4f,\"miles\":%.1f}", h.lat, h.lon, h.miles) }
+        HomeArea.home(context)?.let { h -> parts += String.format(Locale.US, "\"home\":{\"lat\":%.4f,\"lon\":%.4f,\"miles\":%.1f}", h.lat, h.lon, h.miles) }
         if (pin != null) {
             // About 5 miles a cell (store::DEMAND_CELL), so moving the pin a little doesn't send again.
             val cell = "${Math.floor(pin.first / 0.07).toInt()},${Math.floor(pin.second / 0.07).toInt()}"
@@ -41,7 +41,7 @@ object CheckIn {
         // Sponsored spots shown and tapped since the last check-in (counts only).
         val sponsor = Sponsors.pending(context)
         if (sponsor != null) parts += "\"sponsor\":$sponsor"
-        if (pin == null && Roads.home(context) == null && sponsor == null) return
+        if (pin == null && HomeArea.home(context) == null && sponsor == null) return
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (pin == null && System.currentTimeMillis() - prefs.getLong("homeAt", 0) < HOME_EVERY_MS) return
         runCatching {

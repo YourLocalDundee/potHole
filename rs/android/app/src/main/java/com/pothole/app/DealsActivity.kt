@@ -67,7 +67,7 @@ class DealsActivity : Activity() {
         val r = answer(Core.deals(req.bytes())).getOrElse {
             deals = emptyList()
             // Nothing searched yet: the deals 25 miles around home, from a search run here (once).
-            val home = Roads.home(this)
+            val home = HomeArea.home(this)
             if (home != null && !searchedHome) {
                 searchedHome = true
                 status.text = "Finding the deals around home…"

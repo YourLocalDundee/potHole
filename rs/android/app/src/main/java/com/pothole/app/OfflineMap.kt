@@ -49,7 +49,7 @@ object OfflineMap {
 
     /** Downloads a state's map from minime (or the "Updates from" server), [say]ing the progress. Off the screen's thread. */
     fun download(context: Context, state: String, say: (String) -> Unit): Result<Long> = runCatching {
-        val c = URL("${Roads.base()}maps/$state.pmtiles").openConnection() as HttpURLConnection
+        val c = URL("${HomeArea.base()}maps/$state.pmtiles").openConnection() as HttpURLConnection
         c.connectTimeout = 15_000
         c.readTimeout = 60_000
         if (c.responseCode != 200) error("The server has no map for $state yet (HTTP ${c.responseCode})")
@@ -79,7 +79,7 @@ object OfflineMap {
 
     /** The server's maps (`maps/index.json`): state to bytes. Off the screen's thread. */
     fun offered(): Result<Map<String, Long>> = runCatching {
-        val c = URL("${Roads.base()}maps/index.json").openConnection() as HttpURLConnection
+        val c = URL("${HomeArea.base()}maps/index.json").openConnection() as HttpURLConnection
         c.connectTimeout = 15_000
         c.readTimeout = 30_000
         if (c.responseCode != 200) error("The server has no maps yet (HTTP ${c.responseCode})")

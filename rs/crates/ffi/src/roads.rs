@@ -1,18 +1,15 @@
-//! The roads on the phone (`route`): drive-time areas and drive minutes for the search, and the cart's route plan.
-//! Valhalla is asked in the routing plan's order, minime's first and the public server last (PLAN-NO-NODE.md
-//! "Routing plan"); with no server reachable, a drive-time area falls back to a circle, as today's phone app does.
+//! Drive times for the search and the cart's route plan (`route`), from the public routing server: the phone keeps no
+//! roads of its own (app 0.6.13), and minime's Valhalla is stopped (HANDOFF.md 2026-11-20), so the phone asks the
+//! public server straight away rather than first spending a request on minime's address each minute. With no
+//! connection, a drive-time area falls back to a circle.
 
 use route::{LatLon, Router};
 use search::Geometry;
 use std::sync::OnceLock;
 
-/// minime's Valhalla as the phone would reach it. Caddy doesn't send this path to Valhalla yet, so today the web app
-/// answers it with a page, which `route` skips (and then asks the public server first for a minute).
-pub const MINIME: &str = "https://pothole.minijoe.dev/valhalla";
-
 pub fn router() -> Result<&'static Router, String> {
     static R: OnceLock<Result<Router, String>> = OnceLock::new();
-    R.get_or_init(|| Router::new(&[MINIME])).as_ref().map_err(Clone::clone)
+    R.get_or_init(|| Router::new(&[])).as_ref().map_err(Clone::clone)
 }
 
 pub fn block_on<T>(f: impl std::future::Future<Output = T>) -> Result<T, String> {
@@ -40,6 +37,14 @@ impl search::Roads for PhoneRoads {
 
     fn minutes_from(&self, (lon, lat): (f64, f64), targets: &[(f64, f64)]) -> Result<Vec<Option<f64>>, String> {
         let to: Vec<LatLon> = targets.iter().map(|&(lon, lat)| LatLon { lat, lon }).collect();
-        block_on(router()?.minutes_from(LatLon { lat, lon }, &to))?.map_err(|e| e.to_string())
+        block_on(router()?.minutes_from(LatLon { lat, lon }, &to))?.map_err(plain)
+    }
+}
+
+/// A routing error in words for the screen: with no connection, just that (the phone has no roads of its own).
+pub fn plain(e: route::Error) -> String {
+    match e {
+        route::Error::Unreachable(_) => "they need a connection, and the routing server can't be reached".into(),
+        e => e.to_string(),
     }
 }

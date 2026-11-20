@@ -202,7 +202,19 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
     from 1.5 to 3.5 g in a pack of 3+ is the pack's total ("Roaring 20s - 6 Pack Prerolls 3g" was 18 g at $0.83/g,
     Dogwalkers' "5pk 1.75g" minis 8.75 g), unless the name says "each". 8 rebuilt states checked: none left.
   - 0.6.12 carries all of the above and the 11-20 size fixes (`fix_sizes`, `name_size_now`) for the phone's own
-    refresh. Push messages move to 0.6.13 (NEXT-STEPS.md).
+    refresh. Push messages move to 0.6.14 (NEXT-STEPS.md).
+- **No routing on the phone; app 0.6.13 (123) on the download page** (Joseph, 2026-11-20: "Remove it, require
+  connection"). valhalla-mobile is gone (Roads.kt, the Settings section "Roads for routing with no signal", the cart's
+  tile fetch, `Core.useLocalRoads`, `route::set_local`). APKs: arm64 13.38 to 10.26 MB, 32-bit 11.39 to 8.42 MB.
+  - Drive times, drive-time areas and trip routes now come from the public server only (`Router::new(&[])` in
+    ffi/roads.rs): minime's /valhalla answers 502 with its Valhalla stopped, which cost a request each minute. With
+    no signal a drive-time area is still a circle. Checked in airplane mode on the emulator.
+  - The home area stays (deals, widget, morning notice, demand refreshes, the state offered first): HomeArea.kt,
+    same "roads" preferences so a set home stays set. Tiles an older version downloaded (files/roads) are deleted on
+    first open (`HomeArea.dropOldRoads`); checked on the emulator with planted files.
+  - Left on minime for Joseph: the road tiles under states/roads (state-tiles.py) and Valhalla's stopped container and
+    files. Nothing reads them now; removing them is his call.
+  - Emulator: cold start median ~689 ms (same as 0.6.12); Kalamazoo with drive times showed "33 min drive".
 - Also seen: Dutchie answering 403 to fetcherd (`dutchie.com is paused: 3 refusals`), areas 12 and 15 failing.
   Valhalla holds 870 MB in swap but only 40 MB in memory (cold, potHole's own router): left alone.
 

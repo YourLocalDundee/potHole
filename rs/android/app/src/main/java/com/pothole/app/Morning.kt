@@ -32,7 +32,7 @@ object Morning {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val today = LocalDate.now().toString()
         if (prefs.getString("day", "") == today) return
-        val home = Roads.home(context) ?: return
+        val home = HomeArea.home(context) ?: return
         if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val req = Search.request("", Area.Point(home.lat, home.lon), Wants(25.0, 0, false, "", "deal_score:asc", mapOf("onSaleOnly" to Filter.Yes)), 20)
         val found = Search.read(Core.search(req)).getOrNull() ?: return

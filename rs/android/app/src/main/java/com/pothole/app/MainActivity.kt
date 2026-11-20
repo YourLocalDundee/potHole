@@ -390,7 +390,7 @@ class MainActivity : Activity() {
         if (resumed) mapView.onResume()
         mapView.getMapAsync { m ->
             map = m
-            val h = Roads.home(this)
+            val h = HomeArea.home(this)
             m.cameraPosition = CameraPosition.Builder().target(if (h != null) LatLng(h.lat, h.lon) else LatLng(36.154, -95.9928)).zoom(8.5).build()
             // The offline map when a state's map is on the phone (Settings), else OpenFreeMap online.
             m.setStyle(OfflineMap.style(this)?.let { Style.Builder().fromJson(it) } ?: Style.Builder().fromUri(STYLE)) { style -> addLayers(style); showLayers() }
@@ -1234,10 +1234,10 @@ class MainActivity : Activity() {
      * Settings can change). Asked once; "Not now" leaves it for Settings. Then [then].
      */
     private fun askHome(then: () -> Unit) {
-        Roads.markAskedHome(this)
+        HomeArea.markAsked(this)
         val zip = EditText(this).apply { hint = "ZIP code"; inputType = InputType.TYPE_CLASS_NUMBER }
         AlertDialog.Builder(this).setTitle("Your home ZIP code")
-            .setMessage("potHole keeps the stores around home fresh, and every road there for routing with no signal. You can change it in Settings.")
+            .setMessage("potHole keeps the stores around home fresh and shows the deals near it first. You can change it in Settings.")
             .setView(zip)
             .setPositiveButton("Save") { _, _ ->
                 val z = zip.text.toString().trim()
@@ -1245,7 +1245,7 @@ class MainActivity : Activity() {
                 work.execute {
                     val found = readPlaces(Core.places(WireOut().text(z).u8(0).bytes())).getOrNull()?.firstOrNull()
                     if (found != null) {
-                        Roads.setHome(this, Home(z, found.label, found.lat, found.lon, 35.0))
+                        HomeArea.set(this, Home(z, found.label, found.lat, found.lon, 35.0))
                         CheckIn.send(this)
                     }
                     runOnUiThread {
@@ -1282,8 +1282,8 @@ class MainActivity : Activity() {
         val t = SystemClock.elapsedRealtime()
         var states = readStates(Core.open(filesDir.path))
         val ms = SystemClock.elapsedRealtime() - t
-        // Downloaded road tiles route on the phone first (no-op when there are none).
-        runCatching { Roads.load(this) }
+        // Road tiles from before 0.6.13, which nothing reads now (no-op once they're gone).
+        runCatching { HomeArea.dropOldRoads(this) }
         // State updates on their own from now on (a job already scheduled keeps its timing).
         updateInfo().onSuccess { Updates.schedule(this, it.every) }
         runOnUiThread {
@@ -1306,7 +1306,7 @@ class MainActivity : Activity() {
                     Updates.offerStates(this, { if (it.isNotEmpty()) status.text = it }) { showStates(readStates(Core.states()), "downloaded"); showLayers() }
                 }
             }
-            val home = { if (Roads.home(this) == null && !Roads.askedHome(this)) askHome(offer) else offer() }
+            val home = { if (HomeArea.home(this) == null && !HomeArea.asked(this)) askHome(offer) else offer() }
             // 21 and older only, asked once before anything else (Colorado's and Connecticut's rules for cannabis
             // ads on phones; the sponsored spots are ads).
             if (getSharedPreferences("age", MODE_PRIVATE).getBoolean("21", false)) home() else askAge(home)

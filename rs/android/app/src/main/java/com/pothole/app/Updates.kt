@@ -150,7 +150,7 @@ object Updates {
     /** The state to offer first: the home ZIP's state when one is set, else where the phone is (location allowed and
      *  a fix); null otherwise. Off the screen's thread. */
     private fun stateHere(context: Context): String? {
-        Roads.home(context)?.let { h -> at(h.lat, h.lon)?.let { return it } }
+        HomeArea.home(context)?.let { h -> at(h.lat, h.lon)?.let { return it } }
         val fix = here(context) ?: return null
         return at(fix.latitude, fix.longitude)
     }
