@@ -76,23 +76,71 @@ fn outline_of(k: &Kept) -> model::Outline {
     model::Outline { polygons }
 }
 
-/// Reads a state file in and touches every page of it on a background thread, so the first search finds the pages
-/// already mapped instead of waiting on storage and faulting them in one by one (Tulsa's first search was 944 to
-/// 1,225 ms on the emulator, the next ones 130 to 190 ms). Once per file. Only the state searched last is warmed when
-/// the app opens (until 0.6.9 every state was: 1.6 GB read at each start with 15 states), and another state when a
-/// search first goes to it.
+/// The parts of a state file a search doesn't read, only a product's page: the price history, the item and image URLs
+/// and the sources' item ids (17 MB of Oklahoma's 159). Left out of `warm`, they load when a page reads them. The
+/// strings stay warm: a search reads the names of the rows it shows, one page of the string blob each, and with them
+/// cold Tulsa's first search took 1.3 s on the emulator instead of 0.1 (2026-11-20). Sorted byte ranges within the map.
+fn cold_ranges(k: &Kept) -> Vec<(usize, usize)> {
+    let base = k.map.as_ptr() as usize;
+    fn range<T>(v: &[T], base: usize) -> (usize, usize) {
+        let start = v.as_ptr() as usize - base;
+        (start, start + std::mem::size_of_val(v))
+    }
+    let (f, it) = (k.file(), &k.file().items);
+    let mut cold = vec![
+        range(f.history_at.as_slice(), base),
+        range(f.history_price.as_slice(), base),
+        range(f.history_sale.as_slice(), base),
+        range(f.prices.history.as_slice(), base),
+        range(it.item_url.as_slice(), base),
+        range(it.item_url_head.as_slice(), base),
+        range(it.image_url.as_slice(), base),
+        range(it.image_url_head.as_slice(), base),
+        range(it.source_item_id.as_slice(), base),
+    ];
+    cold.sort_unstable();
+    cold
+}
+
+/// Reads the parts of a state file a search uses in, and touches their pages, on a background thread, so the first
+/// search finds them mapped instead of waiting on storage and faulting them in one by one (Tulsa's first search was
+/// 944 to 1,225 ms on the emulator, the next ones 130 to 190 ms). Once per file. Only the state searched last is warmed
+/// when the app opens (until 0.6.9 every state was: 1.6 GB read at each start with 15 states), and another state when
+/// a search first goes to it. Until 0.6.12 the whole file was (`cold_ranges`).
 fn warm(k: Arc<Kept>) -> Arc<Kept> {
     if k.warmed.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return k;
     }
-    #[cfg(unix)]
-    let _ = k.map.advise(memmap2::Advice::WillNeed);
     let held = Arc::clone(&k);
     let _ = std::thread::Builder::new().name("warm".into()).spawn(move || {
+        const PAGE: usize = 4096;
+        let len = held.map.len();
+        // The warm stretches: what lies between the cold ranges, in whole pages.
+        let mut warm: Vec<(usize, usize)> = Vec::new();
+        let mut at = 0;
+        for (start, end) in cold_ranges(&held) {
+            let (start, end) = (start.min(len), end.min(len));
+            if start > at {
+                warm.push((at, start));
+            }
+            at = at.max(end);
+        }
+        warm.push((at, len));
+        #[cfg(unix)]
+        for &(start, end) in &warm {
+            let from = start / PAGE * PAGE;
+            if end > from {
+                let _ = held.map.advise_range(memmap2::Advice::WillNeed, from, end - from);
+            }
+        }
         let mut sum = 0u8;
-        for page in held.map.chunks(4096) {
-            // Safety: reading a byte of a live map.
-            sum = sum.wrapping_add(unsafe { std::ptr::read_volatile(page.as_ptr()) });
+        for (start, end) in warm {
+            let mut page = start / PAGE * PAGE;
+            while page < end {
+                // Safety: reading a byte of a live map.
+                sum = sum.wrapping_add(unsafe { std::ptr::read_volatile(held.map.as_ptr().add(page)) });
+                page += PAGE;
+            }
         }
         std::hint::black_box(sum);
     });

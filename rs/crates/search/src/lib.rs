@@ -427,11 +427,16 @@ fn is_dose_type(code: u8) -> bool {
     matches!(ProductType::from_code(code), Some(ProductType::Edibles | ProductType::Drinks))
 }
 
+/// Files built from this time on (packd on 26be490, 2026-11-20 17:25:18 UTC, and the app's own refresh since 0.6.12)
+/// carry an edible's or drink's package THC in `items.thc_mg` already, worked out from its name when the file was built.
+const DOSES_PACKED_SINCE: i64 = 1_795_195_518_000;
+
 /// The package's THC in mg: for edibles and drinks, the total their name gives ("100mg | 10ct"), else the source's;
-/// for other types, the source's.
+/// for other types, the source's. Read from the file as it's built since `DOSES_PACKED_SINCE`; an older file's names
+/// are read here (every edible's in the area, in every search, until then).
 fn dose_mg(f: &pack::ArchivedStateFile, item: usize, ty: u8) -> Option<f64> {
     let stored = opt(f.items.thc_mg[item].to_native());
-    if !is_dose_type(ty) {
+    if !is_dose_type(ty) || f.built_at.to_native() >= DOSES_PACKED_SINCE {
         return stored;
     }
     normalize::dose::package_mg(f.strings.get(f.items.name[item].to_native())).or(stored)
