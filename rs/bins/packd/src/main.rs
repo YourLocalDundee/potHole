@@ -257,8 +257,10 @@ fn due(store: &Store, st: State, last: Option<&Entry>, seen: Option<i64>) -> Res
     let e = |e: store::Error| e.to_string();
     let r = store.read().map_err(e)?;
     let areas: Vec<model::RefreshArea> = r.areas().map_err(e)?.into_iter().filter(|a| a.state == Some(st)).collect();
-    // A product merge made or undone changes every state's file, as a refresh does.
-    let merged = r.merges_changed_at().map_err(e)?.map_or(0, |t| t.0);
+    // A product merge made or undone changes every state's file, as a refresh does; so does `pothole-cli repack-all`
+    // (a change in how files are built, such as a fix that leaves something out, reaching every state at once).
+    let repack = r.meta_text(store::REPACK_ALL_AT).map_err(e)?.and_then(|t| t.parse::<i64>().ok()).unwrap_or(0);
+    let merged = r.merges_changed_at().map_err(e)?.map_or(0, |t| t.0).max(repack);
     let latest = areas.iter().filter_map(|a| a.last_run_at).map(|t| t.0).max().unwrap_or(0).max(merged);
     let Some(last) = last else { return Ok(Some(latest)) };
     Ok((latest > last.refreshed_at.max(seen.unwrap_or(0))).then_some(latest))

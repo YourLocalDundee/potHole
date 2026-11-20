@@ -8,6 +8,7 @@
 //!   pothole-cli tables DIR                     each table's rows and pages in the store, biggest first
 //!   pothole-cli census DIR                     how much of the item tables is items on menus and how much off them
 //!   pothole-cli rebuild FROM TO                a fresh, full-paged copy of the store (fetcherd and packd stopped)
+//!   pothole-cli repack-all DIR                 packd builds every state's file again (after a change in how they're built)
 //!   pothole-cli check-states DIR               checks packd's folder as a phone would: every hash, every delta applied
 //!   pothole-cli repack FILE DIR OUT            a state file into a new store in DIR (`store::unpack`) and packed again
 //!   pothole-cli trend DAY DIR                  one Central-time day's price trend (YYYY-MM-DD), worked out, as JSON lines
@@ -63,6 +64,14 @@ async fn main() {
         ["kept", st, dir] => kept(st, dir),
         ["tables", dir] => tables(dir),
         ["rebuild", from, to] => rebuild(from, to),
+        ["repack-all", dir] => {
+            let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("can't open the store");
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+            let mut w = store.write().expect("write");
+            w.put_meta_text(store::REPACK_ALL_AT, &now.to_string()).expect("write");
+            w.commit().expect("commit");
+            println!("every state's file is built again by packd (one at a time; a state that comes out the same gets no new file)");
+        }
         ["census", dir] => {
             let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("can't open the store");
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;

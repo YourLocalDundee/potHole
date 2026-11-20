@@ -154,6 +154,9 @@ pub struct Dbs {
     items_removed: Db,
 }
 
+/// `meta`'s name for when every state's file was last asked to be built again (`pothole-cli repack-all`; packd).
+pub const REPACK_ALL_AT: &str = "repack_all_at";
+
 /// `meta`'s name for the earliest price history time (`View::history_since`).
 pub const HISTORY_SINCE: &str = "history_since";
 
