@@ -102,6 +102,33 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 
 ## Next session: where things stand
 
+**2026-11-20: fitting the store into minime (Joseph: get it "to fit and share with the resources" on minime, find
+"the biggest resource draws" and take them down "without losing the speed").** minime is a 4-core N100 with 16 GB
+(about 10 GB of page cache free); the LMDB store was 21 GB, so every read missed the cache: fetcherd read **23 MB/s
+from disk around the clock** (2.75 GB in 2 min, 5,600 page faults a second) with one core at 100%, Dutchie paused.
+Measured with two new read-only commands, `pothole-cli tables DIR` (each table's rows and pages) and `pothole-cli
+census DIR` (items on and off menus): 17 GB of data in a 21 GB file; items 6.3 GB, prices 3.1, history 2.6,
+strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 million in the last week), with
+6.1 M prices, 7.8 M history points and 9.6 M texts only they used, in the same pages as the live ones; pages ~60% full.
+- **Built and deployed (1e96c31, fetcherd and packd on `pothole-fetcherd:1e96c31`):** `run::known_brands` read and
+  decoded every item (6.3 GB) at the start of every refresh run (~8 an hour), now at most hourly, shared by the runs;
+  the hourly trend check read all 17 M history keys for the earliest time, now kept in `meta` (`history_since`); a
+  menu save deleted and rewrote every price, now `Writer::set_prices` writes only what changed; the daily backup
+  streams the compacted copy through a pipe into zstd (no 17 GB file written and read back); items off their menus
+  for `OFF_AFTER_DAYS` (3) move with their prices and history to `items_off`/`prices_off`/`price_history_off`
+  (`Writer::move_off` from housekeeping, through `items_removed`). Nothing is deleted: `item()`, `text()`, the daily
+  trend/weekday scans and the counts read both, and an item that comes back moves back with its history.
+  First 5 minutes after the deploy (cold cache): 7 MB/s read, fetcherd idle.
+- **Ready, waiting on Joseph's go-ahead: `bash deploy/minime/rebuild-store.sh`.** `pothole-cli rebuild FROM TO`
+  writes a fresh store in key order (full pages) with the off-menu rows already sorted out, and checks every table's
+  row count. Tried on the 11-19 backup (`~/rebuild-trial` on minime, 30 GB, my scratch copies): the tables refreshes
+  read went **16.2 GB to 8.2 GB** (items 2.75, prices 1.37, history 1.21, strings 1.58, ids 0.74, by-source 0.53),
+  the file 21.3 to 12.5 GB, every count the same, 21 min on one core beside the live engines. It stops both engines
+  while it runs and keeps the old store as `lmdb-before-rebuild-<stamp>`. Timing builds on the trial copies said
+  nothing either way (three stores thrashing one cache); measure on the live store after the swap.
+- Also seen: Dutchie answering 403 to fetcherd (`dutchie.com is paused: 3 refusals`), areas 12 and 15 failing.
+  Valhalla holds 870 MB in swap but only 40 MB in memory (cold, potHole's own router): left alone.
+
 **2026-11-15 evening: bug sweep (Joseph: "find all bugs, fix them, keep going").** Live: fetcherd and packd on
 `pothole-fetcherd:6481f0e`; app **0.5.7** on the download page. The old Bun worker's stopped container
 (`pothole-worker-1`) is removed; only fetcherd and packd (both the Rust engine, one image) and the two Caddy sites run.
