@@ -2306,44 +2306,73 @@ fn initcap(s: &str) -> String {
     out
 }
 
+/// What the "What?" box's suggestions are looked up in, made once per file (`suggest_with`): each brand and each
+/// product name with how many items carry it, most first, then by text. Counting those over every item took most of
+/// each keystroke's 50 to 70 ms (Oklahoma on a fast PC, 2026-11-20).
+pub struct SuggestIndex {
+    brands: Vec<(u32, u32)>,
+    names: Vec<(u32, u32)>,
+}
+
+impl SuggestIndex {
+    pub fn new(f: &ArchivedStateFile) -> SuggestIndex {
+        let (it, strings) = (&f.items, &f.strings);
+        let mut brands: FxMap<u32, u32> = FxMap::default();
+        let mut names: FxMap<u32, u32> = FxMap::default();
+        for i in 0..it.id.len() {
+            *brands.entry(it.brand[i].to_native()).or_default() += 1;
+            *names.entry(it.name[i].to_native()).or_default() += 1;
+        }
+        let sorted = |counts: FxMap<u32, u32>| -> Vec<(u32, u32)> {
+            let mut out: Vec<(u32, u32)> = counts.into_iter().filter(|(id, _)| *id != NONE && strings.opt(*id).is_some_and(|t| !t.is_empty())).collect();
+            out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| strings.get(a.0).cmp(strings.get(b.0))));
+            out
+        };
+        SuggestIndex { brands: sorted(brands), names: sorted(names) }
+    }
+}
+
+/// Whether every typed word starts a word of `text` (words: runs of letters and digits, in lower case).
+fn fits_words(want: &[String], text: &str) -> bool {
+    if !text.is_ascii() {
+        let lower = text.to_lowercase();
+        let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        return want.iter().all(|w| words.iter().any(|x| x.starts_with(w.as_str())));
+    }
+    // ASCII: the same test without the lower-cased copy and the word list.
+    want.iter().all(|w| {
+        let w = w.as_bytes();
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|x| x.len() >= w.len() && x.as_bytes()[..w.len()].iter().zip(w).all(|(a, b)| a.to_ascii_lowercase() == *b))
+    })
+}
+
 /// Suggestions for the "What?" box as it's typed: brands, then product names, whose words start with every typed
 /// word, the ones on the most menus first, `limit` in all. Empty under two letters.
 pub fn suggest(f: &ArchivedStateFile, typed: &str, limit: usize) -> Vec<String> {
+    suggest_with(f, &SuggestIndex::new(f), typed, limit)
+}
+
+/// `suggest` with the file's `SuggestIndex` made already: the lists are in the order the answer takes, so the look
+/// stops at the first `limit` that fit.
+pub fn suggest_with(f: &ArchivedStateFile, index: &SuggestIndex, typed: &str, limit: usize) -> Vec<String> {
     let want: Vec<String> = typed.to_lowercase().split_whitespace().map(str::to_owned).collect();
     if want.iter().map(|w| w.chars().count()).sum::<usize>() < 2 {
         return Vec::new();
     }
-    let (it, strings) = (&f.items, &f.strings);
-    let mut brands: FxMap<u32, u32> = FxMap::default();
-    let mut names: FxMap<u32, u32> = FxMap::default();
-    for i in 0..it.id.len() {
-        *brands.entry(it.brand[i].to_native()).or_default() += 1;
-        *names.entry(it.name[i].to_native()).or_default() += 1;
-    }
-    let fits = |text: &str| {
-        let lower = text.to_lowercase();
-        let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-        want.iter().all(|w| words.iter().any(|x| x.starts_with(w.as_str())))
-    };
-    let pick = |counts: &FxMap<u32, u32>| -> Vec<(String, u32)> {
-        let mut out: Vec<(String, u32)> = counts
-            .iter()
-            .filter(|(id, _)| **id != NONE)
-            .filter_map(|(id, n)| strings.opt(*id).filter(|t| !t.is_empty() && fits(t)).map(|t| (t.to_owned(), *n)))
-            .collect();
-        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        out
-    };
+    let strings = &f.strings;
+    let fits = |text: &str| fits_words(&want, text);
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
     // Product names come without their size and pack count ("3.5g | Blue Dream" -> "Blue Dream"), since the
     // search matches every size anyway; a name that's nothing but a size keeps it.
-    let bare = |t: String| {
-        let p = normalize::products::split_name(&unhyphen_counts(&t), None, None).product;
-        if !p.is_empty() && fits(&p) { p } else { t }
+    let bare = |t: &str| {
+        let p = normalize::products::split_name(&unhyphen_counts(t), None, None).product;
+        if !p.is_empty() && fits(&p) { p } else { t.to_owned() }
     };
-    let names = pick(&names).into_iter().map(|(t, n)| (bare(t), n));
-    for (t, _) in pick(&brands).into_iter().take(3).chain(names) {
+    let brands = index.brands.iter().map(|(id, _)| strings.get(*id)).filter(|t| fits(t)).take(3).map(str::to_owned);
+    let names = index.names.iter().map(|(id, _)| strings.get(*id)).filter(|t| fits(t)).map(bare);
+    for t in brands.chain(names) {
         if out.len() >= limit {
             break;
         }

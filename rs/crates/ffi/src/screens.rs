@@ -1026,7 +1026,7 @@ impl Phone {
     /// `Core.suggest`: the request is the typed text. The answer: up to 8 suggestions (count, then each).
     pub fn suggest(&self, request: &[u8]) -> Result<Vec<u8>, String> {
         let typed = In::new(request).text()?.to_owned();
-        let found = self.file().map_or_else(Vec::new, |f| search::suggest(f, &typed, 8));
+        let found = self.kept_now().map_or_else(Vec::new, |k| search::suggest_with(k.file(), k.suggest_index(), &typed, 8));
         let mut o = Out::ok();
         o.u32(found.len() as u32);
         for s in &found {

@@ -21,6 +21,8 @@ pub(crate) struct Kept {
     pub(crate) map: memmap2::Mmap,
     /// Its pages are read in already, or a thread is doing it (`warm`).
     warmed: std::sync::atomic::AtomicBool,
+    /// The "What?" box's suggestions are looked up in this, made once (`suggest_index`).
+    suggest: std::sync::OnceLock<search::SuggestIndex>,
 }
 
 impl Kept {
@@ -28,6 +30,10 @@ impl Kept {
         // Safety: only files `import` checked with `pack::open` are kept under this build's name, and nothing else
         // writes them.
         unsafe { pack::open_unchecked(&self.map) }
+    }
+
+    pub(crate) fn suggest_index(&self) -> &search::SuggestIndex {
+        self.suggest.get_or_init(|| search::SuggestIndex::new(self.file()))
     }
 }
 
@@ -57,7 +63,7 @@ fn map(path: &Path) -> Result<memmap2::Mmap, String> {
 }
 
 fn kept(state: State, path: &Path) -> Result<Arc<Kept>, String> {
-    Ok(Arc::new(Kept { state, map: map(path)?, warmed: std::sync::atomic::AtomicBool::new(false) }))
+    Ok(Arc::new(Kept { state, map: map(path)?, warmed: std::sync::atomic::AtomicBool::new(false), suggest: std::sync::OnceLock::new() }))
 }
 
 /// The state searched last, kept in `last_state` in the app's files folder: the one read in when the app opens.
@@ -142,6 +148,8 @@ fn warm(k: Arc<Kept>) -> Arc<Kept> {
             }
         }
         std::hint::black_box(sum);
+        // Then the suggestions' lists, so the first letters typed don't wait for them.
+        held.suggest_index();
     });
     k
 }
@@ -212,8 +220,13 @@ impl Phone {
 
     /// The last search's state file, else the first on the phone.
     pub(crate) fn file(&self) -> Option<&pack::ArchivedStateFile> {
+        self.kept_now().map(|k| k.file())
+    }
+
+    /// The last search's state, else the first on the phone.
+    pub(crate) fn kept_now(&self) -> Option<&Arc<Kept>> {
         let st = self.last.as_ref().map(|l| l.state);
-        self.states.iter().find(|k| Some(k.state) == st).or(self.states.first()).map(|k| k.file())
+        self.states.iter().find(|k| Some(k.state) == st).or(self.states.first())
     }
 
     /// The middle of the last search's area (its first centre).
