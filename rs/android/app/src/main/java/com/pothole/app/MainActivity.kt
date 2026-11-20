@@ -106,7 +106,7 @@ class MainActivity : Activity() {
                             if (shown.isEmpty || !box.hasFocus()) popup.dismiss() else popup.show()
                         }
                     }
-                }, 250)
+                }, SUGGEST_AFTER_MS)
             }
         })
     }
@@ -656,6 +656,12 @@ class MainActivity : Activity() {
             }
         }
         source("stores")?.setGeoJson(FeatureCollection.fromFeatures(features))
+        pinsDrawn = true
+    }
+
+    /** A search's pins are drawn when the map is next on screen: the results hide it, and most searches never show it. */
+    private fun drawPins() {
+        if (!pinsDrawn && mapBox.visibility == View.VISIBLE) showPins(lastPins)
     }
 
     private fun polygon(ring: List<DoubleArray>) = Feature.fromGeometry(Polygon.fromLngLats(listOf(ring.map { Point.fromLngLat(it[0], it[1]) })))
@@ -786,8 +792,8 @@ class MainActivity : Activity() {
             status.text = String.format(Locale.US, "%,d offers at %d stores%s", f.offers, f.stores, sq) +
                 (if (Search.withTimes) String.format(Locale.US, ": search %.0f ms, %d ms in all", f.ms, ms) else "") +
                 f.warnings.joinToString("") { "\n⚠ $it" }
-            showPins(f.pins)
             lastPins = f.pins
+            pinsDrawn = false
             facets = f.facets
             showTypes(f.facets["productTypes"].orEmpty())
             showSizes(f.facets["sizesG"].orEmpty())
@@ -806,6 +812,7 @@ class MainActivity : Activity() {
         sizeBar.visibility = View.GONE
         resultsList.visibility = View.GONE
         mapBox.visibility = View.VISIBLE
+        drawPins()
     }
 
     /** The results take the screen; the map only on "Show map". */
@@ -820,6 +827,7 @@ class MainActivity : Activity() {
 
     private fun showMap(on: Boolean) {
         mapBox.visibility = if (on) View.VISIBLE else View.GONE
+        drawPins()
         // With results under it, the map takes the larger share so its buttons fit.
         (mapBox.layoutParams as LinearLayout.LayoutParams).weight = if (on) 1.5f else 1f
         (resultsList.layoutParams as LinearLayout.LayoutParams).weight = if (on) 1f else 1.6f
@@ -1053,6 +1061,8 @@ class MainActivity : Activity() {
     }
 
     private var lastPins: List<Pin> = emptyList()
+    /** Whether [lastPins] are on the map ([drawPins]). */
+    private var pinsDrawn = true
 
     /** Saves the last search with a name and an alert (`alerts.ts`'s kinds). */
     private fun saveSearch() {
@@ -1351,6 +1361,8 @@ class MainActivity : Activity() {
         /** A tap this close to a Shape's first corner (in dp) closes it. */
         const val CLOSE_PX = 24
         const val LIMIT = 500
+        /** A pause in typing this long asks for suggestions (250 until 0.6.11; they come from the phone's own file). */
+        const val SUGGEST_AFTER_MS = 120L
         const val ALL_TYPES = "All types"
         /** OpenFreeMap's style, as today's map uses. */
         const val STYLE = "https://tiles.openfreemap.org/styles/liberty"

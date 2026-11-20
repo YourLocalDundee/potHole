@@ -363,6 +363,12 @@ fn group_key(product_key: u32, item: u64, weight_g: f64) -> GroupKey {
 }
 
 fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::ArchivedStateFile>) -> Result<(StateFile, f64)> {
+    // POTHOLE_PACK_TIMES=1 prints where the build's time went (seconds): the last file's tables, reading each store's
+    // items, their texts, sorting them by type and kind (the regexes), the word index, their prices, the prices'
+    // history, and the rest.
+    let started = std::time::Instant::now();
+    let mut spent = [0.0f64; 7];
+    let since = |t: std::time::Instant| t.elapsed().as_secs_f64();
     let table = base.map_or_else(StringTable::default, |b| StringTable::from_previous(&b.strings));
     let mut t = Texts { v, table, seen: HashMap::new() };
     let mut words = base.map_or_else(StringTable::default, |b| StringTable::from_previous(&b.text.words));
@@ -389,6 +395,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             groups = groups.max(g + 1);
         }
     }
+    spent[0] = since(started);
     for id in ids {
         let Some(s) = v.store(id)? else { continue };
         let row = f.stores.id.len() as u32;
@@ -502,15 +509,23 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
         };
         let store_city = v.opt_text(s.city)?;
         let item_start = f.items.id.len() as u32;
+        let at = std::time::Instant::now();
         let mut items: Vec<(Vec<u8>, model::Item)> = v.items_of(id)?.into_iter().filter(|(_, i)| i.removed_at.is_none()).collect();
         items.sort_by_key(|(_, i)| i.id);
+        spent[1] += since(at);
         for (key, mut it) in items {
             let irow = f.items.id.len() as u32;
+            let at = std::time::Instant::now();
             let name = v.text(it.name)?.unwrap_or_default();
-            it.product_type = type_of(it.product_type, &name);
             let brand = v.opt_text(it.brand)?;
             let subtype = v.opt_text(it.subtype)?;
             let deal_title = v.opt_text(it.deal_title)?;
+            spent[2] += since(at);
+            let at = std::time::Instant::now();
+            it.product_type = type_of(it.product_type, &name);
+            let (flower_kind, shelf) = (flower_kind_of(it.product_type, subtype.as_deref(), &name, it.infused), tier_of(&name));
+            let (kind, deal_kind) = (kind_of(it.product_type, subtype.as_deref(), &name, it.thc_mg), deal_kind_of(deal_title.as_deref()));
+            spent[3] += since(at);
             let sid = crate::item_key_parts(&key).map(|p| p.2).unwrap_or_default();
             let it_ = &it;
             let brand_lower = brand.as_ref().map(|b| b.to_lowercase());
@@ -523,11 +538,13 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             let x = (
                 t.text(&sid), t.text(&name), t.of(brand.as_deref()), t.of(brand_lower.as_deref()), t.of(subtype.as_deref()),
                 t.url(it_.item_url)?, t.url(it_.image_url)?, t.of(deal_title.as_deref()), product_key,
-                t.of(flower_kind_of(it_.product_type, subtype.as_deref(), &name, it_.infused)), t.of(tier_of(&name)),
+                t.of(flower_kind), t.of(shelf),
             );
+            let at = std::time::Instant::now();
             index_text(&mut index, &mut words, x.1, Some(&name));
             index_text(&mut index, &mut words, x.2, brand.as_deref());
             index_text(&mut index, &mut words, x.4, subtype.as_deref());
+            spent[4] += since(at);
             let its = &mut f.items;
             its.id.push(it.id);
             its.store.push(row);
@@ -537,7 +554,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             its.brand.push(x.2);
             its.brand_lower.push(x.3);
             its.product_type.push(model::code_of(it.product_type));
-            its.kind.push(model::code_of(kind_of(it.product_type, subtype.as_deref(), &name, it.thc_mg)));
+            its.kind.push(model::code_of(kind));
             its.subtype.push(x.4);
             its.strain.push(model::code_of(it.strain));
             its.strain_source.push(model::code_of(it.strain_source));
@@ -556,7 +573,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             its.image_url.push(x.6.1);
             its.fetched_at.push(item_time(&it));
             its.deal_title.push(x.7);
-            its.deal_kind.push(model::code_of(deal_kind_of(deal_title.as_deref())));
+            its.deal_kind.push(model::code_of(deal_kind));
             its.product_key.push(x.8);
             its.flower_kind.push(x.9);
             its.shelf.push(x.10);
@@ -568,10 +585,14 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             f.items.terpenes.push(Run { start, len: f.terpenes.len() as u32 - start });
             // Its prices.
             let price_start = f.prices.item.len() as u32;
+            let at = std::time::Instant::now();
             let mut prices = v.prices_of(&key)?;
             prices.sort_by_key(|p| p.tier);
+            spent[5] += since(at);
             for p in prices {
+                let at = std::time::Instant::now();
                 let points = v.history_of(&key, p.tier)?;
+                spent[6] += since(at);
                 let (tracked, min30, max30, sale_since) = history_badges(&points, now);
                 let history = Run { start: f.history_at.len() as u32, len: points.len() as u32 };
                 for h in &points {
@@ -711,6 +732,13 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
     f.text.words = words.finish();
     let unused = t.table.unused_share();
     f.strings = t.table.finish();
+    if std::env::var_os("POTHOLE_PACK_TIMES").is_some() {
+        let all = since(started);
+        eprintln!(
+            "pack {st}: {all:.1} s: the last file's tables {:.1}, items {:.1}, texts {:.1}, types and kinds {:.1}, words {:.1}, prices {:.1}, history {:.1}, the rest {:.1}",
+            spent[0], spent[1], spent[2], spent[3], spent[4], spent[5], spent[6], all - spent.iter().sum::<f64>()
+        );
+    }
     Ok((f, unused))
 }
 

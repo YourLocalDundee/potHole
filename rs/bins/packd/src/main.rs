@@ -23,6 +23,12 @@
 //!   every file goes to a temporary name first, so a phone never sees a half-built one. It's written once with the
 //!   new file and its first deltas, and again when the older files' deltas are made.
 //!
+//! A state's new prices go out twice. First fast: the file and the deltas from the last `POTHOLE_DELTAS` files at a
+//! light zstd level (`POTHOLE_FAST_LEVEL`, default 6), as `fast-<seq>.pack.zst` and `fast-delta-<from>-<seq>.zst`,
+//! with the index written at once: seconds after the file is built, where level 19 took a minute for Oklahoma and
+//! over three for Michigan. Then, on a second thread, the level 19 files and the older files' deltas under the names
+//! above, and the index again. The fast files stay until the state's next file, for a phone that read the first index.
+//!
 //! A refresh that changed nothing makes no new file (`pack::same_but_header`): each new file moves every phone on a
 //! number and has it write the whole state again, and 2 of 15 files on 2026-11-19 differed from the one before only in
 //! their number and time.
@@ -38,7 +44,7 @@ use store::{Store, View};
 /// How often packd looks for finished refreshes. Until 2026-11-19 a state also waited 30 min after its last file and
 /// for its other running areas (up to 2 h); Joseph wanted new prices on phones as fast as possible, so a state is
 /// packed as soon as any of its areas finishes.
-const LOOK_EVERY: Duration = Duration::from_secs(15);
+const LOOK_EVERY: Duration = Duration::from_secs(5);
 /// The zstd level of the full files.
 const LEVEL: i32 = 19;
 /// The full files' long-distance window: 2^26 = 64 MB. On Oklahoma's 145 MB file (2026-11-07, zstd 1.5.7 at 19) it
@@ -74,10 +80,16 @@ fn old_delta_level() -> i32 {
     *L.get_or_init(|| env_number("POTHOLE_OLD_DELTA_LEVEL", 9).clamp(1, 22))
 }
 
+/// The level a state's new file and its first deltas go out at (`POTHOLE_FAST_LEVEL`), before the level 19 ones.
+fn fast_level() -> i32 {
+    static L: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *L.get_or_init(|| env_number("POTHOLE_FAST_LEVEL", 6).clamp(1, 19))
+}
+
 /// What packing a state came to.
 enum Packed {
-    /// A new file, with the bytes it holds (the older files' deltas are made from them once it's out).
-    New(Entry, Vec<u8>),
+    /// A new file, out at the fast level (`finish_state` makes the level 19 files after).
+    New(Entry),
     /// The refresh changed nothing: no new file.
     Same,
 }
@@ -103,6 +115,16 @@ struct Entry {
     deltas: Vec<Delta>,
     /// Older sequences whose full files are still here, newest first: the next file's deltas start from them.
     kept: Vec<u64>,
+    /// Files no longer offered but kept until the state's next file: the fast ones the first index named.
+    #[serde(default)]
+    spare: Vec<String>,
+}
+
+impl Entry {
+    /// Still the fast files: `finish_state` hasn't made the level 19 ones.
+    fn is_fast(&self) -> bool {
+        self.full.file.rsplit('/').next().is_some_and(|name| name.starts_with("fast-"))
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -150,6 +172,43 @@ fn main() {
         index = Index { format: pack::FORMAT_VERSION, states: BTreeMap::new() };
     }
     eprintln!("packd: store {dir}, files in {}, {} states packed before", root.display(), index.states.len());
+    let write_index = |index: &Index| write_atomic(&root.join("index.json"), &serde_json::to_vec_pretty(index).unwrap());
+    let index = std::sync::Arc::new(std::sync::Mutex::new(index));
+    // The level 19 files are made on their own thread, a state at a time, so a state whose refresh has just finished
+    // goes out without waiting for another's minute or three of compressing.
+    let (finish, to_finish) = std::sync::mpsc::channel::<State>();
+    {
+        let (index, root) = (std::sync::Arc::clone(&index), root.clone());
+        std::thread::spawn(move || {
+            for st in to_finish {
+                let Some(entry) = index.lock().unwrap_or_else(|e| e.into_inner()).states.get(st.usps()).cloned() else { continue };
+                if !entry.is_fast() {
+                    continue;
+                }
+                match finish_state(&root, st, &entry, workers) {
+                    Ok(done) => {
+                        let mut index = index.lock().unwrap_or_else(|e| e.into_inner());
+                        // A newer file went out meanwhile: these are for a number no longer the newest.
+                        if index.states.get(st.usps()).is_none_or(|now| now.seq != done.seq) {
+                            continue;
+                        }
+                        index.states.insert(st.usps().to_owned(), done.clone());
+                        match write_atomic(&root.join("index.json"), &serde_json::to_vec_pretty(&*index).unwrap()) {
+                            Ok(()) => prune(&root.join(st.usps()), &done),
+                            Err(e) => eprintln!("packd: index.json: {e}"),
+                        }
+                    }
+                    Err(e) => eprintln!("packd: {st}: the level {LEVEL} files: {e}"),
+                }
+            }
+        });
+    }
+    // A restart between a state's two steps: its level 19 files are still to make.
+    for (code, entry) in &index.lock().unwrap_or_else(|e| e.into_inner()).states {
+        if let (true, Some(st)) = (entry.is_fast(), State::parse(code)) {
+            let _ = finish.send(st);
+        }
+    }
     // The refreshes looked at that changed nothing, so they aren't looked at again (kept in memory: after a restart
     // such a state is built once more and found the same).
     let mut seen: std::collections::HashMap<State, i64> = std::collections::HashMap::new();
@@ -159,28 +218,21 @@ fn main() {
             vec![]
         });
         for st in states {
-            let last = index.states.get(st.usps()).cloned();
+            let last = index.lock().unwrap_or_else(|e| e.into_inner()).states.get(st.usps()).cloned();
             let result = due(&store, st, last.as_ref(), seen.get(&st).copied()).and_then(|due| match due {
                 Some(refreshed) => pack_state(&store, &root, st, last.as_ref(), refreshed, workers).map(|p| Some((refreshed, p))),
                 None => Ok(None),
             });
             match result {
-                Ok(Some((_, Packed::New(mut entry, bytes)))) => {
+                Ok(Some((_, Packed::New(entry)))) => {
+                    let mut index = index.lock().unwrap_or_else(|e| e.into_inner());
                     index.states.insert(st.usps().to_owned(), entry.clone());
-                    match write_atomic(&root.join("index.json"), &serde_json::to_vec_pretty(&index).unwrap()) {
+                    match write_index(&index) {
                         // Old files go only once the index no longer names them.
                         Ok(()) => prune(&root.join(st.usps()), &entry),
                         Err(e) => eprintln!("packd: index.json: {e}"),
                     }
-                    // The new file is out; now the older files' deltas, and the index again with them.
-                    let more = old_deltas(&root, st, &entry, &bytes, workers);
-                    if !more.is_empty() {
-                        entry.deltas.extend(more);
-                        index.states.insert(st.usps().to_owned(), entry);
-                        if let Err(e) = write_atomic(&root.join("index.json"), &serde_json::to_vec_pretty(&index).unwrap()) {
-                            eprintln!("packd: index.json: {e}");
-                        }
-                    }
+                    let _ = finish.send(st);
                 }
                 Ok(Some((refreshed, Packed::Same))) => {
                     seen.insert(st, refreshed);
@@ -216,15 +268,20 @@ fn full_name(seq: u64) -> String {
     format!("full-{seq}.pack.zst")
 }
 
-/// A full file, decompressed.
+/// A state's file at the fast level, out before `full_name`'s.
+fn fast_name(seq: u64) -> String {
+    format!("fast-{seq}.pack.zst")
+}
+
+/// A full file, decompressed: the level 19 one, or the fast one when that's all there is yet.
 fn read_full(dir: &Path, seq: u64) -> Result<Vec<u8>, String> {
-    let zst = std::fs::read(dir.join(full_name(seq))).map_err(|e| format!("{}: {e}", full_name(seq)))?;
+    let zst = std::fs::read(dir.join(full_name(seq))).or_else(|_| std::fs::read(dir.join(fast_name(seq)))).map_err(|e| format!("{}: {e}", full_name(seq)))?;
     zstd::decode_all(&zst[..]).map_err(|e| format!("{}: {e}", full_name(seq)))
 }
 
-fn compress(data: &[u8], workers: u32) -> Result<Vec<u8>, String> {
+fn compress(data: &[u8], level: i32, workers: u32) -> Result<Vec<u8>, String> {
     let e = |e: std::io::Error| e.to_string();
-    let mut enc = zstd::stream::Encoder::new(Vec::new(), LEVEL).map_err(e)?;
+    let mut enc = zstd::stream::Encoder::new(Vec::new(), level).map_err(e)?;
     enc.include_contentsize(true).map_err(e)?;
     enc.set_pledged_src_size(Some(data.len() as u64)).map_err(e)?;
     enc.long_distance_matching(true).map_err(e)?;
@@ -245,9 +302,9 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     std::fs::rename(&part, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The state's new file built on the last one (so texts and product groups keep their numbers), its full download,
-/// and a delta from each of the last `POTHOLE_DELTAS` files (`old_deltas` makes the ones before those). No file when
-/// the refresh changed nothing.
+/// The state's new file built on the last one (so texts and product groups keep their numbers), with its full download
+/// and a delta from each of the last `POTHOLE_DELTAS` files at the fast level, to go out at once (`finish_state` makes
+/// the level 19 ones and the older files' deltas after). No file when the refresh changed nothing.
 fn pack_state(store: &Store, root: &Path, st: State, last: Option<&Entry>, refreshed: i64, workers: u32) -> Result<Packed, String> {
     let t = std::time::Instant::now();
     let dir = root.join(st.usps());
@@ -269,10 +326,10 @@ fn pack_state(store: &Store, root: &Path, st: State, last: Option<&Entry>, refre
         eprintln!("packd: {st}: the refresh changed nothing since {}; no new file (built in {built:.0} s)", l.seq);
         return Ok(Packed::Same);
     }
-    let zst = compress(&bytes, workers)?;
-    write_atomic(&dir.join(full_name(seq)), &zst)?;
-    let full = FileRef { file: format!("{}/{}", st.usps(), full_name(seq)), bytes: zst.len() as u64, sha256: sha256(&zst) };
-    // Deltas from the last file and the ones kept before it; the files before those stay for `old_deltas`.
+    let zst = compress(&bytes, fast_level(), workers)?;
+    write_atomic(&dir.join(fast_name(seq)), &zst)?;
+    let full = FileRef { file: format!("{}/{}", st.usps(), fast_name(seq)), bytes: zst.len() as u64, sha256: sha256(&zst) };
+    // Deltas from the last file and the ones kept before it; the files before those wait for `finish_state`.
     let older: Vec<u64> = last.map_or(vec![], |l| std::iter::once(l.seq).chain(l.kept.iter().copied()).take(kept() + old_kept()).collect());
     let (from, later) = older.split_at(older.len().min(kept()));
     let mut deltas = Vec::new();
@@ -288,22 +345,21 @@ fn pack_state(store: &Store, root: &Path, st: State, last: Option<&Entry>, refre
                 }
             },
         };
-        let d = pack::delta(&reference, &bytes, delta_level(), workers).map_err(|e| e.to_string())?;
-        let name = format!("delta-{f}-{seq}.zst");
+        let d = pack::delta(&reference, &bytes, fast_level(), workers).map_err(|e| e.to_string())?;
+        let name = format!("fast-delta-{f}-{seq}.zst");
         write_atomic(&dir.join(&name), &d)?;
         deltas.push(Delta { from: f, file: format!("{}/{name}", st.usps()), bytes: d.len() as u64, sha256: sha256(&d) });
         kept.push(f);
     }
-    kept.extend(later.iter().copied().filter(|f| dir.join(full_name(*f)).exists()));
-    let list = deltas.iter().map(|d| format!("from {} {:.2} MB", d.from, d.bytes as f64 / 1e6)).collect::<Vec<_>>();
+    kept.extend(later.iter().copied().filter(|f| dir.join(full_name(*f)).exists() || dir.join(fast_name(*f)).exists()));
     eprintln!(
-        "packd: {st} {seq}: {:.1} MB, full {:.1} MB, deltas {}; built in {built:.0} s, all in {:.0} s",
+        "packd: {st} {seq}: out in {:.0} s (built in {built:.0} s): {:.1} MB, full {:.1} MB, deltas {}",
+        t.elapsed().as_secs_f64(),
         bytes.len() as f64 / 1e6,
         zst.len() as f64 / 1e6,
-        if list.is_empty() { "none".into() } else { list.join(", ") },
-        t.elapsed().as_secs_f64()
+        delta_list(&deltas),
     );
-    let entry = Entry {
+    Ok(Packed::New(Entry {
         seq,
         built_at: normalize::deals::iso(now),
         refreshed_at: refreshed,
@@ -312,44 +368,78 @@ fn pack_state(store: &Store, root: &Path, st: State, last: Option<&Entry>, refre
         pack_sha256: sha256(&bytes),
         deltas,
         kept,
-    };
-    Ok(Packed::New(entry, bytes))
+        spare: Vec::new(),
+    }))
 }
 
-/// The lighter deltas from the kept files `entry` has none from yet (the ones before the last `POTHOLE_DELTAS`), to
-/// its file's `bytes`. Made after the new file is out, so they don't hold it back.
-fn old_deltas(root: &Path, st: State, entry: &Entry, bytes: &[u8], workers: u32) -> Vec<Delta> {
+fn delta_list(deltas: &[Delta]) -> String {
+    if deltas.is_empty() {
+        return "none".into();
+    }
+    deltas.iter().map(|d| format!("from {} {:.2} MB", d.from, d.bytes as f64 / 1e6)).collect::<Vec<_>>().join(", ")
+}
+
+/// A state's level 19 files, after its fast ones went out (`entry`): the full file, a delta from each of the last
+/// `POTHOLE_DELTAS` files at `POTHOLE_DELTA_LEVEL`, and a lighter one from each kept file before those. The fast files
+/// become spares: kept for a phone that read the first index, until the state's next file.
+fn finish_state(root: &Path, st: State, entry: &Entry, workers: u32) -> Result<Entry, String> {
     let t = std::time::Instant::now();
     let dir = root.join(st.usps());
-    let mut out = Vec::new();
-    for &f in entry.kept.iter().filter(|f| !entry.deltas.iter().any(|d| d.from == **f)) {
+    let seq = entry.seq;
+    let fast = std::fs::read(dir.join(fast_name(seq))).map_err(|e| format!("{}: {e}", fast_name(seq)))?;
+    let bytes = zstd::decode_all(&fast[..]).map_err(|e| format!("{}: {e}", fast_name(seq)))?;
+    drop(fast);
+    if sha256(&bytes) != entry.pack_sha256 {
+        return Err(format!("{} isn't the file the index lists", fast_name(seq)));
+    }
+    let zst = compress(&bytes, LEVEL, workers)?;
+    write_atomic(&dir.join(full_name(seq)), &zst)?;
+    let full = FileRef { file: format!("{}/{}", st.usps(), full_name(seq)), bytes: zst.len() as u64, sha256: sha256(&zst) };
+    let mut deltas = Vec::new();
+    for (n, &f) in entry.kept.iter().enumerate() {
+        let level = if n < kept() { delta_level() } else { old_delta_level() };
         let made = read_full(&dir, f).and_then(|reference| {
-            let d = pack::delta(&reference, bytes, old_delta_level(), workers).map_err(|e| e.to_string())?;
-            let name = format!("delta-{f}-{}.zst", entry.seq);
+            let d = pack::delta(&reference, &bytes, level, workers).map_err(|e| e.to_string())?;
+            let name = format!("delta-{f}-{seq}.zst");
             write_atomic(&dir.join(&name), &d)?;
             Ok(Delta { from: f, file: format!("{}/{name}", st.usps()), bytes: d.len() as u64, sha256: sha256(&d) })
         });
         match made {
-            Ok(d) => out.push(d),
+            Ok(d) => deltas.push(d),
             Err(e) => eprintln!("packd: {st}: no delta from {f}: {e}"),
         }
     }
-    if !out.is_empty() {
-        let list = out.iter().map(|d| format!("from {} {:.2} MB", d.from, d.bytes as f64 / 1e6)).collect::<Vec<_>>();
-        eprintln!("packd: {st} {}: older deltas {}; in {:.0} s", entry.seq, list.join(", "), t.elapsed().as_secs_f64());
+    // A fast delta whose level 19 one couldn't be made stays offered; the others become spares with the fast file.
+    let mut spare = vec![fast_name(seq)];
+    for d in &entry.deltas {
+        if deltas.iter().any(|made| made.from == d.from) {
+            spare.extend(d.file.rsplit('/').next().map(str::to_owned));
+        } else {
+            deltas.push(d.clone());
+        }
     }
-    out
+    eprintln!(
+        "packd: {st} {seq}: level {LEVEL} files in {:.0} s: full {:.1} MB, deltas {}",
+        t.elapsed().as_secs_f64(),
+        zst.len() as f64 / 1e6,
+        delta_list(&deltas),
+    );
+    Ok(Entry { full, deltas, spare, ..entry.clone() })
 }
 
-/// Removes the state's files the index no longer names (temporary ones too).
+/// Removes the state's files the index no longer names: every file but the newest's, its deltas, its spares and the
+/// kept numbers' full files (a kept number's fast file only while it has no level 19 one). A file still being written
+/// (`.part`) is left alone unless it's over an hour old.
 fn prune(dir: &Path, entry: &Entry) {
-    let mut keep: HashSet<String> = entry.kept.iter().map(|s| full_name(*s)).collect();
-    keep.insert(full_name(entry.seq));
+    let mut keep: HashSet<String> = entry.kept.iter().map(|s| if dir.join(full_name(*s)).exists() { full_name(*s) } else { fast_name(*s) }).collect();
+    keep.extend(entry.full.file.rsplit('/').next().map(str::to_owned));
     keep.extend(entry.deltas.iter().filter_map(|d| d.file.rsplit('/').next().map(str::to_owned)));
+    keep.extend(entry.spare.iter().cloned());
     let Ok(list) = std::fs::read_dir(dir) else { return };
     for f in list.flatten() {
         let name = f.file_name().to_string_lossy().into_owned();
-        if !keep.contains(&name) {
+        let fresh_part = name.ends_with(".part") && f.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_secs(3600)));
+        if !keep.contains(&name) && !fresh_part {
             let _ = std::fs::remove_file(f.path());
         }
     }

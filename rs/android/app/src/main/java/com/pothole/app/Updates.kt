@@ -115,8 +115,9 @@ object Updates {
     }
 
     /** While a screen is open, the server is asked this often for newer state files (the job's 15 minutes is the
-     *  shortest Android allows in the background). A check that finds nothing new is a few hundred bytes. */
-    const val OPEN_EVERY_MS = 60_000L
+     *  shortest Android allows in the background). A check that finds nothing new is a few hundred bytes and about
+     *  10 ms. A minute until 0.6.11. */
+    const val OPEN_EVERY_MS = 30_000L
 
     /** One check while a screen is open: newer state files are taken in, and the saved searches' alerts told. Nothing
      *  when the states aren't opened yet or none is on the phone; an update already running is left to finish. */

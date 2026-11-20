@@ -362,7 +362,7 @@ fn words_holding(words: &pack::ArchivedStrings, typed: &str, mut found: impl FnM
 
 /// For each of `words`, the texts (string ids, as bits) with it inside one of their words, from the state file's word
 /// index: what `text ILIKE '%word%'` matches, since a word has no spaces. The index's (text, word) pairs are read once
-/// for up to eight typed words together, only the word column until a pair matches, on up to four threads.
+/// for up to eight typed words together, only the word column until a pair matches, by up to four threads.
 fn texts_with(f: &ArchivedStateFile, words: &[String]) -> Vec<Vec<u64>> {
     let ix = &f.text;
     let mut bits = vec![vec![0u64; f.strings.ends.len().div_ceil(64)]; words.len()];
@@ -391,16 +391,8 @@ fn texts_with(f: &ArchivedStateFile, words: &[String]) -> Vec<Vec<u64>> {
             out
         };
         let pairs = ix.word.len();
-        let threads = if pairs >= PAIR_THREADS_FROM { std::thread::available_parallelism().map_or(1, |n| n.get()).min(4) } else { 1 };
-        let found: Vec<Vec<(u32, u8)>> = if threads > 1 {
-            std::thread::scope(|scope| {
-                let scan = &scan;
-                let running: Vec<_> = (0..threads).map(|t| scope.spawn(move || scan(pairs * t / threads, pairs * (t + 1) / threads))).collect();
-                running.into_iter().map(|t| t.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
-            })
-        } else {
-            vec![scan(0, pairs)]
-        };
+        let shares = if pairs >= PAIR_THREADS_FROM { 16 } else { 1 };
+        let found: Vec<Vec<(u32, u8)>> = shared(shares, &|share: usize| scan(pairs * share / shares, pairs * (share + 1) / shares));
         for (t, m) in found.into_iter().flatten() {
             let t = t as usize;
             for k in 0..some.len() {
@@ -688,6 +680,40 @@ thread_local! {
 /// The walk of the prices takes more than one thread from this many items in the area (Tulsa at 25 miles has about
 /// 50,000); under it, starting the threads costs what they'd save.
 const WALK_THREADS_FROM: usize = 20_000;
+/// About this many items to a share of the walk (and at most 32 shares).
+const WALK_SHARE_ITEMS: usize = 3_000;
+
+/// `work(0)` to `work(n - 1)`, in order, done by this thread and up to three helpers, each taking the next share when
+/// it's done with its last. This thread works too, so when the helpers are slow to start or land on slow cores (a
+/// phone's small ones, or a phone busy drawing) the work takes no longer than this thread alone would: with four
+/// fixed shares the answer waited for the slowest, 12 to 57 ms for Tulsa on the emulator.
+fn shared<T: Send>(n: usize, work: &(impl Fn(usize) -> T + Sync)) -> Vec<T> {
+    let threads = std::thread::available_parallelism().map_or(1, |c| c.get()).min(4).min(n);
+    if threads <= 1 {
+        return (0..n).map(work).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let take = || {
+        let mut done = Vec::new();
+        loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if i >= n {
+                return done;
+            }
+            done.push((i, work(i)));
+        }
+    };
+    let mut all: Vec<(usize, T)> = std::thread::scope(|scope| {
+        let helpers: Vec<_> = (1..threads).map(|_| scope.spawn(&take)).collect();
+        let mut all = take();
+        for h in helpers {
+            all.extend(h.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        }
+        all
+    });
+    all.sort_by_key(|(i, _)| *i);
+    all.into_iter().map(|(_, t)| t).collect()
+}
 /// What a row's price comes to beyond `Row`, worked out from it (`extra` in `run`).
 struct Extra {
     tax_rate: f64,
@@ -1572,30 +1598,22 @@ fn run(
         }
         Walked { rows, tally, any_discount }
     };
-    // The area's stores in up to four shares of about as many items, each walked on its own thread when there's
+    // The area's stores in shares of about as many items, walked by this thread and up to three more when there's
     // enough to walk; the shares' rows and counts are put together in the stores' order, so the answer is the one
     // a single walk gives.
     let items_of = |k: usize| item_run(stores[k].row).len();
     let all_items: usize = pick.iter().map(|&k| items_of(k)).sum();
-    let threads = if all_items >= WALK_THREADS_FROM { std::thread::available_parallelism().map_or(1, |n| n.get()).min(4) } else { 1 };
+    let wanted = if all_items >= WALK_THREADS_FROM { (all_items / WALK_SHARE_ITEMS).clamp(1, 32) } else { 1 };
     let mut cuts = vec![0];
     let mut so_far = 0;
     for (n, &k) in pick.iter().enumerate() {
         so_far += items_of(k);
-        if cuts.len() < threads && n + 1 < pick.len() && so_far * threads >= all_items * cuts.len() {
+        if cuts.len() < wanted && n + 1 < pick.len() && so_far * wanted >= all_items * cuts.len() {
             cuts.push(n + 1);
         }
     }
     cuts.push(pick.len());
-    let mut shares: Vec<Walked> = if cuts.len() > 2 {
-        std::thread::scope(|scope| {
-            let (walk, pick) = (&walk, &pick);
-            let running: Vec<_> = cuts.windows(2).map(|w| (w[0], w[1])).map(|(from, to)| scope.spawn(move || walk(&pick[from..to]))).collect();
-            running.into_iter().map(|t| t.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
-        })
-    } else {
-        vec![walk(&pick)]
-    };
+    let mut shares: Vec<Walked> = shared(cuts.len() - 1, &|share: usize| walk(&pick[cuts[share]..cuts[share + 1]]));
     let Walked { mut rows, mut tally, mut any_discount } = shares.remove(0);
     rows.reserve(shares.iter().map(|share| share.rows.len()).sum());
     for share in shares {
