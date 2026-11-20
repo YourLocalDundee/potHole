@@ -119,13 +119,15 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
   (`Writer::move_off` from housekeeping, through `items_removed`). Nothing is deleted: `item()`, `text()`, the daily
   trend/weekday scans and the counts read both, and an item that comes back moves back with its history.
   First 5 minutes after the deploy (cold cache): 7 MB/s read, fetcherd idle.
-- **Ready, waiting on Joseph's go-ahead: `bash deploy/minime/rebuild-store.sh`.** `pothole-cli rebuild FROM TO`
-  writes a fresh store in key order (full pages) with the off-menu rows already sorted out, and checks every table's
-  row count. Tried on the 11-19 backup (`~/rebuild-trial` on minime, 30 GB, my scratch copies): the tables refreshes
-  read went **16.2 GB to 8.2 GB** (items 2.75, prices 1.37, history 1.21, strings 1.58, ids 0.74, by-source 0.53),
-  the file 21.3 to 12.5 GB, every count the same, 21 min on one core beside the live engines. It stops both engines
-  while it runs and keeps the old store as `lmdb-before-rebuild-<stamp>`. Timing builds on the trial copies said
-  nothing either way (three stores thrashing one cache); measure on the live store after the swap.
+- **Rebuilt and swapped in 2026-11-20 07:34 UTC (Joseph: "yes"), `bash deploy/minime/rebuild-store.sh`:**
+  `pothole-cli rebuild FROM TO` writes a fresh store in key order (full pages) with the off-menu rows sorted out and
+  checks every table's row count. 18.6 min with both engines stopped, 103.6 M rows, every count the same. The file
+  went **21.3 GB to 12.5 GB**; the tables refreshes read **16.2 GB to 8.2 GB** (items 2.74, prices 1.35, history
+  1.17, strings 1.57, ids 0.75, by-source 0.53), and `move_off` takes the 1.6 M items off for under 3 days out as
+  they age. After: Missouri's file built in 5 s (9 s before the swap); fetcherd read 2.8 GB in its first 13 min (the
+  hourly brand list's first pass, then a Missouri refresh), then 0 MB in the next 4. Cleaned up after the check:
+  the old store, the trial copies, and 44 old engine images (kept: 1e96c31, 0c2e269, a659f17). minime 217 GB free.
+  If it's ever needed again (months of new off-menu texts, pages thinning), run the same script.
 - Also seen: Dutchie answering 403 to fetcherd (`dutchie.com is paused: 3 refusals`), areas 12 and 15 failing.
   Valhalla holds 870 MB in swap but only 40 MB in memory (cold, potHole's own router): left alone.
 
