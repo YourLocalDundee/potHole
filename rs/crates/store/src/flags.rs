@@ -138,23 +138,40 @@ pub fn check_flags(w: &mut Writer, st: State, now: Time) -> Result<FlagCheck> {
 }
 
 fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagCheck>) -> Result<usize> {
+    // POTHOLE_FLAG_TIMES=1 prints where the time went (seconds): reading the items, their names, what the names say,
+    // their prices, the medians, the prices' history, and the rest.
+    let started = std::time::Instant::now();
+    let mut spent = [0.0f64; 6];
+    let since_t = |t: std::time::Instant| t.elapsed().as_secs_f64();
     // The state's live prices.
     let mut rows: Vec<Row> = Vec::new();
     for store_id in w.stores_in(st)? {
-        for (key, it) in w.items_of(store_id)? {
+        let at = std::time::Instant::now();
+        let items = w.items_of(store_id)?;
+        spent[0] += since_t(at);
+        for (key, it) in items {
             if it.removed_at.is_some() {
                 continue;
             }
+            let at = std::time::Instant::now();
             let name = w.text(it.name)?.unwrap_or_default();
+            spent[1] += since_t(at);
+            let at = std::time::Instant::now();
             // The type and dose the app shows (packing's type fix; an edible's dose from its name first, as the
             // search does), so a "1000mg" pack the source calls 100 mg is checked at 1000 mg.
             let ty = crate::packing::type_of(it.product_type, &name);
             let product_type = ty.map_or(String::new(), |p| p.text().to_owned());
             let name_mg = ty.filter(|t| t.by_dose()).and_then(|_| normalize::dose::package_mg(&name)).filter(|m| *m > 0.0);
-            let sub = w.opt_text(it.subtype)?.unwrap_or_default();
             let (pack, piece_g) = (pack_in(&name), piece_in(&name));
             let mg_in_name = mg_in(&name);
-            for p in w.prices_of(&key)? {
+            spent[2] += since_t(at);
+            let at = std::time::Instant::now();
+            let sub = w.opt_text(it.subtype)?.unwrap_or_default();
+            spent[1] += since_t(at);
+            let at = std::time::Instant::now();
+            let prices = w.prices_of(&key)?;
+            spent[3] += since_t(at);
+            for p in prices {
                 rows.push(Row {
                     key: key.clone(),
                     tier: p.tier,
@@ -180,6 +197,7 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
         }
     }
     // Medians per type, subtype and size; per type and size; per type and subtype for doses.
+    let medians_at = std::time::Instant::now();
     let key_w = |w: Option<f64>| w.map(f64::to_bits);
     let mut fine: HashMap<(String, String, Option<u64>), Vec<f64>> = HashMap::new();
     let mut coarse: HashMap<(String, Option<u64>), Vec<f64>> = HashMap::new();
@@ -208,6 +226,7 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
         .filter(|(_, (all, round))| all.len() >= 10 && round.len() as f64 >= 0.6 * all.len() as f64)
         .map(|(s, _)| s)
         .collect();
+    spent[4] = since_t(medians_at);
     let since = now.0 - 45 * 86_400_000;
     let mut out = 0;
     for r in &rows {
@@ -287,8 +306,10 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
         if r.on_sale == Some(true)
             && let Some(orig) = r.original_price
         {
-            let min_regular = w
-                .history_of(&r.key, r.tier)?
+            let at = std::time::Instant::now();
+            let history = w.history_of(&r.key, r.tier)?;
+            spent[5] += since_t(at);
+            let min_regular = history
                 .iter()
                 .filter(|h| h.on_sale != Some(true) && h.observed_at.0 >= since)
                 .map(|h| h.price)
@@ -325,6 +346,13 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
             w.put_price(&r.key, &p)?;
             out += 1;
         }
+    }
+    if std::env::var_os("POTHOLE_FLAG_TIMES").is_some() {
+        let all = since_t(started);
+        eprintln!(
+            "flags {st}: {all:.1} s for {} prices: items {:.1}, names {:.1}, what the names say {:.1}, prices {:.1}, medians {:.1}, history {:.1}, the rest {:.1}",
+            rows.len(), spent[0], spent[1], spent[2], spent[3], spent[4], spent[5], all - spent.iter().sum::<f64>()
+        );
     }
     Ok(out)
 }

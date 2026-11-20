@@ -493,6 +493,7 @@ struct AreaStore {
 /// out only for the rows shown and for the sorts that use it: a whole state is hundreds of thousands of rows, and a
 /// small row keeps the walk in cache. Rows that miss a facet's choice aren't kept: the walk counts them for the facets
 /// as it passes (`Tally`).
+#[derive(Clone, Copy, Default)]
 struct Row {
     price: u32,
     item: u32,
@@ -671,7 +672,15 @@ struct Scratch {
     at: Vec<u32>,
     is_hit: Vec<u64>,
     group_at: Vec<u32>,
+    /// The matching rows' list, kept with its memory: a search's rows are megabytes, and memory fresh from the system
+    /// is paid for page by page as it's first written (a search on the emulator took 16 to 69 ms by that alone).
+    /// `rows_ready` of it have held rows before, so they can be handed out again as they are.
+    rows: Vec<Row>,
+    rows_ready: usize,
 }
+
+/// The rows' list is kept between searches up to this many rows (64 bytes each); a bigger search's is given back.
+const KEPT_ROWS: usize = 300_000;
 
 thread_local! {
     static SCRATCH: std::cell::RefCell<Scratch> = std::cell::RefCell::new(Scratch::default());
@@ -1282,6 +1291,21 @@ fn run(
     let p = &f.prices;
     let item_run = |row: u32| run_of(&s.items[row as usize]);
     let price_run = |item: usize| run_of(&it.prices[item]);
+    // The area's stores in shares of about as many items, for this thread and up to three more when there's enough
+    // to go through (`shared`): the walk of the prices and the typical prices. What the shares find is put together
+    // in the stores' order, so the answer is the one a single pass gives.
+    let items_of = |k: usize| item_run(stores[k].row).len();
+    let all_items: usize = pick.iter().map(|&k| items_of(k)).sum();
+    let wanted = if all_items >= WALK_THREADS_FROM { (all_items / WALK_SHARE_ITEMS).clamp(1, 32) } else { 1 };
+    let mut cuts = vec![0];
+    let mut so_far = 0;
+    for (n, &k) in pick.iter().enumerate() {
+        so_far += items_of(k);
+        if cuts.len() < wanted && n + 1 < pick.len() && so_far * wanted >= all_items * cuts.len() {
+            cuts.push(n + 1);
+        }
+    }
+    cuts.push(pick.len());
     fn medians<K: std::hash::Hash + Eq>(m: FxMap<K, Vec<f64>>, least: usize) -> FxMap<K, f64> {
         m.into_iter()
             .filter(|(_, v)| v.len() >= least)
@@ -1292,34 +1316,52 @@ fn run(
             })
             .collect()
     }
+    type Gathered = (FxMap<(u8, u64), Vec<f64>>, FxMap<(u8, u8, u64), Vec<f64>>, FxMap<u8, Vec<f64>>);
     let typical = |need: Option<&Need>| -> Typical {
-        let mut by_tw: FxMap<(u8, u64), Vec<f64>> = FxMap::default();
-        let mut by_tfw: FxMap<(u8, u8, u64), Vec<f64>> = FxMap::default();
-        let mut by_t100: FxMap<u8, Vec<f64>> = FxMap::default();
-        for &k in &pick {
-            for item in item_run(stores[k].row) {
-                let ty = it.product_type[item];
-                if need.is_some_and(|n| !n.types[ty as usize]) {
-                    continue;
-                }
-                for pr in price_run(item) {
-                    if p.auto_flags[pr].len.to_native() != 0 {
+        let gather = |ks: &[usize]| -> Gathered {
+            let mut by_tw: FxMap<(u8, u64), Vec<f64>> = FxMap::default();
+            let mut by_tfw: FxMap<(u8, u8, u64), Vec<f64>> = FxMap::default();
+            let mut by_t100: FxMap<u8, Vec<f64>> = FxMap::default();
+            for &k in ks {
+                for item in item_run(stores[k].row) {
+                    let ty = it.product_type[item];
+                    if need.is_some_and(|n| !n.types[ty as usize]) {
                         continue;
                     }
-                    let w = p.weight_g[pr].to_native();
-                    if let Some(ppg) = opt(p.price_per_g[pr].to_native())
-                        && !w.is_nan()
-                        && need.is_none_or(|n| n.sizes.contains(&(ty, w.to_bits())))
-                    {
-                        by_tw.entry((ty, w.to_bits())).or_default().push(ppg);
-                        if it.form[item] != 0 {
-                            by_tfw.entry((ty, it.form[item], w.to_bits())).or_default().push(ppg);
+                    for pr in price_run(item) {
+                        if p.auto_flags[pr].len.to_native() != 0 {
+                            continue;
+                        }
+                        let w = p.weight_g[pr].to_native();
+                        if let Some(ppg) = opt(p.price_per_g[pr].to_native())
+                            && !w.is_nan()
+                            && need.is_none_or(|n| n.sizes.contains(&(ty, w.to_bits())))
+                        {
+                            by_tw.entry((ty, w.to_bits())).or_default().push(ppg);
+                            if it.form[item] != 0 {
+                                by_tfw.entry((ty, it.form[item], w.to_bits())).or_default().push(ppg);
+                            }
+                        }
+                        if let Some(x) = opt(p.price_per_100mg[pr].to_native()) {
+                            by_t100.entry(ty).or_default().push(x);
                         }
                     }
-                    if let Some(x) = opt(p.price_per_100mg[pr].to_native()) {
-                        by_t100.entry(ty).or_default().push(x);
-                    }
                 }
+            }
+            (by_tw, by_tfw, by_t100)
+        };
+        // Each share's prices, put together (a median doesn't mind their order).
+        let mut found = shared(cuts.len() - 1, &|share: usize| gather(&pick[cuts[share]..cuts[share + 1]])).into_iter();
+        let (mut by_tw, mut by_tfw, mut by_t100) = found.next().unwrap_or_default();
+        for (tw, tfw, t100) in found {
+            for (k, v) in tw {
+                by_tw.entry(k).or_default().extend(v);
+            }
+            for (k, v) in tfw {
+                by_tfw.entry(k).or_default().extend(v);
+            }
+            for (k, v) in t100 {
+                by_t100.entry(k).or_default().extend(v);
             }
         }
         Typical { by_size: medians(by_tw, 3), by_form: medians(by_tfw, 5), per100: medians(by_t100, 3) }
@@ -1395,11 +1437,12 @@ fn run(
     /// What one walk of some of the area's stores gives: the matching rows, the facets' counts, and whether a row
     /// that passed the price filters had a discount.
     struct Walked {
-        rows: Vec<Row>,
+        /// How many rows it put at the start of its share of the list.
+        rows: usize,
         tally: [Tally; 8],
         any_discount: bool,
     }
-    let walk = |ks: &[usize]| -> Walked {
+    let walk = |ks: &[usize], out: &mut [Row]| -> Walked {
         let mut tally: [Tally; 8] = Default::default();
         for own in [FM_TYPE, FM_FORM, FM_STRAIN] {
             tally[own] = Tally::small(256);
@@ -1409,7 +1452,7 @@ fn run(
         // A discounted price is worked out as an exact decimal, which is slow, and an area has few different prices:
         // each (discount, price) is worked out once.
         let mut discounted: FxMap<(u64, u64), f64> = FxMap::default();
-        let mut rows: Vec<Row> = Vec::with_capacity(ks.iter().map(|&k| item_run(stores[k].row).len()).sum::<usize>() * 3 / 2);
+        let mut rows = 0;
         for &k in ks {
             let sto = &stores[k];
             let si = sto.row as usize;
@@ -1576,7 +1619,8 @@ fn run(
                         _ => None,
                     };
                     let eff_per100 = dose.as_ref().and_then(|d| per100(d, w, eff));
-                    rows.push(Row { price: pr as u32, item: item as u32, store: k, disc_pct, eff, eff_ppg, eff_per100 });
+                    out[rows] = Row { price: pr as u32, item: item as u32, store: k, disc_pct, eff, eff_ppg, eff_per100 };
+                    rows += 1;
                 }
                 // The item's own facets, once for its rows of a chosen size.
                 for own in [FM_TYPE, FM_FORM, FM_STRAIN, FM_BRAND, FM_STORE, FM_KIND, FM_TIER] {
@@ -1598,31 +1642,66 @@ fn run(
         }
         Walked { rows, tally, any_discount }
     };
-    // The area's stores in shares of about as many items, walked by this thread and up to three more when there's
-    // enough to walk; the shares' rows and counts are put together in the stores' order, so the answer is the one
-    // a single walk gives.
-    let items_of = |k: usize| item_run(stores[k].row).len();
-    let all_items: usize = pick.iter().map(|&k| items_of(k)).sum();
-    let wanted = if all_items >= WALK_THREADS_FROM { (all_items / WALK_SHARE_ITEMS).clamp(1, 32) } else { 1 };
-    let mut cuts = vec![0];
-    let mut so_far = 0;
-    for (n, &k) in pick.iter().enumerate() {
-        so_far += items_of(k);
-        if cuts.len() < wanted && n + 1 < pick.len() && so_far * wanted >= all_items * cuts.len() {
-            cuts.push(n + 1);
+    // One list for the rows, each share writing into its own part of it: as long as the share's stores have prices.
+    let room_of: Vec<usize> =
+        cuts.windows(2).map(|w| pick[w[0]..w[1]].iter().map(|&k| item_run(stores[k].row).map(|item| price_run(item).len()).sum::<usize>()).sum()).collect();
+    let room: usize = room_of.iter().sum();
+    let (mut rows, rows_ready) = SCRATCH.with(|scratch| {
+        let scratch = &mut *scratch.borrow_mut();
+        let (mut list, ready) = (std::mem::take(&mut scratch.rows), std::mem::take(&mut scratch.rows_ready));
+        let ready = ready.min(list.capacity());
+        if room > ready {
+            list.resize(room, Row::default());
+        } else {
+            // Safety: the first `ready` places have held rows (plain numbers, nothing to drop), and `room` is within them.
+            unsafe { list.set_len(room) };
         }
-    }
-    cuts.push(pick.len());
-    let mut shares: Vec<Walked> = shared(cuts.len() - 1, &|share: usize| walk(&pick[cuts[share]..cuts[share + 1]]));
-    let Walked { mut rows, mut tally, mut any_discount } = shares.remove(0);
-    rows.reserve(shares.iter().map(|share| share.rows.len()).sum());
-    for share in shares {
-        rows.extend(share.rows);
-        for (all, more) in tally.iter_mut().zip(share.tally) {
-            all.merge(more);
+        (list, ready.max(room))
+    });
+    let shares: Vec<Walked> = {
+        let mut parts: Vec<std::sync::Mutex<Option<&mut [Row]>>> = Vec::with_capacity(room_of.len());
+        let mut rest = &mut rows[..];
+        for &n in &room_of {
+            let (part, after) = rest.split_at_mut(n);
+            parts.push(std::sync::Mutex::new(Some(part)));
+            rest = after;
         }
+        shared(room_of.len(), &|share: usize| {
+            let out = parts[share].lock().unwrap_or_else(|e| e.into_inner()).take().expect("a share is walked once");
+            walk(&pick[cuts[share]..cuts[share + 1]], out)
+        })
+    };
+    // The shares' rows moved up together, in the stores' order.
+    let (mut kept, mut from) = (0, 0);
+    let mut tally: Option<[Tally; 8]> = None;
+    let mut any_discount = false;
+    for (share, n) in shares.into_iter().zip(&room_of) {
+        rows.copy_within(from..from + share.rows, kept);
+        kept += share.rows;
+        from += n;
         any_discount |= share.any_discount;
+        tally = Some(match tally {
+            None => share.tally,
+            Some(mut all) => {
+                for (one, more) in all.iter_mut().zip(share.tally) {
+                    one.merge(more);
+                }
+                all
+            }
+        });
     }
+    rows.truncate(kept);
+    let tally = tally.expect("the walk has a share, if an empty one");
+    // The list goes back for the next search on this thread, with its memory.
+    let give_back = move |rows: Vec<Row>| {
+        if rows.capacity() <= KEPT_ROWS {
+            SCRATCH.with(|scratch| {
+                let scratch = &mut *scratch.borrow_mut();
+                scratch.rows_ready = rows_ready.min(rows.capacity());
+                scratch.rows = rows;
+            });
+        }
+    };
     // What `Row` leaves out, from the same columns and the same sums as the walk had them.
     let after_tax_of = |r: &Row| -> (f64, f64) {
         let sto = &stores[r.store];
@@ -1666,6 +1745,7 @@ fn run(
     };
     if let Some(out) = hits {
         out.extend(rows.iter().map(|r| Hit { price: r.price, item: r.item, store: stores[r.store].row, eff: r.eff, eff_ppg: r.eff_ppg, eff_per100: r.eff_per100 }));
+        give_back(rows);
         return Ok(Value::Null);
     }
 
@@ -2167,8 +2247,10 @@ fn run(
         json!({ "type": "GeometryCollection", "geometries": all_shapes.iter().map(|g| shape_json(g)).collect::<Vec<_>>() })
     };
     let refreshed = json!({ "newest": fetched.last().map_or(Value::Null, |x| iso(*x)), "oldest": fetched.first().map_or(Value::Null, |x| iso(*x)) });
+    let offers = rows.len();
+    give_back(rows);
     if lean {
-        let result = Lean { rows: lean_rows, stores: lean_stores, offers: rows.len(), stores_matched: distinct, facets, warnings, centers, area: area_json, refreshed };
+        let result = Lean { rows: lean_rows, stores: lean_stores, offers, stores_matched: distinct, facets, warnings, centers, area: area_json, refreshed };
         return Ok(match lean_out {
             Some(out) => {
                 *out = Some(result);
@@ -2183,7 +2265,7 @@ fn run(
         "centers": centers.iter().map(|(lon, lat)| json!({ "lat": lat, "lon": lon })).collect::<Vec<_>>(),
         "stores": store_list,
         "items": items,
-        "total": { "offers": rows.len(), "stores": distinct },
+        "total": { "offers": offers, "stores": distinct },
         "facets": facets,
         "refreshed": refreshed,
         "warnings": warnings,
