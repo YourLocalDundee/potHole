@@ -2,13 +2,16 @@
 # "Native library rules"). BoringSSL's C++ runtime is linked in statically (rs/android/build.sh), which needs
 # libc++abi too.
 #
+# Relocations packed (Android's own format, read since Android 6; the app needs 8): arm64's libpothole.so 11.34 MB to
+# 10.90, its 21,000 relocations 504 KB to a few KB (2026-11-20).
+#
 # android/stubs holds an empty libadvapi32.a: lmdb-master-sys's build script asks for advapi32 when the machine building
 # is Windows (it checks the host, not the target), and an Android linker has none. Nothing in it is used.
 [target.aarch64-linux-android]
-rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-lc++abi", "-L", "native=android/stubs"]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-Wl,--pack-dyn-relocs=android", "-C", "link-arg=-lc++abi", "-L", "native=android/stubs"]
 
 [target.armv7-linux-androideabi]
-rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-lc++abi", "-L", "native=android/stubs"]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-Wl,--pack-dyn-relocs=android", "-C", "link-arg=-lc++abi", "-L", "native=android/stubs"]
 
 [target.x86_64-linux-android]
-rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-lc++abi", "-L", "native=android/stubs"]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384", "-C", "link-arg=-Wl,--pack-dyn-relocs=android", "-C", "link-arg=-lc++abi", "-L", "native=android/stubs"]
