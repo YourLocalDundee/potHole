@@ -114,6 +114,10 @@ fn matches_the_typescript() {
     // And for packs: a count written "5-Pack", a size the name says is each one's, and a pack of two of 1.5 g or more.
     let hyphen_count = regex::Regex::new(r"(?i)\d\s*-\s*(?:pk|pack|ct|count|pc|pcs|piece|pieces)\b").unwrap();
     let each_size = regex::Regex::new(r"(?i)\d\s*(?:g|grams?)\s*(?:each|ea)\b").unwrap();
+    let tied = |n: &str| weights::piece_count(n).is_some_and(|c| {
+        let sizes = weights::sizes_in_name(n);
+        sizes.iter().any(|a| sizes.iter().any(|t| (c * a - t).abs() <= 0.03 * t))
+    });
     let eighth_pack = regex::Regex::new(r"(?i)\b\d+\s*(?:pk|pack)\b.*\b3\.5\s*g|\b3\.5\s*g\b.*\b\d+\s*(?:pk|pack)\b").unwrap();
     for case in fx["items"].as_array().unwrap() {
         let it = &case["in"];
@@ -140,7 +144,9 @@ fn matches_the_typescript() {
             || ts_piece_whole
             || ts_two
             || hyphen_count.is_match(name)
-            || each_size.is_match(name);
+            || each_size.is_match(name)
+            // Two sizes the count ties together (".5g 2pk | 1g": two halves, where the TypeScript read two of 1 g).
+            || tied(name);
         if !packs_changed {
             c.eq("packSize", it, opt(pack, |p| json!({ "count": p.count, "pieceG": p.piece_g, "totalG": p.total_g })), &case["packSize"]);
             c.eq("packTier cheap", it, tiers_json(&products::pack_tier(tier(1.0), pack)), &case["packTierCheap"]);

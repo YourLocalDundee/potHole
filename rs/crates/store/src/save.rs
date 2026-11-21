@@ -777,15 +777,18 @@ pub fn name_still_disagrees(name: &str, weight_g: Option<f64>) -> bool {
 /// - Weedmaps' placeholder (`PLACEHOLDER_G`);
 /// - a thousand times the name's size: milligrams written as grams ("Pretty Dope 1g Live Resin Cartridge" as a Leafly
 ///   "1000 grams" variant, a "1g" joint's Weedmaps "1000 g" tier; $0.03/g at the top of California's vapes, 2026-11-20);
-/// - a hundredth of the name's size or less: grams written as milligrams or kilos ("Stiiizy - 1G Pink Acai X AIO" as
-///   0.001 g, $32,000 a gram; 2,506 prices on 2026-11-21);
+/// - under 0.05 g and a hundredth of the name's size or less: grams written as milligrams or kilos ("Stiiizy - 1G Pink
+///   Acai X AIO" as 0.001 g, $32,000 a gram; 2,506 prices on 2026-11-21). Not a real size next to a bigger number in
+///   the name ("Ninja OG 114g" sold by the gram);
 /// - a kilo or more of a vape, concentrate or pre-roll (flower can be sold in bulk);
-/// - a vape pen sized by the ounce (Weedmaps' "1/8 oz" price slot on "1g Vape Cart") or read as half an ounce or more
-///   from its name: the name's own size in grams when it's smaller, else none;
+/// - a vape pen read as half an ounce or more from its name ("Lemon Oz RLR AIO", flower filed as a pen): no size.
+///   Weedmaps' ounce slots on pens stay: "1/4 oz" on a "1G Cart" is seven of them, priced as the seventh step after
+///   "6 g" (Oklahoma's "1 oz" of cartridges for $110 is 28);
 /// - Weedmaps' compliance weight under the size in the name, on an item with one size that isn't flower: that weight
 ///   is often the THC in it ("Raw Garden | Live Resin | GG4 | 1G" as 0.704 g), a tenth ("Pod | 1g" as 0.1 g) or one
-///   piece of a pack; the name's size, or its pack's total, is the package (5,099 prices on 2026-11-21). Flower is
-///   left: a bag named "14g" with 3.5 g listed is as often sold by the eighth;
+///   piece of a pack; the name's size, or its pack's total, is the package (5,099 prices on 2026-11-21). Only when
+///   it's under the name's own number: "2PK - 1G" listed at 1 g is two halves, and stays. Flower is left: a bag named
+///   "14g" with 3.5 g listed is as often sold by the eighth;
 /// - `normalize::weights::pre_roll_pack_size`.
 ///
 /// `source_of` gives a price's size source as text. Gives each changed tier, the note for its flags, and the size's
@@ -820,20 +823,18 @@ pub fn fix_sizes(
             Some((None, "size listed as 999.999 g, a placeholder".to_owned(), None))
         } else if let Some(g) = in_name.filter(|g| ty.by_weight() && (w - g * 1000.0).abs() <= 0.01 * w) {
             Some((Some(g), says(g, &listed), Some("parsed from name")))
-        } else if let Some((g, from)) = package.filter(|(g, _)| ty.by_weight() && w <= g * 0.011) {
+        } else if let Some((g, from)) = package.filter(|(g, _)| ty.by_weight() && w < 0.05 && w <= g * 0.011) {
             Some((Some(g), says(g, &listed), Some(from)))
         } else if w >= 1000.0 && matches!(ty, T::VapePens | T::Concentrates | T::PreRolls | T::InfusedPreRolls) {
             Some((None, format!("size listed as {listed} g, too much for a {}", ty.text().to_lowercase()), None))
-        } else if ty == T::VapePens && (source.starts_with("price tier (ounce)") || (source == "parsed from name" && w >= 14.0)) {
-            match sizes_in_grams(name).filter(|g| *g < w && *g < 14.0) {
-                Some(g) => Some((Some(g), says(g, &listed), Some("parsed from name"))),
-                None => Some((None, format!("size listed as {listed} g, too much for a vape pen"), None)),
-            }
+        } else if ty == T::VapePens && source == "parsed from name" && w >= 14.0 {
+            Some((None, format!("size listed as {listed} g, too much for a vape pen"), None))
         } else if let Some((g, from)) = package.filter(|(g, _)| {
             one_size
                 && source == "compliance net weight"
                 && matches!(ty, T::VapePens | T::Concentrates | T::PreRolls | T::InfusedPreRolls)
                 && w < g * 0.95
+                && in_name.is_some_and(|n| w < n * 0.95)
         }) {
             Some((Some(g), says(g, &listed), Some(from)))
         } else {
@@ -846,11 +847,6 @@ pub fn fix_sizes(
         }
     }
     changed
-}
-
-/// The first amount in grams a name gives, as written ("1g Vape Cart": 1), ounces and eighths left out.
-fn sizes_in_grams(name: &str) -> Option<f64> {
-    normalize::weights::sizes_in_name(name).into_iter().find(|g| *g > 0.0)
 }
 
 fn to_item(w: &mut Writer, store_id: u32, source: Source, it: &NormalizedItem, old: Option<&Item>, now: Time) -> Result<Item> {
@@ -1027,11 +1023,16 @@ mod tests {
         let mut two = one(15.0, 0.7);
         two.push(Price { tier: 2, ..two[0].clone() });
         assert!(fix_sizes(Some(T::Concentrates), "Durga 1g Extract", &mut two, |_| Some("compliance net weight".into())).is_empty());
-        // A vape pen by the ounce: the name's grams, or no size.
-        assert_eq!(fix(T::VapePens, "Gaston I High-T (Blueberry AK) I 1g Vape Cart", 43.33, 3.5, "price tier (ounce)").0, Some(1.0));
-        let (w, ppg, note) = fix(T::VapePens, "Goated Guava Disposable", 105.0, 7.0, "price tier (ounce)");
-        assert_eq!((w, ppg, note.unwrap().0.as_str()), (None, None, "size listed as 7 g, too much for a vape pen"));
-        assert_eq!(fix(T::VapePens, "Lemon Oz RLR AIO", 25.19, 28.0, "parsed from name").0, None);
+        // A size the name's own number matches is the pack's total: left.
+        assert_eq!(fix(T::PreRolls, "Threddy - Threddy - 2PK - Girl Scout Cookies - 1G", 10.0, 1.0, "compliance net weight").2, None);
+        assert_eq!(fix(T::PreRolls, "PICC - Pre-Roll .5g 2-pack (1g) Chopstix - Sour Diesel", 9.0, 1.0, "compliance net weight").2, None);
+        // A real size next to a bigger number in the name isn't a slip of the unit.
+        assert_eq!(fix(T::Flower, "Red Run - Ninja OG 114g", 12.0, 1.0, "price tier (gram)").2, None);
+        // A vape pen read as an ounce from its name: no size. Weedmaps' ounce slots are that many pens.
+        let (w, ppg, note) = fix(T::VapePens, "Lemon Oz RLR AIO", 25.19, 28.0, "parsed from name");
+        assert_eq!((w, ppg, note.unwrap().0.as_str()), (None, None, "size listed as 28 g, too much for a vape pen"));
+        assert_eq!(fix(T::VapePens, "1g Watermelon Splash Cartridge - Oil Traderz (Indica)", 110.36, 28.0, "price tier (ounce)").2, None);
+        assert_eq!(fix(T::VapePens, "Oil | Fresh Squeeze (S) | 1G Cart", 105.0, 7.0, "price tier (ounce)").2, None);
         assert_eq!(fix(T::VapePens, "GG#4 | Cartridge | 1g", 85.11, 10.0, "price tier (gram)").2, None);
     }
 

@@ -45,6 +45,8 @@ struct Row {
     infused: Option<bool>,
     pack: Option<i64>,
     piece_g: Option<f64>,
+    /// The whole pack's size as the name gives it (`normalize::products::pack_size`).
+    pack_total_g: Option<f64>,
     /// The name gives a dose in mg ("400 mg"): what edibles, drinks and topicals list.
     mg_in_name: bool,
     flags: Vec<StrId>,
@@ -194,6 +196,7 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
             let product_type = ty.map_or(String::new(), |p| p.text().to_owned());
             let name_mg = ty.filter(|t| t.by_dose()).and_then(|_| normalize::dose::package_mg(&name)).filter(|m| *m > 0.0);
             let (pack, piece_g) = (pack_in(&name), piece_in(&name));
+            let pack_total_g = normalize::products::pack_size(&name).map(|p| p.total_g);
             let mg_in_name = mg_in(&name);
             spent[2] += since_t(at);
             let at = std::time::Instant::now();
@@ -251,6 +254,7 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
                     infused: it.infused,
                     pack,
                     piece_g,
+                    pack_total_g,
                     mg_in_name,
                     flags: p.auto_flags.clone(),
                 });
@@ -332,6 +336,9 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
             && pack > 1
             && piece <= 2.0
             && (wg - piece).abs() < 0.01
+            // The first size in the name can be the pack's own ("5 Pack 1.75g | 0.35g ea", "2pk 1.8g"): then the
+            // size listed is the whole pack, not a piece (7,400 such flags on 2026-11-21).
+            && !r.pack_total_g.is_some_and(|t| (t - wg).abs() < 0.01)
         {
             f.push(format!("name says {pack}-pack but the size listed looks like one piece, so price per gram may be wrong"));
         }

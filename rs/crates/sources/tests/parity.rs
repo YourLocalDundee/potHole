@@ -340,9 +340,14 @@ fn changed_on_purpose(got: &Value) -> bool {
         let total = normalize::js::num_text(p.total_g);
         regex::Regex::new(&format!(r"(?i)(?:^|[^\d.]){}\s*(?:g|grams?)\b", regex::escape(&total))).unwrap().is_match(n)
     });
+    // Two sizes the count ties together (".5g 2pk | 1g": two halves).
+    let tied = |n: &str| normalize::weights::piece_count(n).is_some_and(|c| {
+        let sizes = normalize::weights::sizes_in_name(n);
+        sizes.iter().any(|a| sizes.iter().any(|t| (c * a - t).abs() <= 0.03 * t))
+    });
     let one = |v: &Value| {
         jane_size(v)
-            || v.get("name").and_then(Value::as_str).is_some_and(|n| re.is_match(n) || sizes_1121.is_match(n) || eighth.is_match(n) || normalize::products::ambiguous_pack(n) || whole_pack(n))
+            || v.get("name").and_then(Value::as_str).is_some_and(|n| re.is_match(n) || sizes_1121.is_match(n) || tied(n) || eighth.is_match(n) || normalize::products::ambiguous_pack(n) || whole_pack(n))
     };
     match got {
         Value::Array(a) => a.iter().any(one),

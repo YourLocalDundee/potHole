@@ -103,6 +103,19 @@ pub fn pack_size(name: &str) -> Option<Pack> {
             return Some(Pack { count: count as u32, piece_g, total_g: js::round(count * piece_g * 1000.0) / 1000.0 });
         }
     }
+    // Two sizes the count ties together, one the pack's and one each piece's: ".5g 2-pack (1g)", "5-Pack x 0.7g
+    // (3.5g)", "0.75g 2pk | 1.5g". ".5g 2-pack (1g)" read as two of 1 g until 2026-11-21.
+    if let Some(c) = COUNT.captures(name) {
+        let count = js::number(&c[1]);
+        let sizes = crate::weights::sizes_in_name(name);
+        if count > 1.0 && count <= 100.0 {
+            for &piece_g in &sizes {
+                if let Some(&total_g) = sizes.iter().find(|t| piece_g > 0.0 && piece_g <= 3.5 && (count * piece_g - **t).abs() <= 0.03 * **t) {
+                    return Some(Pack { count: count as u32, piece_g, total_g });
+                }
+            }
+        }
+    }
     for (i, (re, count_first)) in PATTERNS.iter().enumerate() {
         let Some(m) = re.captures(name) else { continue };
         let (a, b) = (js::number(&m[1]), js::number(&m[2]));
@@ -453,6 +466,11 @@ mod ambiguous_packs {
         assert_eq!(pack_size("Airmail 7pk Prerolls | 3.5g (0.5g Ea)").map(|p| (p.count, p.total_g)), Some((7, 3.5)));
         assert_eq!(pack_size("Sour Diesel | Pre-Rolls | Sativa | 5 Pack | Total 1.75g | 0.35g each").map(|p| p.total_g), Some(1.75));
         assert_eq!(pack_size("Sativa Blend Pre-Roll Pack 3.5g (0.35g ea | 10-Pack)").map(|p| (p.count, p.total_g)), Some((10, 3.5)));
+        // Two sizes the count ties together.
+        assert_eq!(pack_size("PICC - Pre-Roll .5g 2-pack (1g) Chopstix - Sour Diesel").map(|p| (p.piece_g, p.total_g)), Some((0.5, 1.0)));
+        assert_eq!(pack_size("Pineapple Express | Diamond Infused 0.75g 2pk | 1.5g").map(|p| (p.piece_g, p.total_g)), Some((0.75, 1.5)));
+        assert_eq!(pack_size("Grow Sciences | 5-Pack x 0.7g (3.5g) Live Resin Rolls").map(|p| (p.count, p.total_g)), Some((5, 3.5)));
+        assert_eq!(pack_size("Lil Leftys | Infused Blunts 1.3g 5 pack | 6.5g").map(|p| (p.piece_g, p.total_g)), Some((1.3, 6.5)));
         // "5-PK", "5-Pack".
         assert_eq!(pack_size("DDIII | Black Garlic | Bubble Hash Infused .5g 5-PK").map(|p| (p.count, p.total_g)), Some((5, 2.5)));
         assert_eq!(pack_size("OG Redneck .5g Pre-Roll 6-Pack").map(|p| p.total_g), Some(3.0));
