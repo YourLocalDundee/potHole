@@ -271,18 +271,23 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
     a no-signal feature; the maps do draw without waiting on the network. Not removed without his word.
   - **Scanning, measured first (2026-11-21 05:19 UTC):** minime idles (load 0.1 to 0.8 with four refreshes
     running, fetcherd at about a third of one core, 211 GB free). A whole read of Colorado on Dutchie: 194 stores,
-    70,900 items in 5 min 50 s, so Dutchie's pass of the country (3,965 stores) is about two hours now, not the
-    30.7 h of `pothole-cli pass` (that was at 3 to 4 s a store). The limit is the sources, not the box: **Weedmaps
-    began answering every menu 406 at 05:25 UTC**, to all four clients, first pages too (as on 11-15), while its
-    Michigan refresh ran and Colorado's had just been asked for as the test; `Net` rested it an hour, both runs
-    failed and retry by themselves.
+    70,900 items in 5 min 50 s (New Jersey after the change: 190 stores, 104,576 items in 9 min 38 s), so Dutchie's
+    pass of the country (3,965 stores) is two to three hours now, not the 30.7 h of `pothole-cli pass` (that was at
+    3 to 4 s a store). Colorado on Leafly: 611 stores, 41,553 items in 14 min. The limit is the sources, not the
+    box: **Weedmaps answered every menu 406 from 05:25 UTC**, to all four clients, first pages too (as on 11-15),
+    while its Michigan refresh ran and Colorado's whole read had just been asked for as the test; `Net` rested it
+    and both runs failed. By 05:39 it answered again (OkHttp 200) and Michigan's refresh went through (532 stores,
+    66,269 items). Colorado's Weedmaps area was left for its own schedule.
   - **The change** (`store::outside_hours`, `schedule::Due::background`, fetcherd `tick`):
     - How long a menu outside every home area and pin waits is now by source: **Dutchie 48 h** (was 14 days),
       Weedmaps and Leafly 14 days as before. `POTHOLE_OUTSIDE_HOURS=dutchie=24,weedmaps=168` changes it with
       `deploy-rs.sh --no-build TAG --env ...`. A state no phone uses has its Dutchie area every 48 h (was weekly).
     - A scheduled refresh of a state no phone has used in two weeks is **background**: after everything else due,
       one a source at a time (others may run 3), and started only while minime's one-minute load is under 0.7 a
-      core (2.8; `POTHOLE_BUSY_LOAD`). The status page's `running` says which are.
+      core (2.8; `POTHOLE_BUSY_LOAD`). The status page's `running` says which are. After the deploy: New Jersey,
+      then New Mexico, started by themselves one after the other, load 1.2 to 2.3 with packd packing beside them.
+    - Next lever, not pulled: Leafly's 14 days (its Colorado read had no refusals). One source at a time, so a
+      refusal can be traced to its change.
     - Why two days and not one: Dutchie menus under a day old were 99.9% right in the county check and the mixed
       ages up to 14 days 89%; two days costs about an hour of Dutchie requests a day. One day is the env line above
       once a few days show no refusals from Dutchie.
