@@ -434,6 +434,19 @@ const DOSES_PACKED_SINCE: i64 = 1_795_195_518_000;
 /// The package's THC in mg: for edibles and drinks, the total their name gives ("100mg | 10ct"), else the source's;
 /// for other types, the source's. Read from the file as it's built since `DOSES_PACKED_SINCE`; an older file's names
 /// are read here (every edible's in the area, in every search, until then).
+/// A price's data problems: its source's flags and potHole's, less the note on a size potHole put right ("size listed
+/// as 0.001 g; the name says 1 g"). That size is the one shown, so it isn't a problem with the price (31,000 prices
+/// carried such a note after every state's sizes were looked at, 2026-11-21, each counted as a problem until then).
+fn problem_count(f: &pack::ArchivedStateFile, pr: usize) -> u32 {
+    let p = &f.prices;
+    let run = &p.flags[pr];
+    let (start, len) = (run.start.to_native() as usize, run.len.to_native() as usize);
+    let put_right = f.flags.get(start..start + len).map_or(0, |ids| {
+        ids.iter().filter(|x| f.strings.get(x.to_native()).starts_with("size listed as")).count()
+    }) as u32;
+    len as u32 - put_right + p.auto_flags[pr].len.to_native()
+}
+
 fn dose_mg(f: &pack::ArchivedStateFile, item: usize, ty: u8) -> Option<f64> {
     let stored = opt(f.items.thc_mg[item].to_native());
     if !is_dose_type(ty) || f.built_at.to_native() >= DOSES_PACKED_SINCE {
@@ -1388,7 +1401,7 @@ fn run(
     let store_ids: Option<HashSet<u32>> = fl.store_ids.as_ref().filter(|x| !x.is_empty()).map(|x| x.iter().copied().collect());
     let exclude_ids: Option<HashSet<u32>> = fl.exclude_store_ids.as_ref().filter(|x| !x.is_empty()).map(|x| x.iter().copied().collect());
     let license_filter = fl.license.as_deref();
-    let flag_count = |pr: usize| f64::from(p.flags[pr].len.to_native() + p.auto_flags[pr].len.to_native());
+    let flag_count = |pr: usize| f64::from(problem_count(f, pr));
     let point05 = Dec { digits: 5, scale: 2 };
     let (basis_best, basis_regular) = (b.price_basis == "best", b.price_basis == "regular");
     let (infused_only, infused_exclude) = (fl.infused.as_deref() == Some("only"), fl.infused.as_deref() == Some("exclude"));
@@ -2001,7 +2014,7 @@ fn run(
             conf -= 20.0;
             notes.push("last refresh was kept back".into());
         }
-        let fc = (p.flags[pr].len.to_native() + p.auto_flags[pr].len.to_native()) as usize;
+        let fc = problem_count(f, pr) as usize;
         if fc > 0 {
             conf -= 15.0 * fc as f64;
             notes.push(format!("{fc} data problem{}", if fc > 1 { "s" } else { "" }));

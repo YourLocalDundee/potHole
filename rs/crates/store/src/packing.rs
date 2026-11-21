@@ -136,7 +136,7 @@ pub fn type_of(product_type: Option<ProductType>, name: &str) -> Option<ProductT
     static PRE_ROLL: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)\b(?:pre[\s-]*rolls?|prerolls?|joints?|blunts?|cannons?|dogwalkers?)\b").expect("pre-roll words"));
     static NOT_PRE_ROLL: LazyLock<regex::Regex> = LazyLock::new(|| {
-        regex::Regex::new(r"(?i)\b(?:carts?|cartridges?|vapes?|disposables?|pods?|aio|all[\s-]*in[\s-]*one|510|pens?|cones?|papers?|wraps?|ready[\s-]*to[\s-]*roll|shake|grind|ground|trim)\b")
+        regex::Regex::new(r"(?i)\b(?:carts?|cartridges?|vapes?|disposables?|pods?|aio|all[\s-]*in[\s-]*one|510|pens?|cones?|papers?|wraps?|ready[\s-]*to[\s-]*roll|shake|grind|ground|trim|e[\s-]*joints?|hemparillos?|royal\s*blunts?)\b")
             .expect("not pre-roll words")
     });
     static INFUSED: LazyLock<regex::Regex> = LazyLock::new(|| {
@@ -855,6 +855,8 @@ mod tests {
         assert_eq!(type_of(Some(ProductType::VapePens), "Live Resin 2G Diamond Pen with a Infused Preroll"), Some(ProductType::VapePens));
         assert_eq!(type_of(Some(ProductType::Flower), "Preroll Shake 14g"), Some(ProductType::Flower));
         assert_eq!(type_of(Some(ProductType::Flower), "Blue Dream | Smalls | 7g"), Some(ProductType::Flower));
+        assert_eq!(type_of(Some(ProductType::VapePens), "Anchored | Pina | E-Joint"), Some(ProductType::VapePens));
+        assert_eq!(type_of(Some(ProductType::VapePens), "Hemparillo Royal Blunts OGK 4pk"), Some(ProductType::VapePens));
         assert_eq!(type_of(Some(ProductType::PreRolls), "Dog Walker OG 1g"), Some(ProductType::PreRolls));
         assert_eq!(type_of(Some(ProductType::Flower), "Cat Piss 3.5g"), Some(ProductType::Flower));
     }

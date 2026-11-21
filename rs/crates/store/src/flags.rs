@@ -49,8 +49,8 @@ struct Row {
     pack_total_g: Option<f64>,
     /// Every amount in grams the name gives.
     named_g: Vec<f64>,
-    /// The concentrate or vape form (live rosin, distillate...), as a code and its text.
-    form: Option<(u8, &'static str)>,
+    /// What the name says is in it, when that's one of the dear kinds (`premium_class`).
+    class: Option<&'static str>,
     /// The name gives a dose in mg ("400 mg"): what edibles, drinks and topicals list.
     mg_in_name: bool,
     flags: Vec<StrId>,
@@ -112,6 +112,24 @@ impl SizeMedians {
             by_size: sizes.iter().map(|(t, g, m)| ((t.code(), grams_key(*g)), *m)).collect(),
             by_type: types.iter().map(|(t, m)| (t.code(), *m)).collect(),
         }
+    }
+}
+
+/// The dear kinds of extract a name gives, which sell at several times distillate's price per gram: solventless
+/// (rosin, ice water and bubble hash, hash holes, Persy) and live resin (with sauce and liquid diamonds).
+fn premium_class(name: &str) -> Option<&'static str> {
+    static ROSIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:rosin|solventless|ice\s*water|bubble\s*hash|hash\s*holes?|persy|full\s*melt|temple\s*ball)\b").expect("rosin")
+    });
+    static RESIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:live\s*resin|cured\s*resin|liquid\s*diamonds?|live\s*sauce|lrd|lr)\b").expect("resin")
+    });
+    if ROSIN.is_match(name) {
+        Some("live rosin")
+    } else if RESIN.is_match(name) {
+        Some("live resin")
+    } else {
+        None
     }
 }
 
@@ -283,7 +301,7 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
             let (pack, piece_g) = (pack_in(&name), piece_in(&name));
             let pack_total_g = normalize::products::pack_size(&name).map(|p| p.total_g);
             let named_g = normalize::weights::sizes_in_name(&name);
-            let form = it.form.map(|f| (f.code(), f.text()));
+            let class = premium_class(&name);
             let mg_in_name = mg_in(&name);
             spent[2] += since_t(at);
             let at = std::time::Instant::now();
@@ -356,7 +374,7 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
                     piece_g,
                     pack_total_g,
                     named_g: named_g.clone(),
-                    form,
+                    class,
                     mg_in_name,
                     flags: p.auto_flags.clone(),
                 });
@@ -371,10 +389,10 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
     let mut dose: HashMap<(String, String), Vec<f64>> = HashMap::new();
     // Every price per gram of a type sold by weight, whatever its size (`far_from_type`).
     let mut typed: HashMap<String, Vec<f64>> = HashMap::new();
-    // By form and size: a live rosin pod is compared with live rosin pods, not with every cartridge (a look at every
+    // By what's in it and size: a live rosin pod is compared with live rosin pods, not with every pod (a look at every
     // state's flags, 2026-11-21: 12,000 of the "3 times the state median" were rosin, Persy and hash holes at their
-    // usual prices, measured against distillate).
-    let mut by_form: HashMap<(String, u8, Option<u64>), Vec<f64>> = HashMap::new();
+    // usual prices, measured against distillate). The sources' form field says pod or cartridge, not what's inside.
+    let mut by_form: HashMap<(String, &'static str, Option<u64>), Vec<f64>> = HashMap::new();
     for r in &rows {
         if let Some(ppg) = r.price_per_g {
             fine.entry((r.product_type.clone(), r.sub.clone(), key_w(r.weight_g))).or_default().push(ppg);
@@ -382,8 +400,8 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
             if normalize::weights::by_weight(&r.product_type) {
                 typed.entry(r.product_type.clone()).or_default().push(ppg);
             }
-            if let Some((f, _)) = r.form {
-                by_form.entry((r.product_type.clone(), f, key_w(r.weight_g))).or_default().push(ppg);
+            if let Some(c) = r.class {
+                by_form.entry((r.product_type.clone(), c, key_w(r.weight_g))).or_default().push(ppg);
             }
         }
         if let Some(pp) = r.price_per_100mg {
@@ -441,10 +459,10 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
         let wk = key_w(r.weight_g);
         let fine_s = fine.get(&(r.product_type.clone(), r.sub.clone(), wk)).filter(|_| r.price_per_g.is_some());
         let coarse_s = coarse.get(&(r.product_type.clone(), wk)).filter(|_| r.price_per_g.is_some());
-        let form_s = r.form.and_then(|(f, _)| by_form.get(&(r.product_type.clone(), f, wk))).filter(|_| r.price_per_g.is_some());
+        let form_s = r.class.and_then(|c| by_form.get(&(r.product_type.clone(), c, wk))).filter(|_| r.price_per_g.is_some());
         // Compare with the same form when there are enough of them, else the same subtype, else the whole type.
         let (n, med, sub) = match (form_s, fine_s) {
-            (Some(&(n, m)), _) if n >= 5 => (Some(n), Some(m), r.form.map_or("", |(_, t)| t)),
+            (Some(&(n, m)), _) if n >= 5 => (Some(n), Some(m), r.class.unwrap_or("")),
             (_, Some(&(n, m))) if n >= 5 => (Some(n), Some(m), r.sub.as_str()),
             _ => (coarse_s.map(|c| c.0), coarse_s.map(|c| c.1), ""),
         };

@@ -38,7 +38,7 @@ bash deploy/minime/push/setup.sh "C:/Users/yourl/Downloads/<the key file>.json"
 bash deploy/minime/push/setup.sh try OK
 ```
 The first copies the key to minime (readable only by you there) and starts the sender. The second sends one test
-message. Then I build the app as 0.6.16 with push in it, try it on the emulator, and put it on the download page.
+message. Then I build the app as 0.6.17 with push in it, try it on the emulator, and put it on the download page.
 After that, move the key file from Downloads to your SECRETS drive and delete the copy in Downloads.
 
 **Three things to know:**
