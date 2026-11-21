@@ -219,6 +219,40 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
 - **The test emulator only while testing** (Joseph, 2026-11-20): pothole_test (2 GB) left running 37 hours had grown
   to 25.8 GB on his 48 GB PC. `bash rs/android/emu.sh up` boots it headless (about 20 s, 3 GB) and starts a guard
   that shuts it down over 5 GB or after 90 minutes; `emu.sh down` after each measurement, `emu.sh mem` to look.
+- **Fourth sweep: the waits on the network and the app's memory; app 0.6.14 (124) on the download page** (Joseph,
+  2026-11-20: keep going on "any point of friction"). Measured first: minime is idle (load 0.11, fetcherd 396 MB,
+  packd 545 MB; stores outside every home area wait two weeks by design, `POTHOLE_DEMAND=on`), updates are 1 to 2 MB
+  change files, so the waits left were the phone's own requests and its memory.
+  - **Answers from the network are kept on the phone** (`ffi/src/remembered.rs`: a small text file per kind in the
+    app's files folder, a line per answer, used for a set number of days, oldest dropped past a cap). Nothing changes
+    an answer: what's kept is what the server said for the same question.
+    - Places found (`places_found`, 300, 90 days), by the typed text and, where Photon leans toward the map's spot,
+      that spot to a tenth of a degree. Photon took 0.6 to 0.9 s a lookup (zippopotam.us 0.2 s) and failed with no
+      signal; the same text again is now instant and works in airplane mode (checked: "Bend, OR").
+    - Drive minutes (`drive_minutes`, 20,000, 30 days), by start (to about 11 m) and store: a repeat search from the
+      same pin or home asks nothing, and a search with some new stores asks only for those. The request was 0.8 to
+      1.0 s for 57 stores. Drive-time areas the same way (`drive_areas`, 60). Checked in airplane mode: Bend with
+      drive times showed "3 min drive" and no warning.
+  - **The app lets go of the state files' memory off the screen** (`Phone::rest`, `Core.rest`, `PotHoleApp`): 2 s
+    after the last screen stops, every state file's pages are released (madvise DONTNEED on the read-only maps) and
+    the map drops the tiles it isn't showing (`onTrimMemory`); when a screen comes back the last search's state is
+    read in again. Emulator: 230 MB (one state) to 450 MB (two states touched) before, 96 MB in the background now;
+    coming back is a hot start (413 ms) and the first search after it draws as before (longest frame about 50 ms).
+    Android closes the largest background apps first, and a closed app starts cold.
+  - **A background job reads nothing in** (`Core.openQuiet`, `Phone::open_for`): until now each 15-minute update check
+    that started the app read the last state's whole file into memory (140 to 350 MB) for a first search no one was
+    there to make, and loaded the map's 10.8 MB library. Now a job's process holds 15 MB, loads only libpothole.so,
+    and lets go of whatever its saved searches read (`PotHoleApp.restIfHidden`). Checked with the process killed and
+    the job forced: "app called jobFinished".
+  - **The map's library loads when the map's screen is being made**, potHole's own at once: cold start median about
+    590 ms on the emulator (761 715 519 447 601 582 642 493), from about 690.
+  - Looked at and left: the scanning schedule (by demand, Joseph's rule); packd's level 19 files (Michigan 152 s a
+    pack, a few packs a day on an idle box); the APK (10.28 MB arm64: libpothole 5.1 MB and libmaplibre 3.8 MB
+    compressed, the rest under 1.4 MB). minime's states/roads (9.7 GB) is unused since 0.6.13: Joseph's call.
+  - Seen in results, not looked into: "Cali Blaze | Studio 54 | Pre-Roll" as 14.5 g for $2.99 (Sam's Exotics,
+    Battle Creek MI) and "Cascade Crisp Hybrid Infused Preroll [1G]" as 9 g (DiamondTREE West, Bend OR; the app marks
+    it "1 data problem"). Sizes that look wrong for one pre-roll.
+  - Push messages move to 0.6.15 (NEXT-STEPS.md).
 - Also seen: Dutchie answering 403 to fetcherd (`dutchie.com is paused: 3 refusals`), areas 12 and 15 failing.
   Valhalla holds 870 MB in swap but only 40 MB in memory (cold, potHole's own router): left alone.
 

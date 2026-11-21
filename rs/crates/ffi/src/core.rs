@@ -42,6 +42,11 @@ pub enum Op {
     /// A spot (latitude, longitude): the state on the phone that holds it starts being read in, so the search that
     /// follows doesn't wait on storage. No network. The answer: its code, or "" when no state on the phone holds it.
     Warm = 22,
+    /// One byte: 0 when the app has left the screen (every state file's pages are let go), 1 when it's back (the last
+    /// search's state is read in again). `Phone::rest`.
+    Rest = 23,
+    /// `Open` for a background job: the state files are opened but none is read in.
+    OpenQuiet = 24,
 }
 
 impl Op {
@@ -49,7 +54,7 @@ impl Op {
         use Op::*;
         [
             Open, ImportState, Search, Places, StateAt, Product, Deals, Reports, Profile, Trip, Update, Trackers, Backup,
-            BackupProgress, UpdateProgress, Layers, States, Shape, Circle, Store, Suggest, Warm,
+            BackupProgress, UpdateProgress, Layers, States, Shape, Circle, Store, Suggest, Warm, Rest, OpenQuiet,
         ]
         .into_iter()
         .find(|o| *o as u32 == code)
@@ -100,8 +105,8 @@ pub fn call(op: Op, input: &[u8]) -> Vec<u8> {
         _ => {}
     }
     answer(|| match op {
-        Op::Open => {
-            let phone = Phone::open(Path::new(&text(input)?))?;
+        Op::Open | Op::OpenQuiet => {
+            let phone = Phone::open_for(Path::new(&text(input)?), op == Op::Open)?;
             let states = phone.states();
             *PHONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(phone);
             Ok(states)
@@ -134,6 +139,10 @@ pub fn call(op: Op, input: &[u8]) -> Vec<u8> {
             o.text(st.map_or("", model::State::usps));
             Ok(o.finish())
         }
+        Op::Rest => with_phone(|p| {
+            p.rest(input.first() != Some(&1));
+            Ok(Out::ok().finish())
+        }),
         Op::Product => with_phone(|p| p.product(input)),
         Op::Store => with_phone(|p| p.store_page(input)),
         Op::Suggest => with_phone(|p| p.suggest(input)),

@@ -139,9 +139,15 @@ fn warm(k: Arc<Kept>) -> Arc<Kept> {
             }
         }
         let mut sum = 0u8;
+        let mut touched = 0usize;
         for (start, end) in warm {
             let mut page = start / PAGE * PAGE;
             while page < end {
+                // The app left the screen meanwhile (`Phone::rest`): stop reading in.
+                touched += 1;
+                if touched % 256 == 0 && !held.warmed.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
                 // Safety: reading a byte of a live map.
                 sum = sum.wrapping_add(unsafe { std::ptr::read_volatile(held.map.as_ptr().add(page)) });
                 page += PAGE;
@@ -155,10 +161,18 @@ fn warm(k: Arc<Kept>) -> Arc<Kept> {
 }
 
 impl Phone {
-    /// The state files in `files_dir`'s `states/` folder.
+    /// The state files in `files_dir`'s `states/` folder, the state searched last read in for the first search.
     pub fn open(files_dir: &Path) -> Result<Phone, String> {
+        Phone::open_for(files_dir, true)
+    }
+
+    /// `open` for a screen (`shown`), or for a background job, which reads nothing in: a job that finds no update
+    /// touches no state file at all (until 0.6.13 each 15-minute check that started the app read the last state's
+    /// whole file in, 140 to 350 MB).
+    pub fn open_for(files_dir: &Path, shown: bool) -> Result<Phone, String> {
         let dir = files_dir.join("states");
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        crate::remembered::set_dir(files_dir);
         let mut states = Vec::new();
         for st in State::all() {
             let path = dir.join(file_name(st));
@@ -169,10 +183,28 @@ impl Phone {
         // The state searched last is the one the next search most likely wants; a phone with no search yet has its
         // first state (the home state it was offered).
         let last = last_state(files_dir);
-        if let Some(k) = states.iter().find(|k| Some(k.state) == last).or(states.first()) {
+        if let Some(k) = states.iter().find(|k| Some(k.state) == last).or(states.first()).filter(|_| shown) {
             warm(Arc::clone(k));
         }
         Ok(Phone { dir, files_dir: files_dir.to_owned(), states, profile: Profile::load(files_dir), trackers: Trackers::load(files_dir), last: None })
+    }
+
+    /// The app left the screen (`rest`): every state file's pages are let go, so a phone short of memory has less
+    /// reason to close the app (two states touched held 354 MB on the emulator; Android closes the largest apps in
+    /// the background first, and a closed app starts cold). The files stay mapped: a page is read from its file
+    /// again when next touched, a background job's search included. Back on the screen (`!rest`): the last search's
+    /// state is read in again, as when the app opens.
+    pub(crate) fn rest(&mut self, rest: bool) {
+        if rest {
+            for k in &self.states {
+                k.warmed.store(false, std::sync::atomic::Ordering::Relaxed);
+                // Safety: a read-only map of a file nothing writes through: a page let go comes back from the file.
+                #[cfg(unix)]
+                let _ = unsafe { k.map.unchecked_advise(memmap2::UncheckedAdvice::DontNeed) };
+            }
+        } else if let Some(k) = self.kept_now() {
+            warm(Arc::clone(k));
+        }
     }
 
     pub(crate) fn save_profile(&self) -> Result<(), String> {

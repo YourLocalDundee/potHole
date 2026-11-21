@@ -12,6 +12,13 @@ object Core {
     /** Opens the state files kept in [filesDir]; gives the states on the phone. */
     @JvmStatic external fun open(filesDir: String): ByteArray
 
+    /** [open] for a background job: the state files are opened but none is read into memory. */
+    @JvmStatic external fun openQuiet(filesDir: String): ByteArray
+
+    /** One byte: 0 when the app has left the screen (the state files' pages are let go), 1 when it's back (the last
+     *  search's state is read in again). Off the screen's thread. */
+    @JvmStatic external fun rest(request: ByteArray): ByteArray
+
     /** The state's outline and cameras for the map (`Phone::layers`). */
     @JvmStatic external fun layers(): ByteArray
 

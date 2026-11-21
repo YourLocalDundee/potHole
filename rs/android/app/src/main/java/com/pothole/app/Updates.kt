@@ -128,9 +128,12 @@ object Updates {
         }.start()
     }
 
-    /** Rust's state files, opened if the app hasn't (the job can start with no screen open). */
+    /** Rust's state files, opened if the app hasn't (the job can start with no screen open: then nothing is read
+     *  into memory for a first search, which only a screen needs). */
     fun open(context: Context) {
-        if (answer(Core.states()).isFailure) Core.open(context.filesDir.path)
+        if (answer(Core.states()).isFailure) {
+            if (PotHoleApp.shown) Core.open(context.filesDir.path) else Core.openQuiet(context.filesDir.path)
+        }
     }
 
     /** Where the phone is, when location is allowed and it has a fix. */
@@ -275,6 +278,7 @@ class UpdateJob : JobService() {
                 Updates.notifyAlerts(this, it.alerts)
                 Updates.backupIfStale(this, it)
             }
+            PotHoleApp.restIfHidden()
             jobFinished(params, false)
         }.start()
         return true
@@ -295,6 +299,7 @@ class BackupJob : JobService() {
             val more = readBackup(Core.backup(Updates.backupRequest(this))).map { it.second }.getOrDefault(false)
             // The next slice first, under the other id, then this one ends.
             if (more) Updates.scheduleBackup(this, params.jobId)
+            PotHoleApp.restIfHidden()
             jobFinished(params, false)
         }.start()
         return true

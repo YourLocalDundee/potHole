@@ -123,6 +123,33 @@ pub fn places_in(zip: bool, text: &str, body: &Value) -> Vec<Place> {
         .collect()
 }
 
+/// Places already found, by the typed text (and, where the lookup leans toward the map's spot, that spot to a tenth of
+/// a degree): the same text again needs no request and works with no signal. Used for 90 days.
+static FOUND: crate::remembered::Kept = crate::remembered::Kept::new("places_found", 300, 90);
+
+fn kept_key(zip: bool, text: &str, near: Option<(f64, f64)>) -> String {
+    let text = text.to_lowercase();
+    match near.filter(|_| !zip && named_state(&text).is_none()) {
+        Some((lat, lon)) => format!("{text}|{lat:.1},{lon:.1}"),
+        None => text,
+    }
+}
+
+fn to_kept(found: &[Place]) -> String {
+    let num = |x: f64| if x.is_finite() { serde_json::json!(x) } else { Value::Null };
+    let one = |p: &Place| serde_json::json!([p.label, num(p.lat), num(p.lon), num(p.bbox[0]), num(p.bbox[1]), num(p.bbox[2]), num(p.bbox[3])]);
+    Value::Array(found.iter().map(one).collect()).to_string()
+}
+
+fn from_kept(text: &str) -> Option<Vec<Place>> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let num = |x: &Value| x.as_f64().unwrap_or(f64::NAN);
+    v.as_array()?
+        .iter()
+        .map(|p| Some(Place { label: p[0].as_str()?.to_owned(), lat: num(&p[1]), lon: num(&p[2]), bbox: [num(&p[3]), num(&p[4]), num(&p[5]), num(&p[6])] }))
+        .collect()
+}
+
 /// `Core.places`: the request is typed text, then 1 and a latitude and longitude to search near, or 0. The answer: a
 /// count, then each place's label, latitude, longitude and box (west, south, east, north; NaN when none).
 pub fn places(request: &[u8]) -> Result<Vec<u8>, String> {
@@ -131,12 +158,20 @@ pub fn places(request: &[u8]) -> Result<Vec<u8>, String> {
     let near = if r.u8()? == 1 { Some((r.f64()?, r.f64()?)) } else { None };
     let mut found = Vec::new();
     if let Some((zip, url)) = url_for(&text, near) {
-        let res = runtime()?.block_on(net()?.get(&url, Duration::from_millis(0))).map_err(|e| e.to_string())?;
-        if res.ok() {
-            found = places_in(zip, normalize::js::trim(&text), &res.json().map_err(|e| e.to_string())?);
-            // The named state's places first.
-            if let Some((_, st)) = named_state(normalize::js::trim(&text)) {
-                found.sort_by_key(|p| !p.label.ends_with(st.name()) && !p.label.contains(&format!("{}, ", st.name())));
+        let key = kept_key(zip, normalize::js::trim(&text), near);
+        if let Some(kept) = FOUND.get(std::slice::from_ref(&key)).pop().flatten().and_then(|t| from_kept(&t)) {
+            found = kept;
+        } else {
+            let res = runtime()?.block_on(net()?.get(&url, Duration::from_millis(0))).map_err(|e| e.to_string())?;
+            if res.ok() {
+                found = places_in(zip, normalize::js::trim(&text), &res.json().map_err(|e| e.to_string())?);
+                // The named state's places first.
+                if let Some((_, st)) = named_state(normalize::js::trim(&text)) {
+                    found.sort_by_key(|p| !p.label.ends_with(st.name()) && !p.label.contains(&format!("{}, ", st.name())));
+                }
+                if !found.is_empty() {
+                    FOUND.put(vec![(key, to_kept(&found))]);
+                }
             }
         }
     }
@@ -187,6 +222,23 @@ mod tests {
         assert_eq!(state_in(&body).map(model::State::usps), Some("OK"));
         assert_eq!(state_in(&json!({ "features": [] })), None);
         assert_eq!(state_in(&json!({ "features": [{ "properties": { "state": "Ontario" } }] })), None);
+    }
+
+    #[test]
+    fn kept_places() {
+        assert_eq!(kept_key(true, "74354", Some((36.0, -95.0))), "74354");
+        assert_eq!(kept_key(false, "Tulsa", Some((36.154, -95.9928))), "tulsa|36.2,-96.0");
+        assert_eq!(kept_key(false, "Boston, MA", Some((47.6, -122.3))), "boston, ma");
+        assert_eq!(kept_key(false, "Tulsa", None), "tulsa");
+        let places = vec![
+            Place { label: "Miami, Oklahoma".into(), lat: 36.87, lon: -94.87, bbox: [-94.9, 36.8, -94.8, 36.9] },
+            Place { label: "74354 · Miami, Oklahoma".into(), lat: 36.88, lon: -94.87, bbox: [f64::NAN; 4] },
+        ];
+        let kept = to_kept(&places);
+        assert!(!kept.contains('\t') && !kept.contains('\n'));
+        let back = from_kept(&kept).unwrap();
+        assert_eq!((back[0].label.as_str(), back[0].lat, back[0].lon, back[0].bbox), ("Miami, Oklahoma", 36.87, -94.87, [-94.9, 36.8, -94.8, 36.9]));
+        assert!(back[1].label.starts_with("74354") && back[1].bbox.iter().all(|x| x.is_nan()));
     }
 
     #[test]

@@ -1379,6 +1379,11 @@ class MainActivity : Activity() {
     override fun onStop() { started = false; if (::mapView.isInitialized) mapView.onStop(); super.onStop() }
     override fun onDestroy() { if (::mapView.isInitialized) mapView.onDestroy(); super.onDestroy() }
     override fun onLowMemory() { super.onLowMemory(); if (::mapView.isInitialized) mapView.onLowMemory() }
+    /** Off the screen: the map lets go of the tiles it isn't showing. */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN && ::mapView.isInitialized) mapView.onLowMemory()
+    }
     override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); if (::mapView.isInitialized) mapView.onSaveInstanceState(out) }
 
     private companion object {

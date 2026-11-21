@@ -9,6 +9,7 @@ pub mod core;
 pub mod phone;
 pub mod place;
 pub mod profile;
+pub mod remembered;
 pub mod roads;
 pub mod screens;
 pub mod trackers;
@@ -71,11 +72,13 @@ mod jni_api {
     }
 
     with_text!(Java_com_pothole_app_Core_open, Op::Open);
+    with_text!(Java_com_pothole_app_Core_openQuiet, Op::OpenQuiet);
     with_text!(Java_com_pothole_app_Core_importState, Op::ImportState);
     with_bytes!(Java_com_pothole_app_Core_search, Op::Search);
     with_bytes!(Java_com_pothole_app_Core_places, Op::Places);
     with_bytes!(Java_com_pothole_app_Core_stateAt, Op::StateAt);
     with_bytes!(Java_com_pothole_app_Core_warm, Op::Warm);
+    with_bytes!(Java_com_pothole_app_Core_rest, Op::Rest);
     with_bytes!(Java_com_pothole_app_Core_product, Op::Product);
     with_bytes!(Java_com_pothole_app_Core_store, Op::Store);
     with_bytes!(Java_com_pothole_app_Core_suggest, Op::Suggest);
