@@ -82,6 +82,9 @@ pub fn weight_from_name(name: &str) -> Option<f64> {
     // "10 G's", "10G's": a brand (Verano's, all:hours', Strane's), not ten grams. "10 G's | Terp Sugar | 1g" read as
     // 10 g for $35 (2026-11-21, about 60 prices in 8 states).
     let brand = js_re!(r"\b10\s*g['’]s\b", "i").replace_all(&papers, " ");
+    // Any "N G's" beside a size of its own is a name too ("BB | Pre-Roll | 41 G's 1g"); alone, "28g's" is the size.
+    let gs = js_re!(r"\b\d+\s*g['’]s\b", "i").replace_all(&brand, " ");
+    let brand = if ONE.is_match(&gs) { gs } else { brand };
     let name: &str = &brand;
     // "1g+1g", "0.5g + 0.5g": the sum.
     if let Some(m) = find_number(&SUM, name) {
@@ -296,6 +299,7 @@ mod unit_prices {
         assert_eq!(w("Verano Reserve 10 G's Live Resin 1g Cartridge"), Some(1.0));
         assert_eq!(w("Heartland Farms Packaged Shake - Citrus Gelato Cake - 28g's"), Some(28.0));
         assert_eq!(w("Shake 10g"), Some(10.0));
+        assert_eq!(w("BB | Pre-Roll | 41 G's 1g"), Some(1.0));
         // Half an ounce.
         assert_eq!(w("Diamond OG Half Ounce"), Some(14.0));
         assert_eq!(w("MAUI WOWIE INFUSED READY TO ROLL - HALF OUNCE"), Some(14.0));

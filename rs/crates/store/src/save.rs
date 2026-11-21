@@ -804,15 +804,29 @@ pub fn fix_sizes(
     let mut changed = Vec::new();
     let in_name = normalize::weights::weight_from_name(name).filter(|g| *g > 0.0);
     // The package's size as the name gives it: a pack's total, else the size in it.
+    // Only a size the name states in grams counts here, not one worked out from an ounce or a product of two numbers:
+    // "GMO OZ" is a strain, a "2 oz Shooter" a drink, and "(5 x 7g)" a slip for 5 × 0.7 g, each of which a listed
+    // size was "put right" to on the first run (2026-11-21). And no more than the type is sold in.
+    let grams = normalize::weights::sizes_in_name(name);
+    let pre_roll = matches!(ty, T::PreRolls | T::InfusedPreRolls);
+    let most = match ty {
+        T::VapePens => 10.0,
+        T::Concentrates => 28.0,
+        T::PreRolls | T::InfusedPreRolls => 60.0,
+        _ => f64::INFINITY,
+    };
     // Where the count stands apart from the size (".5G Infused Preroll 8PK", ".5G 40's Infused Mini Blunt 5 Pack"),
-    // a size under 1.5 g is each piece's, as `pack_size` has it, and the pack is the count of them.
-    let package = normalize::products::pack_size(name).map(|p| (p.total_g, "pack in name")).or_else(|| {
-        let g = in_name?;
-        Some(match normalize::weights::piece_count(name).filter(|_| g < 1.5 && !normalize::products::ambiguous_pack(name)) {
-            Some(count) => ((count * g * 1000.0).round() / 1000.0, "pack in name"),
-            None => (g, "parsed from name"),
+    // a pre-roll's size under 1.5 g is each one's, as `pack_size` has it, and the pack is the count of them.
+    let package = normalize::products::pack_size(name)
+        .map(|p| (p.total_g, "pack in name"))
+        .or_else(|| {
+            let g = in_name.filter(|g| grams.iter().any(|x| (x - g).abs() < 0.0005))?;
+            Some(match normalize::weights::piece_count(name).filter(|_| pre_roll && g < 1.5 && !normalize::products::ambiguous_pack(name)) {
+                Some(count) => ((count * g * 1000.0).round() / 1000.0, "pack in name"),
+                None => (g, "parsed from name"),
+            })
         })
-    });
+        .filter(|(g, _)| *g <= most);
     let one_size = prices.len() == 1;
     let says = |g: f64, listed: &str| format!("size listed as {listed} g; the name says {} g", normalize::js::num_text(g));
     for p in prices.iter_mut() {
@@ -1026,6 +1040,14 @@ mod tests {
         // A size the name's own number matches is the pack's total: left.
         assert_eq!(fix(T::PreRolls, "Threddy - Threddy - 2PK - Girl Scout Cookies - 1G", 10.0, 1.0, "compliance net weight").2, None);
         assert_eq!(fix(T::PreRolls, "PICC - Pre-Roll .5g 2-pack (1g) Chopstix - Sour Diesel", 9.0, 1.0, "compliance net weight").2, None);
+        // Not a size worked out from an ounce or a product, and not more than the type is sold in.
+        assert_eq!(fix(T::Concentrates, "Lemon OZ Live Sauce", 20.5, 0.1, "compliance net weight").2, None);
+        assert_eq!(fix(T::InfusedPreRolls, "Nasha - 5pk Kept Secret x GMO OZ", 36.0, 2.5, "compliance net weight").2, None);
+        assert_eq!(fix(T::InfusedPreRolls, "Sinful Green Apple 2 oz Shooter", 15.0, 0.01, "size option").2, None);
+        assert_eq!(fix(T::PreRolls, "Clade9 | Fig Bar pre roll Multipack (5 x 7g)", 48.0, 3.5, "compliance net weight").2, None);
+        assert_eq!(fix(T::Concentrates, "Micro Greenz | Kief | 1g | I | Sunset Sherbert | 40ct", 10.0, 0.1, "compliance net weight").0, Some(1.0));
+        assert_eq!(fix(T::VapePens, "Peanut Butter Souffle | Buds | 28g", 18.0, 1.0, "compliance net weight").2, None);
+        assert_eq!(fix(T::PreRolls, "Wedding Cake | Pre-Rolls | 0.5g each | 28pk", 52.0, 0.014, "compliance net weight").0, Some(14.0));
         // A real size next to a bigger number in the name isn't a slip of the unit.
         assert_eq!(fix(T::Flower, "Red Run - Ninja OG 114g", 12.0, 1.0, "price tier (gram)").2, None);
         // A vape pen read as an ounce from its name: no size. Weedmaps' ounce slots are that many pens.
