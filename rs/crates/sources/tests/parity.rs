@@ -328,14 +328,21 @@ fn changed_on_purpose(got: &Value) -> bool {
         v.get("weightSource").and_then(Value::as_str) == Some("parsed from name")
             || v.get("prices").and_then(Value::as_array).is_some_and(|p| p.iter().any(|t| t.get("weightSource").and_then(Value::as_str) == Some("parsed from name")))
     };
-    // A size from 1.5 g in a pack of three or more is the pack's ("Mini Infused Pre-Roll | 2G | 5pk", 2026-11-20).
-    let whole_pack = |n: &str| normalize::products::pack_size(n).is_some_and(|p| p.count > 2 && (1.5..=3.5).contains(&p.total_g) && p.piece_g < 1.5 && {
+    // From a look at every size in every state's file (2026-11-21): the brand "10 G's", "half ounce", a strain called
+    // OZ, a count written "5-Pack", and a size the name says is each one's.
+    let sizes_1121 = regex::Regex::new(
+        r"(?i)\b10\s*g['’]s\b|\b1/2\s*ounce\b|\bhalf[\s-]*(?:an?\s+)?(?:oz|ounce)\b|\boz\s+kush\b|[x×]\s*oz\b|\d\s*-\s*(?:pk|pack|ct|count|pc|pcs|piece|pieces)\b|\d\s*(?:g|grams?)\s*(?:each|ea)\b",
+    )
+    .unwrap();
+    // A size from 1.5 g in a pack of three or more is the pack's ("Mini Infused Pre-Roll | 2G | 5pk", 2026-11-20); in a
+    // pack of two as well (2026-11-21).
+    let whole_pack = |n: &str| normalize::products::pack_size(n).is_some_and(|p| p.count >= 2 && (1.5..=3.5).contains(&p.total_g) && p.piece_g < p.total_g && {
         let total = normalize::js::num_text(p.total_g);
         regex::Regex::new(&format!(r"(?i)(?:^|[^\d.]){}\s*(?:g|grams?)\b", regex::escape(&total))).unwrap().is_match(n)
     });
     let one = |v: &Value| {
         jane_size(v)
-            || v.get("name").and_then(Value::as_str).is_some_and(|n| re.is_match(n) || eighth.is_match(n) || normalize::products::ambiguous_pack(n) || whole_pack(n))
+            || v.get("name").and_then(Value::as_str).is_some_and(|n| re.is_match(n) || sizes_1121.is_match(n) || eighth.is_match(n) || normalize::products::ambiguous_pack(n) || whole_pack(n))
     };
     match got {
         Value::Array(a) => a.iter().any(one),

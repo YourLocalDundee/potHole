@@ -76,7 +76,8 @@ static CATEGORY_HINTS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
 pub fn pack_size(name: &str) -> Option<Pack> {
     static PATTERNS: LazyLock<Vec<(Regex, bool)>> = LazyLock::new(|| {
         let g = r"(\d*\.?\d+)\s*(?:g|grams?)\b";
-        let unit = r"(?:pk|pack|ct|count|pc|pcs|piece|pieces)\b";
+        // "5pk", "5 pack", "5-Pack" (the hyphen since 2026-11-21).
+        let unit = r"-?\s*(?:pk|pack|ct|count|pc|pcs|piece|pieces)\b";
         // true: the count is the first group, the piece weight the second.
         vec![
             (js::re(&format!(r"\b(\d+)\s*{unit}[^0-9.]{{0,12}}{g}"), "i"), true),
@@ -86,12 +87,23 @@ pub fn pack_size(name: &str) -> Option<Pack> {
             (js::re(&format!(r"\((\d+)\)\s*{g}"), "i"), true),
         ]
     });
-    static EACH: LazyLock<Regex> = LazyLock::new(|| js::re(r"\d\s*(?:g|grams?)\s*(?:each|ea)\b", "i"));
+    static EACH: LazyLock<Regex> = LazyLock::new(|| js::re(r"(\d*\.?\d+)\s*(?:g|grams?)\s*(?:each|ea)\b", "i"));
+    static COUNT: LazyLock<Regex> =
+        LazyLock::new(|| js::re(r"\b(\d+)\s*-?\s*(?:pk|pack|ct|count|pc|pcs|piece|pieces)\b", "i"));
     // Two different counts ("6-14pk ... 10pk") or a range ("6-14pk"): no pack can be trusted (2026-11-17).
     if ambiguous_pack(name) {
         return None;
     }
-    for (re, count_first) in PATTERNS.iter() {
+    // A size the name says is each one's, with a count anywhere: that's the piece, whatever other size stands next to
+    // the count. "5 Pack 1.75g | 0.35g ea" was 5 × 1.75 g and "7pk Prerolls | 3.5g (0.5g Ea)" 24.5 g until
+    // 2026-11-21 (141 prices in 5 states).
+    if let (Some(e), Some(c)) = (EACH.captures(name), COUNT.captures(name)) {
+        let (piece_g, count) = (js::number(&e[1]), js::number(&c[1]));
+        if count > 1.0 && count <= 100.0 && piece_g > 0.0 && piece_g <= 3.5 {
+            return Some(Pack { count: count as u32, piece_g, total_g: js::round(count * piece_g * 1000.0) / 1000.0 });
+        }
+    }
+    for (i, (re, count_first)) in PATTERNS.iter().enumerate() {
         let Some(m) = re.captures(name) else { continue };
         let (a, b) = (js::number(&m[1]), js::number(&m[2]));
         let (count, piece_g) = if *count_first { (a, b) } else { (b, a) };
@@ -99,8 +111,11 @@ pub fn pack_size(name: &str) -> Option<Pack> {
         // 1.5 g in a pack of three or more: "5pk 1.75g" (Dogwalkers minis), "5PK | 2g", "5pk 2.5g", "3pk 3g", read
         // as 5 or 3 pieces of that size until 2026-11-20 (161 offers in 8 states, "6 Pack Prerolls 3g" at 18 g).
         // Under 1.5 g it's each piece's ("Infused Blunts 1.3g 5 pack | 6.5g"), and so is any size the name says is
-        // each one's ("Infused Joints | 1.5g each | 5pk").
-        if count > 2.0 && count <= 100.0 && (1.5..=3.5).contains(&piece_g) && !EACH.is_match(name) {
+        // each one's ("Infused Joints | 1.5g each | 5pk"). Since 2026-11-21 a pack of two as well, when the name
+        // counts packs ("2pk 1.8g", "2.4g 2 Pack": 306 odd sizes, each plainly two halves; "1.5g 2pk" at New York's
+        // usual price per gram only as 1.5 g in all), not when it multiplies ("2 x 1.5g").
+        let whole_from = if i < 2 { 2.0 } else { 3.0 };
+        if count >= whole_from && count <= 100.0 && (1.5..=3.5).contains(&piece_g) && !EACH.is_match(name) {
             return Some(Pack { count: count as u32, piece_g: js::round(piece_g / count * 1000.0) / 1000.0, total_g: piece_g });
         }
         if count > 1.0 && count <= 100.0 && piece_g > 0.0 && piece_g <= 3.5 {
@@ -424,7 +439,23 @@ mod ambiguous_packs {
         assert!(!ambiguous_pack("10pk 3.5g"));
         assert!(!ambiguous_pack("Area 52 - 5 Pack 1g Prerolls"));
         assert_eq!(pack_size("Gush Mints Pre-Roll 7pk | 3.5g").map(|p| (p.count, p.total_g)), Some((7, 3.5)));
-        assert_eq!(pack_size("Joints 2pk 3.5g").map(|p| p.total_g), Some(7.0));
+        // A pack of two counts the same way since 2026-11-21: two halves of the size given.
+        assert_eq!(pack_size("Joints 2pk 3.5g").map(|p| (p.piece_g, p.total_g)), Some((1.75, 3.5)));
+        assert_eq!(pack_size("White Cherries 2pk/1.8g - Stone Age").map(|p| (p.piece_g, p.total_g)), Some((0.9, 1.8)));
+        assert_eq!(pack_size("2.4g 2pk Sherb Cake Infused Pre Roll Nugz").map(|p| p.total_g), Some(2.4));
+        assert_eq!(pack_size("Runtz I Obama Runtz I 1.5g 2pk Pre-rolls").map(|p| p.total_g), Some(1.5));
+        // Two of a size the name multiplies or calls each one's are two of that size.
+        assert_eq!(pack_size("Minny Grown Zesty Parm Pre-Rolls | 2 x 1.5g").map(|p| p.total_g), Some(3.0));
+        assert_eq!(pack_size("Pacific Stone | Cereal Milk | Blunts | 1.75g each | 2pk").map(|p| p.total_g), Some(3.5));
+        assert_eq!(pack_size("Joints 2pk 1g").map(|p| p.total_g), Some(2.0));
+        // The size said to be each one's is the piece, whatever stands next to the count.
+        assert_eq!(pack_size("Dogwalkers Animal Face | 5 Pack 1.75g | 0.35g ea").map(|p| (p.piece_g, p.total_g)), Some((0.35, 1.75)));
+        assert_eq!(pack_size("Airmail 7pk Prerolls | 3.5g (0.5g Ea)").map(|p| (p.count, p.total_g)), Some((7, 3.5)));
+        assert_eq!(pack_size("Sour Diesel | Pre-Rolls | Sativa | 5 Pack | Total 1.75g | 0.35g each").map(|p| p.total_g), Some(1.75));
+        assert_eq!(pack_size("Sativa Blend Pre-Roll Pack 3.5g (0.35g ea | 10-Pack)").map(|p| (p.count, p.total_g)), Some((10, 3.5)));
+        // "5-PK", "5-Pack".
+        assert_eq!(pack_size("DDIII | Black Garlic | Bubble Hash Infused .5g 5-PK").map(|p| (p.count, p.total_g)), Some((5, 2.5)));
+        assert_eq!(pack_size("OG Redneck .5g Pre-Roll 6-Pack").map(|p| p.total_g), Some(3.0));
         assert_eq!(pack_size("Roaring 20s - 6 Pack Prerolls 3g - Forest Fire").map(|p| (p.count, p.total_g)), Some((6, 3.0)));
         assert_eq!(pack_size("Dogwalkers Choclava Pre-Roll Pack 5 Pack | 1.75g").map(|p| (p.piece_g, p.total_g)), Some((0.35, 1.75)));
         assert_eq!(pack_size("Lil Leftys Maui Pineapple | Infused Blunts 1.3g 5 pack | 6.5g").map(|p| p.total_g), Some(6.5));

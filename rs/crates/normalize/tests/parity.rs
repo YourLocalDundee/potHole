@@ -108,6 +108,12 @@ fn matches_the_typescript() {
     let finder = products::BrandFinder::new(brands);
     let unit_price = regex::Regex::new(r"(?i)\$\s*\d*\.?\d+\s*(?:/|per|an?|each)?\s*(?:oz|ounces?|g|gr|grams?)\b").unwrap();
     let paper_size = regex::Regex::new(r"(?i)\b(?:cones?|papers?|rolling|wraps?)\b").unwrap();
+    // Changed on purpose (2026-11-21, from a look at every size in every state's file): the brand "10 G's" isn't ten
+    // grams, "half ounce" is 14 g, and "OZ Kush" or "x OZ" is a strain.
+    let brand_or_strain = regex::Regex::new(r"(?i)\b10\s*g['’]s\b|\b1/2\s*ounce\b|\bhalf[\s-]*(?:an?\s+)?(?:oz|ounce)\b|\boz\s+kush\b|[x×]\s*oz\b").unwrap();
+    // And for packs: a count written "5-Pack", a size the name says is each one's, and a pack of two of 1.5 g or more.
+    let hyphen_count = regex::Regex::new(r"(?i)\d\s*-\s*(?:pk|pack|ct|count|pc|pcs|piece|pieces)\b").unwrap();
+    let each_size = regex::Regex::new(r"(?i)\d\s*(?:g|grams?)\s*(?:each|ea)\b").unwrap();
     let eighth_pack = regex::Regex::new(r"(?i)\b\d+\s*(?:pk|pack)\b.*\b3\.5\s*g|\b3\.5\s*g\b.*\b\d+\s*(?:pk|pack)\b").unwrap();
     for case in fx["items"].as_array().unwrap() {
         let it = &case["in"];
@@ -120,7 +126,7 @@ fn matches_the_typescript() {
         };
         // Changed on purpose (2026-11-16): "$40 oz" is a price per ounce, not 40 ounces, which the TypeScript read;
         // (2026-11-17) "1 1/4 Cone" is a paper size, not a quarter ounce.
-        if !unit_price.is_match(name) && !paper_size.is_match(name) {
+        if !unit_price.is_match(name) && !paper_size.is_match(name) && !brand_or_strain.is_match(name) {
             c.eq("weightFromName", it, json!(weights::weight_from_name(name)), &case["weightFromName"]);
         }
         // Changed on purpose (2026-11-17): "7pk 3.5g" is 3.5 g in all, not 7 × 3.5 g; "6-14pk ... 10pk" is no pack.
@@ -128,7 +134,13 @@ fn matches_the_typescript() {
         // TypeScript read it as each piece's.
         let ts_pack = &case["packSize"];
         let ts_piece_whole = ts_pack["count"].as_f64().is_some_and(|n| n > 2.0) && ts_pack["pieceG"].as_f64().is_some_and(|g| (1.5..=3.5).contains(&g));
-        let packs_changed = eighth_pack.is_match(name) || products::ambiguous_pack(name) || ts_piece_whole;
+        let ts_two = ts_pack["count"].as_f64() == Some(2.0) && ts_pack["pieceG"].as_f64().is_some_and(|g| (1.5..=3.5).contains(&g));
+        let packs_changed = eighth_pack.is_match(name)
+            || products::ambiguous_pack(name)
+            || ts_piece_whole
+            || ts_two
+            || hyphen_count.is_match(name)
+            || each_size.is_match(name);
         if !packs_changed {
             c.eq("packSize", it, opt(pack, |p| json!({ "count": p.count, "pieceG": p.piece_g, "totalG": p.total_g })), &case["packSize"]);
             c.eq("packTier cheap", it, tiers_json(&products::pack_tier(tier(1.0), pack)), &case["packTierCheap"]);

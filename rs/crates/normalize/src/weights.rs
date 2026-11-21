@@ -79,7 +79,10 @@ pub fn weight_from_name(name: &str) -> Option<f64> {
     } else {
         std::borrow::Cow::Borrowed(name)
     };
-    let name: &str = &papers;
+    // "10 G's", "10G's": a brand (Verano's, all:hours', Strane's), not ten grams. "10 G's | Terp Sugar | 1g" read as
+    // 10 g for $35 (2026-11-21, about 60 prices in 8 states).
+    let brand = js_re!(r"\b10\s*g['’]s\b", "i").replace_all(&papers, " ");
+    let name: &str = &brand;
     // "1g+1g", "0.5g + 0.5g": the sum.
     if let Some(m) = find_number(&SUM, name) {
         return Some(n(&m, 1) + n(&m, 2));
@@ -100,13 +103,37 @@ pub fn weight_from_name(name: &str) -> Option<f64> {
     if js_re!(r"\b1\/4(?:th)?\b|\bquarter\b", "i").is_match(name) {
         return Some(7.0);
     }
-    if js_re!(r"\b1\/2\s*oz\b|\bhalf\s*oz\b", "i").is_match(name) {
+    // "Half Ounce", "half an oz", "1/2 ounce": 14 g. "Diamond OG Half Ounce" was a whole one (2026-11-21, 195 prices).
+    if js_re!(r"\b1\/2\s*(?:oz|ounce)\b|\bhalf[\s-]*(?:an?\s+)?(?:oz|ounce)\b", "i").is_match(name) {
         return Some(14.0);
     }
-    if js_re!(r"\boz\b|\bounce\b", "i").is_match(name) {
+    // "OZ Kush", "GMO x OZ": a strain, not a size ("Live Resin Cartridge OZ Kush" as a 28 g cartridge, 2026-11-21).
+    let strain = js_re!(r"\boz\s+kush\b|[x×]\s*oz\b", "i").replace_all(name, " ");
+    if js_re!(r"\boz\b|\bounce\b", "i").is_match(&strain) {
         return Some(GRAMS_PER_OUNCE);
     }
     None
+}
+
+/// Every amount in grams a name gives ("5-Pack x 0.7g (3.5g)": 0.7 and 3.5), for telling whether a listed size is one
+/// the name states too.
+pub fn sizes_in_name(name: &str) -> Vec<f64> {
+    static ONE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| js::re(&format!(r"{NUMBER}{GRAMS}"), "i"));
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at <= name.len() {
+        let Some(m) = ONE.captures_at(name, at) else { break };
+        let whole = m.get(0).unwrap();
+        // As `find_number`: a number that starts inside another one isn't one.
+        if !matches!(name[..whole.start()].chars().next_back(), Some(c) if c.is_ascii_digit() || c == '.' || c == '/') {
+            out.push(n(&m, 1));
+        }
+        at = whole.end().max(at + 1);
+        while at < name.len() && !name.is_char_boundary(at) {
+            at += 1;
+        }
+    }
+    out
 }
 
 /// `round(n, places)`: None for a missing or non-finite number.
@@ -143,7 +170,8 @@ pub fn weights_conflict(a: f64, b: f64) -> bool {
 
 /// How many pieces a name says the package holds: "10ct", "4pk", "20 pieces" (2 to 100), else None (`pieceCount`).
 pub fn piece_count(name: &str) -> Option<f64> {
-    let m = js_re!(r"\b(\d+)\s*(?:pk|pack|ct|count|pc|pcs|piece|pieces)\b", "i").captures(name)?;
+    // "5pk", "5 pack", and "5-Pack" (the hyphen since 2026-11-21: about 12,000 names).
+    let m = js_re!(r"\b(\d+)\s*-?\s*(?:pk|pack|ct|count|pc|pcs|piece|pieces)\b", "i").captures(name)?;
     let n = js::number(&m[1]);
     (n > 1.0 && n <= 100.0).then_some(n)
 }
@@ -208,6 +236,7 @@ mod pack_thc {
         assert_eq!(pack_thc_mg(None, Some(5.0), "KANHA | Tranquility SLEEP | 1:1:1 | 50mg CBN/50mg CBD/50mg THC"), Some(5.0));
         assert_eq!(pack_thc_mg(None, None, name), None);
         assert_eq!(piece_count("Midnight Berries 15mg 4pk Seltzers"), Some(4.0));
+        assert_eq!(piece_count("Bubble Hash Infused .5g 5-PK"), Some(5.0));
         assert_eq!(mg_from_name("Bar 1.5mg"), Some(1.5));
         assert_eq!(mg_from_name("Eighth Brother"), None);
     }
@@ -248,5 +277,36 @@ mod unit_prices {
             assert_eq!(super::weight_from_name(cones), None, "{cones}");
         }
         assert_eq!(super::weight_from_name("Purple Punch 1/4 oz"), Some(7.0));
+    }
+
+    #[test]
+    fn every_size_in_a_name() {
+        assert_eq!(super::sizes_in_name("Grow Sciences | 5-Pack x 0.7g (3.5g) Live Resin Rolls"), vec![0.7, 3.5]);
+        assert_eq!(super::sizes_in_name("Sativa Blend Pre-Roll Pack 3.5g (0.35g ea | 10-Pack)"), vec![3.5, 0.35]);
+        assert_eq!(super::sizes_in_name("Blue Dream"), Vec::<f64>::new());
+        assert_eq!(super::sizes_in_name("Café Racer .5g × 2"), vec![0.5]);
+    }
+
+    #[test]
+    fn brands_strains_and_half_ounces() {
+        use super::weight_from_name as w;
+        // The brand "10 G's" (2026-11-21).
+        assert_eq!(w("Galactic: Concentrate | 10 G's | Terp Sugar | 1g"), Some(1.0));
+        assert_eq!(w("all:hours 10G's Rosin Roll 41990"), None);
+        assert_eq!(w("Verano Reserve 10 G's Live Resin 1g Cartridge"), Some(1.0));
+        assert_eq!(w("Heartland Farms Packaged Shake - Citrus Gelato Cake - 28g's"), Some(28.0));
+        assert_eq!(w("Shake 10g"), Some(10.0));
+        // Half an ounce.
+        assert_eq!(w("Diamond OG Half Ounce"), Some(14.0));
+        assert_eq!(w("MAUI WOWIE INFUSED READY TO ROLL - HALF OUNCE"), Some(14.0));
+        assert_eq!(w("Smalls half an oz"), Some(14.0));
+        assert_eq!(w("Prepack 1/2 Ounce"), Some(14.0));
+        assert_eq!(w("Prepack OZ Chiquita Sunrise"), Some(28.0));
+        assert_eq!(w("High Hill Moonbow SMALLS Ounce 27%"), Some(28.0));
+        // A strain called OZ.
+        assert_eq!(w("Buddies Live Resin Cartridge OZ Kush"), None);
+        assert_eq!(w("GMO x OZ"), None);
+        assert_eq!(w("OZ KUSH 28G"), Some(28.0));
+        assert_eq!(w("OZ - 28PK PREROLL - GELONADE"), Some(28.0));
     }
 }

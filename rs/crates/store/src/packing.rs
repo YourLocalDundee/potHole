@@ -398,6 +398,8 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
     spent[0] = since(started);
     // The few size-source texts, read once.
     let mut source_texts: HashMap<StrId, String> = HashMap::new();
+    // Whether a flag's text is a source's "name says ... but price is for ..." (`save::is_name_note`).
+    let mut name_notes: HashMap<StrId, bool> = HashMap::new();
     for id in ids {
         let Some(s) = v.store(id)? else { continue };
         let row = f.stores.id.len() as u32;
@@ -616,7 +618,13 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
                     sources_now.push((p.tier, now));
                 }
             }
-            let pack_fixes = crate::save::fix_sizes(it.product_type, &name, &mut prices);
+            let pack_fixes = crate::save::fix_sizes(it.product_type, &name, &mut prices, |p| {
+                // After `name_size_now`: a size it changed has its source in `sources_now`.
+                match sources_now.iter().find(|(tier, _)| *tier == p.tier) {
+                    Some((_, now)) => Some(now.clone()),
+                    None => p.weight_source.and_then(|id| source_texts.get(&id).cloned()),
+                }
+            });
             spent[5] += since(at);
             for p in prices {
                 let at = std::time::Instant::now();
@@ -630,7 +638,22 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
                     f.history_sale.push(tri(h.on_sale));
                 }
                 let fl = f.flags.len() as u32;
+                // A source's "name says ... but price is for ..." that no longer holds is left out.
+                let disagrees = crate::save::name_still_disagrees(&name, p.weight_g);
                 for x in &p.flags {
+                    if !disagrees {
+                        let is_note = match name_notes.get(x) {
+                            Some(b) => *b,
+                            None => {
+                                let b = v.text(*x)?.is_some_and(|t| crate::save::is_name_note(&t));
+                                name_notes.insert(*x, b);
+                                b
+                            }
+                        };
+                        if is_note {
+                            continue;
+                        }
+                    }
                     let n = t.id(*x)?;
                     f.flags.push(n);
                 }

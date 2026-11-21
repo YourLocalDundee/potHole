@@ -113,6 +113,36 @@ fn odd_size(product_type: &str, weight_g: Option<f64>, mg_in_name: bool) -> Opti
     })
 }
 
+/// A price per gram far from the state's median for its whole product type, whatever the size. The check by size
+/// above needs five prices of the same size, and misses two kinds of wrong size (every state's file, 2026-11-21):
+/// - a size almost nothing else has, which has no median of its own: a "[1G]" joint a store listed at 9 g ($0.56 a
+///   gram) and a pre-roll at 14.5 g for $2.99 topped their cheapest-per-gram lists. Of 8,007 such prices, the 512
+///   under a sixth of their type's median and the 839 over six times it were nearly all wrong sizes;
+/// - a wrong size many share, which is its own "usual": Weedmaps' "0.001 g" on 1,549 vape pens, at $25,000 a gram.
+///   Over ten times the type's median it's flagged whatever the size; under a tenth too, except flower, where an
+///   ounce of shake really does sell at a tenth of an eighth's price per gram.
+///
+/// `same_size` is how many prices share this one's size; `(n, median)` the whole type's.
+fn far_from_type(product_type: &str, weight_g: Option<f64>, price_per_g: Option<f64>, same_size: usize, of_type: Option<(usize, f64)>) -> Option<String> {
+    let (ppg, w) = (price_per_g.filter(|p| *p > 0.0)?, weight_g?);
+    let (n, med) = of_type.filter(|(n, med)| *n >= 20 && *med > 0.0)?;
+    let _ = n;
+    let ratio = ppg / med;
+    let rare = same_size < 5;
+    let what = format!("the state median (${}) for {product_type} of any size", pg_round(med, 2));
+    let size = if rare { format!(", and {} g is a size little else has", pg_float8(w)) } else { String::new() };
+    if ratio > 10.0 || (rare && ratio > 6.0) {
+        return Some(format!("price per gram is {}× {what}{size}", pg_round(ratio, 1)));
+    }
+    if rare && ratio < 1.0 / 6.0 {
+        return Some(format!("price per gram is under a sixth of {what}{size}"));
+    }
+    if ratio < 0.1 && product_type != "Flower" {
+        return Some(format!("price per gram is under a tenth of {what}"));
+    }
+    None
+}
+
 /// Works out the auto flags of every live price in these states, and writes the ones that changed. Returns how many.
 pub fn flag_prices(w: &mut Writer, states: &[State], now: Time) -> Result<usize> {
     let mut changed = 0;
@@ -145,6 +175,7 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
     let since_t = |t: std::time::Instant| t.elapsed().as_secs_f64();
     // The state's live prices.
     let mut rows: Vec<Row> = Vec::new();
+    let mut source_texts: HashMap<StrId, String> = HashMap::new();
     for store_id in w.stores_in(st)? {
         let at = std::time::Instant::now();
         let items = w.items_of(store_id)?;
@@ -169,7 +200,37 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
             let sub = w.opt_text(it.subtype)?.unwrap_or_default();
             spent[1] += since_t(at);
             let at = std::time::Instant::now();
-            let prices = w.prices_of(&key)?;
+            let mut prices = w.prices_of(&key)?;
+            // The sizes the state's file shows: names read as today and impossible sizes put right, as packing does
+            // (`save::name_size_now`, `save::fix_sizes`). A menu that comes back the same isn't saved again, so a
+            // stored size can stay behind a fix for weeks; checked as stored, a "1G" pen Weedmaps lists at 0.001 g
+            // would be flagged for a price per gram the file no longer shows.
+            prices.sort_by_key(|p| p.tier);
+            crate::save::drop_repeated_sizes(&mut prices);
+            let by_weight_type = it.product_type.map_or("", |t| t.text());
+            let mut sources: Vec<(u8, Option<String>)> = Vec::with_capacity(prices.len());
+            for p in prices.iter_mut() {
+                let mut source = match p.weight_source {
+                    Some(id) => match source_texts.get(&id) {
+                        Some(t) => Some(t.clone()),
+                        None => {
+                            let t = w.text(id)?.unwrap_or_default();
+                            source_texts.insert(id, t.clone());
+                            Some(t)
+                        }
+                    },
+                    None => None,
+                };
+                if let Some(ws) = &source
+                    && let Some((size, now)) = crate::save::name_size_now(ws, &name, p.price, p.weight_g)
+                {
+                    p.weight_g = size;
+                    p.price_per_g = normalize::weights::price_per_gram(Some(p.price), size, by_weight_type);
+                    source = (!now.is_empty()).then_some(now);
+                }
+                sources.push((p.tier, source));
+            }
+            crate::save::fix_sizes(it.product_type, &name, &mut prices, |p| sources.iter().find(|(tier, _)| *tier == p.tier).and_then(|(_, s)| s.clone()));
             spent[3] += since_t(at);
             for p in prices {
                 rows.push(Row {
@@ -202,16 +263,21 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
     let mut fine: HashMap<(String, String, Option<u64>), Vec<f64>> = HashMap::new();
     let mut coarse: HashMap<(String, Option<u64>), Vec<f64>> = HashMap::new();
     let mut dose: HashMap<(String, String), Vec<f64>> = HashMap::new();
+    // Every price per gram of a type sold by weight, whatever its size (`far_from_type`).
+    let mut typed: HashMap<String, Vec<f64>> = HashMap::new();
     for r in &rows {
         if let Some(ppg) = r.price_per_g {
             fine.entry((r.product_type.clone(), r.sub.clone(), key_w(r.weight_g))).or_default().push(ppg);
             coarse.entry((r.product_type.clone(), key_w(r.weight_g))).or_default().push(ppg);
+            if normalize::weights::by_weight(&r.product_type) {
+                typed.entry(r.product_type.clone()).or_default().push(ppg);
+            }
         }
         if let Some(pp) = r.price_per_100mg {
             dose.entry((r.product_type.clone(), r.sub.clone())).or_default().push(pp);
         }
     }
-    let (fine, coarse, dose) = (stats(fine), stats(coarse), stats(dose));
+    let (fine, coarse, dose, typed) = (stats(fine), stats(coarse), stats(dose), stats(typed));
     // Stores where at least 10 flower items list THC and 60% or more sit exactly on 20, 25 or 30%.
     let mut flower: HashMap<u32, (std::collections::HashSet<Vec<u8>>, std::collections::HashSet<Vec<u8>>)> = HashMap::new();
     for r in rows.iter().filter(|r| r.product_type == "Flower" && r.thc_unit == Some("%") && r.thc.is_some_and(|t| t > 0.0)) {
@@ -255,6 +321,12 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
             if ppg < med / 6.0 {
                 f.push(format!("price per gram is under a sixth of the state median (${}) for {}", pg_round(med, 2), size(r)));
             }
+        }
+        // Not already far from its own size's median: far from its whole type's?
+        if f.is_empty()
+            && let Some(far) = far_from_type(&r.product_type, r.weight_g, r.price_per_g, coarse_s.map_or(0, |c| c.0), typed.get(&r.product_type).copied())
+        {
+            f.push(far);
         }
         if let (Some(pack), Some(piece), Some(wg)) = (r.pack, r.piece_g, r.weight_g)
             && pack > 1
@@ -396,6 +468,7 @@ mod tests {
 mod odd_sizes {
     use super::{odd_size, too_cheap};
 
+
     #[test]
     fn misfiled_by_size() {
         assert!(odd_size("Flower", Some(272.0), true).is_some());
@@ -404,6 +477,30 @@ mod odd_sizes {
         assert!(odd_size("Vape Pens", Some(1.0), true).is_none());
         assert!(odd_size("Edibles", Some(272.0), true).is_none());
         assert!(odd_size("Flower", Some(28.0), true).is_none());
+    }
+
+    #[test]
+    fn far_from_the_whole_type() {
+        use super::far_from_type as far;
+        let oregon = Some((5000, 8.0));
+        // DiamondTREE West, Bend OR (2026-11-20): "Cascade Crisp Hybrid Infused Preroll [1G]" listed at 9 g for $5.
+        let note = far("Infused Pre-rolls", Some(9.0), Some(0.56), 2, oregon).unwrap();
+        assert_eq!(note, "price per gram is under a sixth of the state median ($8.00) for Infused Pre-rolls of any size, and 9 g is a size little else has");
+        // Sam's Exotics, Battle Creek MI: "Cali Blaze | Studio 54 | Pre-Roll" at 14.5 g for $2.99.
+        assert!(far("Pre-rolls", Some(14.5), Some(0.21), 1, Some((9000, 4.0))).is_some());
+        // A rare size at a usual price, and a usual size a little off, are left alone.
+        assert_eq!(far("Infused Pre-rolls", Some(1.08), Some(6.18), 3, oregon), None);
+        assert_eq!(far("Infused Pre-rolls", Some(1.0), Some(1.5), 4000, oregon), None);
+        assert_eq!(far("Infused Pre-rolls", Some(0.5), Some(60.0), 900, oregon), None);
+        // A wrong size many share: Weedmaps' 0.001 g on a $25 cartridge.
+        assert!(far("Vape Pens", Some(0.001), Some(25_000.0), 1549, Some((90_000, 25.0))).unwrap().starts_with("price per gram is 1000.0× the state median ($25.00) for Vape Pens of any size"));
+        assert!(far("Vape Pens", Some(28.0), Some(1.07), 133, Some((90_000, 25.0))).unwrap().starts_with("price per gram is under a tenth"));
+        // An ounce of shake at a tenth of flower's usual price per gram is real; a size nothing else has isn't spared.
+        assert_eq!(far("Flower", Some(28.0), Some(0.36), 20_000, Some((60_000, 4.0))), None);
+        assert!(far("Flower", Some(9744.0), Some(0.01), 1, Some((60_000, 4.0))).is_some());
+        // Too few prices of the type to say.
+        assert_eq!(far("Pre-rolls", Some(14.5), Some(0.21), 1, Some((12, 4.0))), None);
+        assert_eq!(far("Pre-rolls", Some(14.5), None, 1, oregon), None);
     }
 
     #[test]

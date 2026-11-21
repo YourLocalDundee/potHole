@@ -38,6 +38,7 @@ async fn main() {
         ["registry", rest @ ..] => registry(rest).await,
         ["dump", source, dir] => dump(source, dir),
         ["check-flags", st, at, dir] => check_flags(st, at, dir),
+        ["flag", st, dir] => flag(st, dir),
         ["accuracy", dir] => accuracy(dir).await,
         ["jane-raw", store_id, name, dir] => jane_raw(store_id, name, dir).await,
         ["county-check", dir, rest @ ..] => {
@@ -54,6 +55,7 @@ async fn main() {
         ["weekdays", dir] => weekdays(dir),
         ["reports", file] => reports(file),
         ["sizes", file] => sizes(file),
+        ["prices-tsv", file] => prices_tsv(file),
         ["cameras", what, dir] => cameras(what, dir).await,
         ["pack", st, dir, out, rest @ ..] => pack_state(st, dir, out, rest.first().copied(), rest.get(1).copied()),
         ["pack-diff", old, new] => pack_diff(old, new),
@@ -177,6 +179,55 @@ fn weekdays(dir: &str) {
 /// A state file's Reports section, in the shapes `/api/stats` and `/api/price-index` give.
 /// Where a state file's bytes go: each column's bytes as stored, and zstd-compressed on its own (level 19, as the
 /// downloads are), largest first, for the size work (PLAN-REWRITE.md "State file format").
+/// Every price of a state file as a tab-separated line, for looking over sizes across the whole country: store,
+/// city, source, type, subtype, form, infused, name, brand, tier, label, grams, the size's source, price, price per
+/// gram, THC, its unit, THC mg, price per 100 mg, the source's flags and potHole's (each joined with " ; ").
+fn prices_tsv(file: &str) {
+    use std::io::Write;
+    let raw = std::fs::read(file).expect("can't read the state file");
+    let raw = if file.ends_with(".zst") { zstd::decode_all(&raw[..]).expect("zstd") } else { raw };
+    let bytes = pack::aligned(&raw);
+    let f = pack::open(&bytes).expect("a state file");
+    let s = &f.strings;
+    let clean = |t: &str| t.replace(['\t', '\n', '\r'], " ");
+    let num = |x: f64| if x.is_nan() { String::new() } else { format!("{x}") };
+    let out = std::io::stdout();
+    let mut out = std::io::BufWriter::new(out.lock());
+    for pr in 0..f.prices.item.len() {
+        let it = f.prices.item[pr].to_native() as usize;
+        let st = f.items.store[it].to_native() as usize;
+        let flags = |run: &pack::ArchivedRun| {
+            let (a, n) = (run.start.to_native() as usize, run.len.to_native() as usize);
+            (a..a + n).map(|i| clean(s.get(f.flags[i].to_native()))).collect::<Vec<_>>().join(" ; ")
+        };
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            clean(s.get(f.stores.name[st].to_native())),
+            clean(s.get(f.stores.city[st].to_native())),
+            model::Source::from_code(f.items.source[it]).map_or("", |x| x.text()),
+            model::ProductType::from_code(f.items.product_type[it]).map_or("", |x| x.text()),
+            clean(s.get(f.items.subtype[it].to_native())),
+            model::Form::from_code(f.items.form[it]).map_or("", |x| x.text()),
+            f.items.infused[it],
+            clean(s.get(f.items.name[it].to_native())),
+            clean(s.get(f.items.brand[it].to_native())),
+            f.prices.tier[pr],
+            clean(s.get(f.prices.label[pr].to_native())),
+            num(f.prices.weight_g[pr].to_native()),
+            clean(s.get(f.prices.weight_source[pr].to_native())),
+            num(f.prices.price[pr].to_native()),
+            num(f.prices.price_per_g[pr].to_native()),
+            num(f.items.thc[it].to_native()),
+            model::PotencyUnit::from_code(f.items.thc_unit[it]).map_or("", |x| x.text()),
+            num(f.items.thc_mg[it].to_native()),
+            num(f.prices.price_per_100mg[pr].to_native()),
+            flags(&f.prices.flags[pr]),
+            flags(&f.prices.auto_flags[pr]),
+        );
+    }
+}
+
 fn sizes(file: &str) {
     let raw = std::fs::read(file).expect("can't read the state file");
     let raw = if file.ends_with(".zst") { zstd::decode_all(&raw[..]).expect("zstd") } else { raw };
@@ -1059,6 +1110,28 @@ async fn registry(states: &[&str]) {
 
 /// Works out a state's price flags as of a time (ISO) and compares them with the stored ones, writing nothing: on an
 /// imported dump, today's TypeScript flags from its last finished refresh.
+/// Works out potHole's own flags again for a state, or every state ("all"), as a refresh does at its end: a change
+/// to the checks then reaches every state now instead of with each one's next refresh. A state at a time, each in
+/// its own write, so fetcherd's saves wait no longer than one state takes.
+fn flag(st: &str, dir: &str) {
+    let states: Vec<model::State> = if st == "all" { model::State::all().collect() } else { vec![model::State::parse(st).expect("a state code or all")] };
+    let map = if cfg!(windows) { 2 << 30 } else { 256 << 30 };
+    let store = store::Store::open(std::path::Path::new(dir), map).expect("can't open the store");
+    let now = model::Time(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64);
+    let mut total = 0;
+    for st in states {
+        let t = std::time::Instant::now();
+        let mut w = store.write().expect("write");
+        let n = store::flags::flag_prices(&mut w, &[st], now).expect("flags");
+        w.commit().expect("commit");
+        if n > 0 {
+            println!("{st}: {n} prices' flags changed, in {:.0} s", t.elapsed().as_secs_f64());
+        }
+        total += n;
+    }
+    println!("{total} prices' flags changed in all");
+}
+
 fn check_flags(st: &str, at: &str, dir: &str) {
     let st = model::State::parse(st).expect("a state code");
     let at = store::save::parse_time(at).expect("an ISO time");
