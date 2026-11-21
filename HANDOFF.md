@@ -342,6 +342,49 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
   - `pothole-cli flag ST|all DIR` works the checks out again now (a state at a time; all 40 in 4 minutes), then
     `repack-all` builds the files: used three times here, about 35 minutes of one core each.
   - The phone's own refresh (only when minime can't be reached) gets these rules with the next app build.
+- **Every flagged price given a cause; engines `pothole-fetcherd:c528771`, app 0.6.16 (126) on the download page**
+  (Joseph, 2026-11-21: "go through the other hundred plus thousand of incorrect weird sizes and inspect why for each
+  one"). `scratchpad/sizes/classify.py` (not in the repo) gives every flagged by-weight price a cause from its flags
+  and where its size came from; each group was sampled, Weedmaps' live records read where the data couldn't say,
+  and each fix simulated on all 4.6 million by-weight prices before it was written.
+  - **Found and fixed:**
+    - Packs priced as one piece: 17,201 flagged. A count of three or more and one size anywhere in the name now
+      give the pack (`products::pack_apart`: ".5G 40's Infused Preroll 5 Pack"), and a state's file gets the pack's
+      total for a one-size item listed at one piece's size, as the adapters do at a first save
+      (`save::fix_sizes_with`). 18,194 sizes changed. Two-packs left: 5,600 fit either reading (a "2pk 1g" is two
+      1 g joints or 1 g in all) and Weedmaps' records give no net weight to settle it.
+    - Leafly's "pack of 14" label on a size read from the name: the whole pack (132).
+    - Ohio's Weedmaps gram slots in milligrams (589.9 g pens, saved before the adapter's 11-17 fix): 142.
+    - A pen's compliance or net weight over the name's size ("Atlas 510 Cartridge 1.0g" at 5 g), an Ohio net weight
+      under it (0.26 g on "1g 1pk" joints).
+    - The price decides between the name's size and a different single listed size, when exactly one gives a price
+      per gram within 2.5 times the state's usual for that size and the other is over 4 times off
+      (`flags::SizeMedians`, kept in `meta` as `size_medians:ST` by each flags run and read when the file is
+      built): 1,419 sizes put right ("Buddhas Hand - 14g" in a "1 g" slot), and the source's note dropped where the
+      listed size is the one that fits (packs whose store field is the pack's total).
+    - Pre-rolls filed as flower, concentrates or vapes (`packing::type_of`): 18,500 moved, so they're compared with
+      pre-rolls and listed under them. Not an e-joint, wraps, shake or a pen with a joint.
+    - Premium extracts compared with their own kind (`flags::premium_class`, from the name: live rosin, live resin):
+      the sources' form field says pod or cartridge, not what's inside.
+    - Sizes over an ounce the name or the item accounts for aren't flagged (a 30-pack of 1 g at 30 g, a quantity
+      price at the item's own price per gram): 3,148 to 617.
+    - The app (0.6.16) doesn't count the note on a size potHole put right as a data problem
+      (`search::problem_count`): the size shown is the corrected one.
+  - **Before and after, by-weight prices in all 40 files** (the table from before the first round, 2026-11-21 05:00,
+    and after this round): shown as a data problem in the app 189,200 to 120,039; of those about size or price per
+    gram 124,607 to 58,424; sizes put right by potHole 374 to 32,341.
+  - **What's left, and why:**
+    - Not about size (62,774): THC numbers (51,410: over 35% on uninfused flower, under 5%, round-number stores),
+      "was" prices above the recent regular price (11,364).
+    - Over 3 times the state median for its size (18,604): mostly real prices (top-shelf brands, 14 g of
+      Cannabiotix at $195; one-off premium items). Under a sixth (7,197): Michigan's $14 ounces, $0.01 display and
+      sample listings, $0.70 loose joints. The flag is right to point at them; the size isn't wrong.
+    - A source's single size that disagrees with the name where the price fits both or neither (Weedmaps' slots
+      13,047, Dutchie's options 6,836, Leafly's variants 1,598): the note stays, nothing in the data says which.
+    - Two-packs (7,534 "looks like one piece"): as above.
+    - The rest, about 5,000: far from the type's usual at any size, under 10 cents a gram, weights on items with a
+      dose in mg.
+  - Push messages move to 0.6.17 (NEXT-STEPS.md).
 - Also seen: Dutchie answering 403 to fetcherd (`dutchie.com is paused: 3 refusals`), areas 12 and 15 failing.
   Valhalla holds 870 MB in swap but only 40 MB in memory (cold, potHole's own router): left alone.
 
