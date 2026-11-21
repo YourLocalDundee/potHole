@@ -167,9 +167,6 @@ fn brands_now(v: &impl View) -> StoreResult<BrandFinder> {
 /// found it the same, it's asked at most this often. Scheduled refreshes only; a search's own request asks every store.
 const STABLE_AFTER: [(u32, f64); 2] = [(30, 48.0), (10, 24.0)];
 
-/// Menus outside every home area and searched pin are asked this often in demand mode (the plan's two weeks).
-const OUTSIDE_DEMAND_HOURS: f64 = 14.0 * 24.0;
-
 fn stable_hours(unchanged: u32) -> f64 {
     STABLE_AFTER.iter().find(|(n, _)| unchanged >= *n).map_or(0.0, |(_, h)| *h)
 }
@@ -178,7 +175,9 @@ fn stable_hours(unchanged: u32) -> f64 {
 /// id, with how many minutes ago.
 fn got_recently(v: &impl View, source: Source, hours: Option<f64>, stable: bool, now: Time) -> StoreResult<HashMap<String, i64>> {
     let Some(hours) = hours.filter(|h| *h > 0.0) else { return Ok(HashMap::new()) };
-    // Refresh by demand (POTHOLE_DEMAND=on): stores outside every cell a phone checked in for wait two weeks.
+    // Refresh by demand (POTHOLE_DEMAND=on): stores outside every cell a phone checked in for wait longer, by source
+    // (`outside_hours`).
+    let outside = crate::outside_hours(source);
     let wanted = if stable && crate::demand_on() && v.demand_any()? {
         Some(v.demand_cells()?)
     } else {
@@ -193,7 +192,7 @@ fn got_recently(v: &impl View, source: Source, hours: Option<f64>, stable: bool,
         };
         if let (Some(cells), Some(lat), Some(lon)) = (&wanted, l.lat, l.lon) {
             if !cells.contains(&crate::demand_cell(lat, lon)) {
-                window = window.max(OUTSIDE_DEMAND_HOURS);
+                window = window.max(outside);
             }
         }
         if t.0 > now.0 - (window * 3_600_000.0) as i64 {

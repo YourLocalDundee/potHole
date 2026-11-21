@@ -124,7 +124,14 @@ object Updates {
     fun whileOpen(context: Context) {
         Thread {
             if (readStates(Core.states()).getOrDefault(emptyList()).isEmpty()) return@Thread
-            readUpdate(Core.update(updateRequest(true))).onSuccess { notifyAlerts(context, it.alerts) }
+            // With no connection there's nothing to ask ([Online] covers the screen until it's back).
+            if (!Online.network(context)) return@Thread
+            readUpdate(Core.update(updateRequest(true))).onSuccess {
+                notifyAlerts(context, it.alerts)
+                // A network that Android hasn't confirmed and that doesn't reach the server counts as none.
+                Online.checkFailed = !it.reached
+                Online.again()
+            }
         }.start()
     }
 

@@ -19,6 +19,9 @@ pub struct Due {
     pub requested: bool,
     /// Hours since a whole-US refresh asked for this area, when one did.
     pub pass_hours: Option<f64>,
+    /// A scheduled refresh of a state no phone has used in two weeks (demand mode): nobody is waiting for it, so
+    /// fetcherd starts it only while minime has room, one a source at a time, after everything else due.
+    pub background: bool,
 }
 
 fn hours_between(a: Time, b: Time) -> f64 {
@@ -65,7 +68,7 @@ fn sorted(v: &Value) -> Value {
 }
 
 /// The areas due now, best first: asked for first, then Joseph's states, then states someone searched in the last hour,
-/// then the longest waiting. A whole-US refresh's areas count as due. `enabled`: the schedule is on (requests still run).
+/// then states phones use, then the rest (`Due::background`), the longest waiting first in each. A whole-US refresh's areas count as due. `enabled`: the schedule is on (requests still run).
 pub fn due(v: &impl View, now: Time, enabled: bool) -> Result<Vec<Due>> {
     let areas = v.areas()?;
     let scheduled = latest_runs(v, true)?;
@@ -99,12 +102,14 @@ pub fn due(v: &impl View, now: Time, enabled: bool) -> Result<Vec<Due>> {
             // stores near them get menus that often (`run::got_recently`).
             12.0
         } else if crate::demand_on() {
-            // Stage 7: every state's store lists weekly; menus nobody wants still wait two weeks (`run::got_recently`).
-            a.every_hours.max(168.0)
+            // Stage 7: every state's store lists weekly, or as often as the source reads menus nobody is near
+            // (`outside_hours`: Dutchie two days) when that's sooner.
+            a.every_hours.max(crate::outside_hours(a.source).min(168.0))
         } else {
             a.every_hours.max(168.0) * if used { 1.0 } else { 2.0 }
         };
         let requested = a.requested_at.is_some();
+        let background = crate::demand_on() && !is_core && !used && !requested && a.pass_requested_at.is_none();
         let is_due = requested
             || (enabled && a.enabled
                 && (a.last_run_at.is_none_or(|t| hours_between(t, now) > hours) || a.pass_requested_at.is_some()));
@@ -126,7 +131,7 @@ pub fn due(v: &impl View, now: Time, enabled: bool) -> Result<Vec<Due>> {
             continue;
         }
         out.push((
-            (a.requested_at.map_or(i64::MAX, |t| t.0), !is_core, !recent, a.last_run_at.map_or(i64::MIN, |t| t.0)),
+            (a.requested_at.map_or(i64::MAX, |t| t.0), !is_core, !recent, background, a.last_run_at.map_or(i64::MIN, |t| t.0)),
             Due {
                 area: a.clone(),
                 args: serde_json::from_str(&text).unwrap_or(Value::Null),
@@ -134,6 +139,7 @@ pub fn due(v: &impl View, now: Time, enabled: bool) -> Result<Vec<Due>> {
                 core: is_core,
                 requested,
                 pass_hours: a.pass_requested_at.map(|t| hours_between(t, now)),
+                background,
             },
         ));
     }
@@ -198,7 +204,7 @@ mod tests {
             id: 1, source: Source::Dutchie, args: model::StrId(1), every_hours: 12.0, enabled: true,
             last_run_at: Some(Time(0)), requested_at: None, pass_requested_at: None, state: State::parse("OK"),
         };
-        let d = |requested, pass_hours| Due { area: area.clone(), args: Value::Null, hours: 12.0, core: true, requested, pass_hours };
+        let d = |requested, pass_hours| Due { area: area.clone(), args: Value::Null, hours: 12.0, core: true, requested, pass_hours, background: false };
         assert_eq!(d(true, None).skip_got_within_hours(), 1.0);
         assert_eq!(d(false, Some(80.3)).skip_got_within_hours(), 80.3);
         assert_eq!(d(false, Some(0.0)).skip_got_within_hours(), 1.0 / 60.0);

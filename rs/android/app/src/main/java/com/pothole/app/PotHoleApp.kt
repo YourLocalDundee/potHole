@@ -10,7 +10,8 @@ import android.os.Looper
 /**
  * Keeps `Ui.dark` in step with the phone's dark mode, so the app's own colors follow it (res/values-night), and asks
  * the server for newer state files once a minute while any screen is open ([Updates.whileOpen]). When the last screen
- * is left, the state files' memory is let go ([Core.rest]); it's read in again when a screen comes back.
+ * is left, the state files' memory is let go ([Core.rest]); it's read in again when a screen comes back. With no
+ * connection every screen is covered by a notice ([Online]).
  */
 class PotHoleApp : Application() {
     /** The screens started and not stopped: the minute's check runs while there's one. */
@@ -51,6 +52,7 @@ class PotHoleApp : Application() {
             override fun onActivityStarted(a: Activity) {
                 // The first check a little after opening, once the states are open; then every minute.
                 if (open++ == 0) {
+                    Online.watch(this@PotHoleApp)
                     handler.postDelayed(check, FIRST_CHECK_MS)
                     handler.removeCallbacks(rest)
                     if (resting) {
@@ -64,6 +66,7 @@ class PotHoleApp : Application() {
                 if (--open <= 0) {
                     open = 0
                     shown = false
+                    Online.unwatch(this@PotHoleApp)
                     handler.removeCallbacks(check)
                     // A moment later, so turning the phone (one screen stops, its twin starts) lets nothing go.
                     // Not longer: Android may freeze a hidden app within seconds.
@@ -72,8 +75,8 @@ class PotHoleApp : Application() {
             }
             override fun onActivityPreCreated(a: Activity, saved: Bundle?) = loadMap(a)
             override fun onActivityCreated(a: Activity, saved: Bundle?) = loadMap(a)
-            override fun onActivityResumed(a: Activity) {}
-            override fun onActivityPaused(a: Activity) {}
+            override fun onActivityResumed(a: Activity) = Online.front(a)
+            override fun onActivityPaused(a: Activity) = Online.left(a)
             override fun onActivitySaveInstanceState(a: Activity, out: Bundle) {}
             override fun onActivityDestroyed(a: Activity) {}
         })

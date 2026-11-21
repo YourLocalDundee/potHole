@@ -487,6 +487,25 @@ pub fn demand_on() -> bool {
     std::env::var("POTHOLE_DEMAND").is_ok_and(|v| v == "on")
 }
 
+/// How often, in demand mode, a source reads the menus outside every home area and searched pin (hours). Two weeks
+/// to begin with (the plan), when a pass of the country took a source a day or more. Dutchie since 2026-11-20: two
+/// days, its pass now being about two hours (Colorado whole, 194 stores and 70,900 items, in 5 min 50 s at a third
+/// of one core), so someone new, or away from home, finds prices a day old on average instead of a week. Weedmaps
+/// and Leafly stay at two weeks: Weedmaps refuses minime at today's volume (406 on every menu, 2026-11-15 and
+/// 11-20), and Leafly's town pages are slow by design.
+/// `POTHOLE_OUTSIDE_HOURS` changes it without a build: `dutchie=24,weedmaps=168`.
+pub fn outside_hours(source: model::Source) -> f64 {
+    outside_hours_from(std::env::var("POTHOLE_OUTSIDE_HOURS").ok().as_deref(), source)
+}
+
+fn outside_hours_from(setting: Option<&str>, source: model::Source) -> f64 {
+    let set = setting.into_iter().flat_map(|v| v.split(',')).find_map(|part| {
+        let (name, hours) = part.split_once('=')?;
+        (name.trim() == source.text()).then(|| hours.trim().parse::<f64>().ok()).flatten().filter(|h| *h >= 1.0)
+    });
+    set.unwrap_or(if source == model::Source::Dutchie { 48.0 } else { 14.0 * 24.0 })
+}
+
 /// How long a cell stays in demand after its phone last checked in (the plan's 14 days).
 pub const DEMAND_DAYS: i64 = 14;
 
@@ -2030,6 +2049,19 @@ impl View for Reader<'_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn outside_hours_by_source() {
+        use model::Source::{Dutchie, Leafly, Weedmaps};
+        assert_eq!(outside_hours_from(None, Dutchie), 48.0);
+        assert_eq!(outside_hours_from(None, Weedmaps), 336.0);
+        assert_eq!(outside_hours_from(Some("dutchie=24, weedmaps=168"), Dutchie), 24.0);
+        assert_eq!(outside_hours_from(Some("dutchie=24, weedmaps=168"), Weedmaps), 168.0);
+        assert_eq!(outside_hours_from(Some("dutchie=24, weedmaps=168"), Leafly), 336.0);
+        // Nonsense leaves the usual.
+        assert_eq!(outside_hours_from(Some("dutchie=soon,weedmaps=0"), Dutchie), 48.0);
+        assert_eq!(outside_hours_from(Some("dutchie=soon,weedmaps=0"), Weedmaps), 336.0);
+    }
+
     #[test]
     fn demand_any_only_with_a_phone() {
         let dir = tempfile::tempdir().unwrap();

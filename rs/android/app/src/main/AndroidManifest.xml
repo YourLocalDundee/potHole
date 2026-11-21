@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Map tiles from OpenFreeMap. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Whether the phone has a connection: with none, the app says so instead of showing old prices (Online.kt). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- My location, only when asked. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />

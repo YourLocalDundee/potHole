@@ -15,8 +15,12 @@
 //!   20-store area take half an hour).
 //! - `POTHOLE_CHECKIN`: where phones' check-ins are taken (refresh by demand, `checkin.rs`); none when unset. Caddy
 //!   sends `pothole.minijoe.dev/checkin` there.
-//! - `POTHOLE_DEMAND`: "on" leaves menus outside every home area and searched pin for two weeks, and keeps states
+//! - `POTHOLE_DEMAND`: "on" leaves menus outside every home area and searched pin for longer (`POTHOLE_OUTSIDE_HOURS`,
+//!   such as `dutchie=24,weedmaps=168`; Dutchie two days and the others two weeks unless set), and keeps states
 //!   someone checked in from on the 12-hour cycle (HANDOFF.md, stage 4, refresh by demand).
+//! - `POTHOLE_BUSY_LOAD`: refreshes of states no phone uses start only while minime's one-minute load is under this
+//!   (default 0.7 a core: 2.8 on its four), and one a source at a time, so they never crowd the box or the refreshes
+//!   someone is waiting for.
 //! - `POTHOLE_BACKUP_DIR`: where the daily compacted copies go (none when unset); the newest 14 are kept. Each is
 //!   zstd-compressed (`pothole-<stamp>.mdb.zst`; restore with `zstd -d FILE -o <dir>/data.mdb`): about a seventh of
 //!   the store's size. Older uncompressed `.mdb` copies count among the 14 and go first.
@@ -58,8 +62,9 @@ fn now() -> Time {
 
 #[derive(Default)]
 struct State {
-    /// Area -> its source and state, for each refresh running.
-    running: HashMap<u32, (Source, Option<model::State>)>,
+    /// Area -> its source and state, for each refresh running, and whether nobody is waiting for it
+    /// (`schedule::Due::background`).
+    running: HashMap<u32, (Source, Option<model::State>, bool)>,
     /// Area -> the earliest time it's tried again.
     not_before: HashMap<u32, i64>,
     failed_in_a_row: HashMap<u32, u32>,
@@ -79,6 +84,13 @@ struct App {
     only: Option<Vec<u32>>,
     states: Option<Vec<model::State>>,
     spread_minutes: f64,
+    /// Background refreshes start only under this one-minute load (`POTHOLE_BUSY_LOAD`).
+    busy_load: f64,
+}
+
+/// minime's one-minute load average (the whole box's, from inside the container too); none off Linux.
+fn load_now() -> Option<f64> {
+    std::fs::read_to_string("/proc/loadavg").ok()?.split_whitespace().next()?.parse().ok()
 }
 
 #[tokio::main]
@@ -96,6 +108,9 @@ async fn main() {
         per_source: std::env::var("POTHOLE_PER_SOURCE").ok().and_then(|v| v.parse().ok()).unwrap_or(3).max(1),
         schedule_on: std::env::var("POTHOLE_SCHEDULE").map_or(true, |v| v != "off"),
         spread_minutes: std::env::var("POTHOLE_SPREAD_MINUTES").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0),
+        busy_load: std::env::var("POTHOLE_BUSY_LOAD").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| {
+            0.7 * std::thread::available_parallelism().map_or(4.0, |n| n.get() as f64)
+        }),
         only: std::env::var("POTHOLE_AREAS").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse().ok()).collect()),
         states: std::env::var("POTHOLE_STATES").ok().map(|v| v.split(',').filter_map(|x| model::State::parse(x.trim())).collect()),
     });
@@ -160,10 +175,15 @@ fn tick(app: &Arc<App>) -> Result<(), String> {
         w.commit().map_err(e)?;
     }
     let due = schedule::due(&app.store.read().map_err(e)?, t, app.schedule_on).map_err(e)?;
+    let busy = load_now().is_some_and(|l| l >= app.busy_load);
     let mut st = app.state.lock().unwrap();
     for d in due {
         if st.running.len() >= app.parallel {
             break;
+        }
+        // A state nobody uses: only while minime has room, and one a source at a time.
+        if d.background && (busy || st.running.values().any(|(s, _, bg)| *bg && *s == d.area.source)) {
+            continue;
         }
         if app.only.as_ref().is_some_and(|ids| !ids.contains(&d.area.id)) {
             continue;
@@ -173,12 +193,12 @@ fn tick(app: &Arc<App>) -> Result<(), String> {
         }
         // Not the same area twice, not two areas of a source in one state (they'd read the same stores), and at most
         // `per_source` areas of a source.
-        let same_source = st.running.values().filter(|(s, _)| *s == d.area.source).count();
-        let same_state = st.running.values().any(|(s, a)| *s == d.area.source && a.is_some() && *a == d.area.state);
+        let same_source = st.running.values().filter(|(s, _, _)| *s == d.area.source).count();
+        let same_state = st.running.values().any(|(s, a, _)| *s == d.area.source && a.is_some() && *a == d.area.state);
         if st.running.contains_key(&d.area.id) || same_source >= app.per_source || same_state || t.0 < st.not_before.get(&d.area.id).copied().unwrap_or(0) {
             continue;
         }
-        st.running.insert(d.area.id, (d.area.source, d.area.state));
+        st.running.insert(d.area.id, (d.area.source, d.area.state, d.background));
         let app = app.clone();
         let args_text = d.args.to_string();
         tokio::spawn(async move {
@@ -602,7 +622,7 @@ fn status_json(app: &App) -> Result<Value, String> {
     let r = app.store.read().map_err(e)?;
     let (running, last_error) = {
         let st = app.state.lock().unwrap();
-        (st.running.iter().map(|(a, (s, _))| json!({ "source": s.text(), "area": a })).collect::<Vec<_>>(), st.last_error.clone())
+        (st.running.iter().map(|(a, (s, _, bg))| json!({ "source": s.text(), "area": a, "background": bg })).collect::<Vec<_>>(), st.last_error.clone())
     };
     let runs: Vec<Value> = r
         .recent_runs(20)
