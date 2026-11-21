@@ -216,6 +216,9 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
   - Left on minime for Joseph: the road tiles under states/roads (state-tiles.py) and Valhalla's stopped container and
     files. Nothing reads them now; removing them is his call.
   - Emulator: cold start median ~689 ms (same as 0.6.12); Kalamazoo with drive times showed "33 min drive".
+- **The test emulator only while testing** (Joseph, 2026-11-20): pothole_test (2 GB) left running 37 hours had grown
+  to 25.8 GB on his 48 GB PC. `bash rs/android/emu.sh up` boots it headless (about 20 s, 3 GB) and starts a guard
+  that shuts it down over 5 GB or after 90 minutes; `emu.sh down` after each measurement, `emu.sh mem` to look.
 - Also seen: Dutchie answering 403 to fetcherd (`dutchie.com is paused: 3 refusals`), areas 12 and 15 failing.
   Valhalla holds 870 MB in swap but only 40 MB in memory (cold, potHole's own router): left alone.
 
