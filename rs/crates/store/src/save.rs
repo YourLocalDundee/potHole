@@ -850,7 +850,12 @@ pub fn fix_sizes(
                 && w < g * 0.95
                 && in_name.is_some_and(|n| w < n * 0.95)
         }) {
-            Some((Some(g), says(g, &listed), Some(from)))
+            // A pen or concentrate listed at most of the name's own size is one of them, whatever count the name has
+            // ("Vape Cart (10ct, 1g, Tangie)" at 0.824 g for $20 is one cartridge of a case of ten).
+            match in_name.filter(|n| !pre_roll && w >= n * 0.5 && grams.iter().any(|x| (x - n).abs() < 0.0005)) {
+                Some(n) => Some((Some(n), says(n, &listed), Some("parsed from name"))),
+                None => Some((Some(g), says(g, &listed), Some(from))),
+            }
         } else {
             normalize::weights::pre_roll_pack_size(ty.text(), name, w).map(|(size, note)| (size, note, size.map(|_| "pack in name")))
         };
@@ -1048,6 +1053,8 @@ mod tests {
         assert_eq!(fix(T::Concentrates, "Micro Greenz | Kief | 1g | I | Sunset Sherbert | 40ct", 10.0, 0.1, "compliance net weight").0, Some(1.0));
         assert_eq!(fix(T::VapePens, "Peanut Butter Souffle | Buds | 28g", 18.0, 1.0, "compliance net weight").2, None);
         assert_eq!(fix(T::PreRolls, "Wedding Cake | Pre-Rolls | 0.5g each | 28pk", 52.0, 0.014, "compliance net weight").0, Some(14.0));
+        assert_eq!(fix(T::VapePens, "National CC - Vape Cart (10ct, 1g, Tangie)", 20.0, 0.824, "compliance net weight").0, Some(1.0));
+        assert_eq!(fix(T::VapePens, "Chemdog | Live Resin Cartridges | 0.5g each | 2pk", 50.0, 0.001, "compliance net weight").0, Some(1.0));
         // A real size next to a bigger number in the name isn't a slip of the unit.
         assert_eq!(fix(T::Flower, "Red Run - Ninja OG 114g", 12.0, 1.0, "price tier (gram)").2, None);
         // A vape pen read as an ounce from its name: no size. Weedmaps' ounce slots are that many pens.

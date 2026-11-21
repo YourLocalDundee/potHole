@@ -292,6 +292,56 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
       ages up to 14 days 89%; two days costs about an hour of Dutchie requests a day. One day is the env line above
       once a few days show no refusals from Dutchie.
   - Push messages move to 0.6.16 (NEXT-STEPS.md).
+- **Odd sizes, looked at across every state's file; engines on `pothole-fetcherd:eaeba63` and after** (Joseph,
+  2026-11-21: "look in the odd sizes through everything across the entire database and build edge case fixes if we
+  need to"). Started from two results: a pre-roll at 14.5 g for $2.99 (Sam's Exotics, Battle Creek MI) and a "[1G]"
+  infused pre-roll at 9 g (DiamondTREE West, Bend OR). Both are the store's own size field (Dutchie), wrong.
+  - **How it was looked at:** `pothole-cli prices-tsv FILE` lists every price of a state file (store, source, type,
+    name, size, where the size came from, price, flags). All 40 files: 6,356,836 prices, 4.57 million of them sold by
+    weight. Counted by pattern in Python, each fix simulated on that table before it was written, then every state's
+    file built again and listed again, three times; two rules of the first run were wrong and came out (below).
+  - **Names read better** (`normalize::weights::weight_from_name`, `products::pack_size`):
+    - "Half Ounce", "1/2 ounce" are 14 g (were 28: 187 prices).
+    - The brand "10 G's" isn't ten grams, nor any "N G's" beside a size of its own ("41 G's 1g"); "OZ Kush" and
+      "x OZ" are strains.
+    - A count may be written "5-Pack" or "5-PK" (about 12,000 names).
+    - A size the name says is each one's is the piece, whatever stands by the count: "5 Pack 1.75g | 0.35g ea" was
+      8.75 g, "7pk Prerolls | 3.5g (0.5g Ea)" 24.5 g.
+    - Two sizes the count ties together give the pack: ".5g 2-pack (1g)" was two of 1 g.
+    - A pack of two of 1.5 g or more is two halves when the name counts packs ("2pk 1.8g", "2.4g 2 Pack"), as packs
+      of three or more already were; "2 x 1.5g" stays two of that size.
+  - **Sizes put right when a menu is saved and when a state's file is built** (`save::fix_sizes`; the note goes in the
+    price's flags, "size listed as 0.001 g; the name says 1 g"). Only to a size the name states in grams, and no more
+    than the type is sold in (a pen 10 g, a concentrate 28 g, pre-rolls 60 g):
+    - Under 0.05 g and a hundredth of the name's size or less: Weedmaps' "0.001 g" on 1 g pens ($32,000 a gram).
+    - Weedmaps' compliance weight under the name's own number, on one-size items that aren't flower: it's the THC in
+      the thing ("Live Resin | 1G" as 0.704 g), a tenth, or one piece of a pack.
+    - A vape pen read as half an ounce or more from its name (flower filed as a pen): no size.
+  - **A source's "name says A g but price is for B g" goes when it no longer holds** (`save::name_still_disagrees`, at
+    save and at packing): the listed size is one the name gives too (any amount in it, its pack's total, its count of
+    its size), or the name reads differently today. 64,605 such notes before, 27,218 after: the rest are real
+    disagreements nothing in the data settles (a "0.5g" pre-roll in a Weedmaps "1 g" slot).
+  - **A check for sizes the others miss** (`flags::far_from_type`): a price per gram far from the state's median for
+    its whole type, whatever the size. Under a sixth or over six times it when fewer than five prices share the
+    size (no median of its own); over ten times, or under a tenth except flower, at any size (a wrong size many
+    share is its own "usual"). 4,673 prices; flagged prices sort after the clean ones. Both starting cases now carry
+    it ("under a sixth of the state median ($4.00) for Pre-rolls of any size, and 14.5 g is a size little else has").
+    The checks also read sizes as the file shows them now (names as read today, impossible sizes put right), and
+    "name says N-pack but the size looks like one piece" no longer fires on a pack's own total.
+  - **Before and after, by-weight prices in all 40 files:** sizes changed 16,277, left out 158; over $1,000 a gram
+    3,391 to 601; 0.011 g or less 3,330 to 572 (the rest have no size in the name; they're flagged); with any data
+    problem 189,359 to 159,799.
+  - **Wrong on the first run, taken out after reading the rebuilt files:** Weedmaps' ounce slots on pens are that many
+    pens ("1/4 oz" is the step after "6 g" on a 1G cart; Oklahoma's "1 oz" of cartridges for $110 is 28), so they
+    stay; "Ninja OG 114g" in a "1 g" slot stays 1 g; "2PK - 1G" listed at 1 g stays 1 g. Four prices (three in CA,
+    one in WA, topicals by the ounce filed under weight types) were saved under the first rules and keep that size
+    until their menus next change.
+  - **Left as they are:** a two-pack of under 1.5 g listed at the name's size ("2-Pack | 1g": two of 1 g, or two
+    halves) is still read as two of that size; Weedmaps' "1 g" slot on an item named "2g" or "0.5g" keeps the slot's
+    size with the note, since the price fits either about as often.
+  - `pothole-cli flag ST|all DIR` works the checks out again now (a state at a time; all 40 in 4 minutes), then
+    `repack-all` builds the files: used three times here, about 35 minutes of one core each.
+  - The phone's own refresh (only when minime can't be reached) gets these rules with the next app build.
 - Also seen: Dutchie answering 403 to fetcherd (`dutchie.com is paused: 3 refusals`), areas 12 and 15 failing.
   Valhalla holds 870 MB in swap but only 40 MB in memory (cold, potHole's own router): left alone.
 
