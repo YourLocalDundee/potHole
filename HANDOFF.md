@@ -252,7 +252,41 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
   - Seen in results, not looked into: "Cali Blaze | Studio 54 | Pre-Roll" as 14.5 g for $2.99 (Sam's Exotics,
     Battle Creek MI) and "Cascade Crisp Hybrid Infused Preroll [1G]" as 9 g (DiamondTREE West, Bend OR; the app marks
     it "1 data problem"). Sizes that look wrong for one pre-roll.
-  - Push messages move to 0.6.15 (NEXT-STEPS.md).
+  - Push messages moved on again: see the next entry.
+- **The app needs a connection; Dutchie menus nobody is near every two days; app 0.6.15 (125) on the download page,
+  engines on `pothole-fetcherd:f253c0c`** (Joseph, 2026-11-20: "no offline it needs to work online", someone offline
+  a week and a half would be shown a price for something out of stock for a week; and the scanning schedule may
+  change "as long as you're not saturating" minime, "for scalability of course not just for me").
+  - **No connection, no search** (`Online.kt`, `PotHoleApp`): with no network every screen is covered by "No
+    connection. potHole shows today's prices and what's in stock, so it needs the internet. Connect to continue."
+    and a Try again button; it goes by itself when the network is back. A network Android hasn't confirmed counts
+    until one of the app's own checks fails on it (`Online.checkFailed`, from `Updates.whileOpen`). The state comes
+    from the network watcher's own reports: asking Android inside its callback still gave the network just lost.
+    Emulator: notice within 3 s of airplane mode on an open screen and on a cold open; a tap where Search is does
+    nothing; gone within 2 s of airplane mode off; then Lansing MI searched as before (82,101 offers at 115
+    stores). New permission ACCESS_NETWORK_STATE (no prompt). The download page no longer says "work with no signal".
+  - **No built-in city table** (offered after 0.6.14, Joseph: no). The answers 0.6.14 keeps on the phone (places,
+    drive minutes) stay as speed-ups only: with no connection the notice covers the app before they'd be used.
+  - **Still there, Joseph's call:** Settings' "Map with no signal" (the downloaded state maps) has no use left as
+    a no-signal feature; the maps do draw without waiting on the network. Not removed without his word.
+  - **Scanning, measured first (2026-11-21 05:19 UTC):** minime idles (load 0.1 to 0.8 with four refreshes
+    running, fetcherd at about a third of one core, 211 GB free). A whole read of Colorado on Dutchie: 194 stores,
+    70,900 items in 5 min 50 s, so Dutchie's pass of the country (3,965 stores) is about two hours now, not the
+    30.7 h of `pothole-cli pass` (that was at 3 to 4 s a store). The limit is the sources, not the box: **Weedmaps
+    began answering every menu 406 at 05:25 UTC**, to all four clients, first pages too (as on 11-15), while its
+    Michigan refresh ran and Colorado's had just been asked for as the test; `Net` rested it an hour, both runs
+    failed and retry by themselves.
+  - **The change** (`store::outside_hours`, `schedule::Due::background`, fetcherd `tick`):
+    - How long a menu outside every home area and pin waits is now by source: **Dutchie 48 h** (was 14 days),
+      Weedmaps and Leafly 14 days as before. `POTHOLE_OUTSIDE_HOURS=dutchie=24,weedmaps=168` changes it with
+      `deploy-rs.sh --no-build TAG --env ...`. A state no phone uses has its Dutchie area every 48 h (was weekly).
+    - A scheduled refresh of a state no phone has used in two weeks is **background**: after everything else due,
+      one a source at a time (others may run 3), and started only while minime's one-minute load is under 0.7 a
+      core (2.8; `POTHOLE_BUSY_LOAD`). The status page's `running` says which are.
+    - Why two days and not one: Dutchie menus under a day old were 99.9% right in the county check and the mixed
+      ages up to 14 days 89%; two days costs about an hour of Dutchie requests a day. One day is the env line above
+      once a few days show no refusals from Dutchie.
+  - Push messages move to 0.6.16 (NEXT-STEPS.md).
 - Also seen: Dutchie answering 403 to fetcherd (`dutchie.com is paused: 3 refusals`), areas 12 and 15 failing.
   Valhalla holds 870 MB in swap but only 40 MB in memory (cold, potHole's own router): left alone.
 
