@@ -181,7 +181,8 @@ fn weekdays(dir: &str) {
 /// downloads are), largest first, for the size work (PLAN-REWRITE.md "State file format").
 /// Every price of a state file as a tab-separated line, for looking over sizes across the whole country: store,
 /// city, source, type, subtype, form, infused, name, brand, tier, label, grams, the size's source, price, price per
-/// gram, THC, its unit, THC mg, price per 100 mg, the source's flags and potHole's (each joined with " ; ").
+/// gram, THC, its unit, THC mg, price per 100 mg, the source's flags and potHole's (each joined with " ; "), the
+/// item's page and the source's id for it.
 fn prices_tsv(file: &str) {
     use std::io::Write;
     let raw = std::fs::read(file).expect("can't read the state file");
@@ -202,7 +203,7 @@ fn prices_tsv(file: &str) {
         };
         let _ = writeln!(
             out,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             clean(s.get(f.stores.name[st].to_native())),
             clean(s.get(f.stores.city[st].to_native())),
             model::Source::from_code(f.items.source[it]).map_or("", |x| x.text()),
@@ -224,6 +225,8 @@ fn prices_tsv(file: &str) {
             num(f.prices.price_per_100mg[pr].to_native()),
             flags(&f.prices.flags[pr]),
             flags(&f.prices.auto_flags[pr]),
+            f.item_url(it).map(|u| clean(&u)).unwrap_or_default(),
+            clean(s.get(f.items.source_item_id[it].to_native())),
         );
     }
 }

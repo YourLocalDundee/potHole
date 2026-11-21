@@ -130,10 +130,27 @@ pub fn type_of(product_type: Option<ProductType>, name: &str) -> Option<ProductT
     // Strains named for animals ("Cat Piss", "Dog Walker") stay: only words that mean a pet product.
     static PETS: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?i)\b(?:for (?:dogs|cats|pets)|(?:dog|pet|cat|hip) treats?|canine|k9)\b").expect("pet words"));
+    // A pre-roll filed as flower, a concentrate or a vape ("Packarillo Infused Mini Blunt" as a concentrate,
+    // "Maui OG | 1g | Infused Pre-Roll" as a cartridge): about 18,000 in every state's file on 2026-11-21, compared
+    // with the wrong type's prices and listed under it. Not a name that's also a pen, a cone or flower to roll.
+    static PRE_ROLL: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new(r"(?i)\b(?:pre[\s-]*rolls?|prerolls?|joints?|blunts?|cannons?|dogwalkers?)\b").expect("pre-roll words"));
+    static NOT_PRE_ROLL: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:carts?|cartridges?|vapes?|disposables?|pods?|aio|all[\s-]*in[\s-]*one|510|pens?|cones?|papers?|wraps?|ready[\s-]*to[\s-]*roll|shake|grind|ground|trim)\b")
+            .expect("not pre-roll words")
+    });
+    static INFUSED: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(?:infused|diamonds?|kief|rosin|resin|distillate|caviar|moon\s*rocks?|twax|hash\s*holes?|bubble\s*hash)\b").expect("infused words")
+    });
     match product_type {
         Some(_) if PETS.is_match(name) => Some(ProductType::Other),
         Some(t) if t.by_weight() && NOT_BY_WEIGHT.is_match(name) => Some(ProductType::Wellness),
         Some(t) if t.by_weight() && FOOD.is_match(name) => Some(ProductType::Edibles),
+        Some(t @ (ProductType::Flower | ProductType::Concentrates | ProductType::VapePens))
+            if PRE_ROLL.is_match(name) && !NOT_PRE_ROLL.is_match(name) =>
+        {
+            Some(if INFUSED.is_match(name) || t == ProductType::Concentrates { ProductType::InfusedPreRolls } else { ProductType::PreRolls })
+        }
         t => t,
     }
 }
@@ -398,6 +415,8 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
     spent[0] = since(started);
     // The few size-source texts, read once.
     let mut source_texts: HashMap<StrId, String> = HashMap::new();
+    // Each type's price per gram in this state by size, as the last flags run found them (`flags::SizeMedians`).
+    let size_medians = crate::flags::SizeMedians::load(v, st)?;
     // Whether a flag's text is a source's "name says ... but price is for ..." (`save::is_name_note`).
     let mut name_notes: HashMap<StrId, bool> = HashMap::new();
     for id in ids {
@@ -618,13 +637,23 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
                     sources_now.push((p.tier, now));
                 }
             }
-            let pack_fixes = crate::save::fix_sizes(it.product_type, &name, &mut prices, |p| {
+            for p in &prices {
+                if let Some(id) = p.label
+                    && !source_texts.contains_key(&id)
+                {
+                    let t = v.text(id)?.unwrap_or_default();
+                    source_texts.insert(id, t);
+                }
+            }
+            let fixed = crate::save::fix_sizes_with(it.product_type, &name, &mut prices, Some(&size_medians), |p| {
                 // After `name_size_now`: a size it changed has its source in `sources_now`.
-                match sources_now.iter().find(|(tier, _)| *tier == p.tier) {
+                let source = match sources_now.iter().find(|(tier, _)| *tier == p.tier) {
                     Some((_, now)) => Some(now.clone()),
                     None => p.weight_source.and_then(|id| source_texts.get(&id).cloned()),
-                }
+                };
+                (source, p.label.and_then(|id| source_texts.get(&id).cloned()))
             });
+            let (pack_fixes, listed_fits) = (fixed.changed, fixed.listed_fits);
             spent[5] += since(at);
             for p in prices {
                 let at = std::time::Instant::now();
@@ -639,7 +668,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
                 }
                 let fl = f.flags.len() as u32;
                 // A source's "name says ... but price is for ..." that no longer holds is left out.
-                let disagrees = crate::save::name_still_disagrees(&name, p.weight_g);
+                let disagrees = crate::save::name_still_disagrees(&name, p.weight_g) && !listed_fits.contains(&p.tier);
                 for x in &p.flags {
                     if !disagrees {
                         let is_note = match name_notes.get(x) {
@@ -819,6 +848,13 @@ mod tests {
         assert_eq!(type_of(Some(ProductType::Edibles), "Tincture 1000mg"), Some(ProductType::Edibles));
         assert_eq!(type_of(Some(ProductType::PreRolls), "Gruffies 1oz Peanut Butter Joint & Hip Treats"), Some(ProductType::Other));
         assert_eq!(type_of(c, "CBG Honey Stick - Dr. Funny's Medicated Honey"), Some(ProductType::Edibles));
+        // Pre-rolls filed under other types.
+        assert_eq!(type_of(c, "Packwoods | Packarillo Infused Mini Blunt (I) Pop Rocks 1g"), Some(ProductType::InfusedPreRolls));
+        assert_eq!(type_of(Some(ProductType::VapePens), "Maui OG | Sativa | 1g | Infused Pre-Roll"), Some(ProductType::InfusedPreRolls));
+        assert_eq!(type_of(Some(ProductType::Flower), "Gummibears - 0.5g Pre Roll"), Some(ProductType::PreRolls));
+        assert_eq!(type_of(Some(ProductType::VapePens), "Live Resin 2G Diamond Pen with a Infused Preroll"), Some(ProductType::VapePens));
+        assert_eq!(type_of(Some(ProductType::Flower), "Preroll Shake 14g"), Some(ProductType::Flower));
+        assert_eq!(type_of(Some(ProductType::Flower), "Blue Dream | Smalls | 7g"), Some(ProductType::Flower));
         assert_eq!(type_of(Some(ProductType::PreRolls), "Dog Walker OG 1g"), Some(ProductType::PreRolls));
         assert_eq!(type_of(Some(ProductType::Flower), "Cat Piss 3.5g"), Some(ProductType::Flower));
     }

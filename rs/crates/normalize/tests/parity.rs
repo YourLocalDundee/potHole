@@ -146,7 +146,9 @@ fn matches_the_typescript() {
             || hyphen_count.is_match(name)
             || each_size.is_match(name)
             // Two sizes the count ties together (".5g 2pk | 1g": two halves, where the TypeScript read two of 1 g).
-            || tied(name);
+            || tied(name)
+            // A count of three or more and one size apart (2026-11-21).
+            || products::pack_apart(name).is_some();
         if !packs_changed {
             c.eq("packSize", it, opt(pack, |p| json!({ "count": p.count, "pieceG": p.piece_g, "totalG": p.total_g })), &case["packSize"]);
             c.eq("packTier cheap", it, tiers_json(&products::pack_tier(tier(1.0), pack)), &case["packTierCheap"]);

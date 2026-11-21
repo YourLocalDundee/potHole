@@ -347,7 +347,7 @@ fn changed_on_purpose(got: &Value) -> bool {
     });
     let one = |v: &Value| {
         jane_size(v)
-            || v.get("name").and_then(Value::as_str).is_some_and(|n| re.is_match(n) || sizes_1121.is_match(n) || tied(n) || eighth.is_match(n) || normalize::products::ambiguous_pack(n) || whole_pack(n))
+            || v.get("name").and_then(Value::as_str).is_some_and(|n| re.is_match(n) || sizes_1121.is_match(n) || tied(n) || normalize::products::pack_apart(n).is_some() || eighth.is_match(n) || normalize::products::ambiguous_pack(n) || whole_pack(n))
     };
     match got {
         Value::Array(a) => a.iter().any(one),

@@ -135,7 +135,37 @@ pub fn pack_size(name: &str) -> Option<Pack> {
             return Some(Pack { count: count as u32, piece_g, total_g: js::round(count * piece_g * 1000.0) / 1000.0 });
         }
     }
-    None
+    pack_apart(name)
+}
+
+/// A count of three or more and one size with words between them that `pack_size`'s patterns don't read past:
+/// ".5G 40's Infused Preroll 5 Pack", "Kites .5G Motor Breath & Cap Junkie 10PK PR", "STIIIZY 40s | 4pk Infused
+/// Pre-Roll 2g". Read as when they stand together: under 1.5 g each piece's, from 1.5 to 3.5 g the pack's. Only the
+/// name's one size, and not for a pack of two, whose one size is as often both pieces as each (a look at every
+/// state's prices, 2026-11-21: 7,500 packs of three or more priced as one piece, and two-packs fitting either).
+pub fn pack_apart(name: &str) -> Option<Pack> {
+    static COUNT: LazyLock<Regex> = LazyLock::new(|| js::re(r"\b(\d+)\s*-?\s*(?:pk|pack|ct|count|pc|pcs|piece|pieces)\b", "i"));
+    static EACH: LazyLock<Regex> = LazyLock::new(|| js::re(r"\d\s*(?:g|grams?)\s*(?:each|ea)\b", "i"));
+    if ambiguous_pack(name) {
+        return None;
+    }
+    let count = js::number(&COUNT.captures(name)?[1]);
+    if !(3.0..=100.0).contains(&count) {
+        return None;
+    }
+    let sizes = crate::weights::sizes_in_name(name);
+    let size = *sizes.first()?;
+    if sizes.iter().any(|g| (g - size).abs() > 0.0005) {
+        return None;
+    }
+    let round = |g: f64| js::round(g * 1000.0) / 1000.0;
+    if size > 0.0 && size < 1.5 {
+        Some(Pack { count: count as u32, piece_g: size, total_g: round(count * size) })
+    } else if (1.5..=3.5).contains(&size) && !EACH.is_match(name) {
+        Some(Pack { count: count as u32, piece_g: round(size / count), total_g: size })
+    } else {
+        None
+    }
 }
 
 /// A name giving a range of pack counts ("6-14pk") or two different counts ("10pk" and "14pk").
@@ -471,6 +501,12 @@ mod ambiguous_packs {
         assert_eq!(pack_size("Pineapple Express | Diamond Infused 0.75g 2pk | 1.5g").map(|p| (p.piece_g, p.total_g)), Some((0.75, 1.5)));
         assert_eq!(pack_size("Grow Sciences | 5-Pack x 0.7g (3.5g) Live Resin Rolls").map(|p| (p.count, p.total_g)), Some((5, 3.5)));
         assert_eq!(pack_size("Lil Leftys | Infused Blunts 1.3g 5 pack | 6.5g").map(|p| (p.piece_g, p.total_g)), Some((1.3, 6.5)));
+        // A count and a size apart.
+        assert_eq!(pack_size("- CEREAL MILK - .5G 40's Infused Mini Blunt 5 Pack").map(|p| (p.count, p.total_g)), Some((5, 2.5)));
+        assert_eq!(pack_size("$20 Kites .5G Motor Breath & Cap Junkie 10PK PR").map(|p| p.total_g), Some(5.0));
+        assert_eq!(pack_size("STIIIZY 40s | King Louis XIII 4pk Infused Pre-Roll 2g").map(|p| (p.piece_g, p.total_g)), Some((0.5, 2.0)));
+        assert_eq!(pack_size("Fried Ice Cream 2pk Pre-Rolls - 1g"), None);
+        assert_eq!(pack_size("Revelry Sequoia Kush | Flower 56pk | 28g"), None);
         // "5-PK", "5-Pack".
         assert_eq!(pack_size("DDIII | Black Garlic | Bubble Hash Infused .5g 5-PK").map(|p| (p.count, p.total_g)), Some((5, 2.5)));
         assert_eq!(pack_size("OG Redneck .5g Pre-Roll 6-Pack").map(|p| p.total_g), Some(3.0));

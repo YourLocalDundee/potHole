@@ -47,9 +47,72 @@ struct Row {
     piece_g: Option<f64>,
     /// The whole pack's size as the name gives it (`normalize::products::pack_size`).
     pack_total_g: Option<f64>,
+    /// Every amount in grams the name gives.
+    named_g: Vec<f64>,
+    /// The concentrate or vape form (live rosin, distillate...), as a code and its text.
+    form: Option<(u8, &'static str)>,
     /// The name gives a dose in mg ("400 mg"): what edibles, drinks and topicals list.
     mg_in_name: bool,
     flags: Vec<StrId>,
+}
+
+/// Each product type's price per gram in a state, the median by size (sizes with 10 prices or more) and over all its
+/// sizes (types with 30 or more), as the last flags run found them. Kept in `meta` per state, so a state's file is
+/// built with the same numbers: `save::fix_sizes_with` lets a price decide between a name's size and a different
+/// listed one with them.
+#[derive(Debug, Default, Clone)]
+pub struct SizeMedians {
+    by_size: HashMap<(u8, u64), f64>,
+    by_type: HashMap<u8, f64>,
+}
+
+fn grams_key(g: f64) -> u64 {
+    (g * 1000.0).round().max(0.0) as u64
+}
+
+impl SizeMedians {
+    fn meta_key(st: State) -> String {
+        format!("size_medians:{}", st.usps())
+    }
+
+    /// The state's medians as last kept, or none.
+    pub fn load(v: &impl View, st: State) -> Result<SizeMedians> {
+        let mut out = SizeMedians::default();
+        let Some(text) = v.meta_text(&Self::meta_key(st))? else { return Ok(out) };
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        for e in json["s"].as_array().into_iter().flatten() {
+            if let (Some(t), Some(g), Some(m)) = (e[0].as_u64(), e[1].as_u64(), e[2].as_f64()) {
+                out.by_size.insert((t as u8, g), m);
+            }
+        }
+        for e in json["t"].as_array().into_iter().flatten() {
+            if let (Some(t), Some(m)) = (e[0].as_u64(), e[1].as_f64()) {
+                out.by_type.insert(t as u8, m);
+            }
+        }
+        Ok(out)
+    }
+
+    fn save(&self, w: &mut Writer, st: State) -> Result<()> {
+        let mut s: Vec<_> = self.by_size.iter().map(|((t, g), m)| serde_json::json!([t, g, m])).collect();
+        s.sort_by_key(|v| (v[0].as_u64(), v[1].as_u64()));
+        let mut t: Vec<_> = self.by_type.iter().map(|(t, m)| serde_json::json!([t, m])).collect();
+        t.sort_by_key(|v| v[0].as_u64());
+        w.put_meta_text(&Self::meta_key(st), &serde_json::json!({ "s": s, "t": t }).to_string())
+    }
+
+    /// The median price per gram for this type at this size, else over all its sizes.
+    pub fn get(&self, ty: ProductType, g: f64) -> Option<f64> {
+        self.by_size.get(&(ty.code(), grams_key(g))).or_else(|| self.by_type.get(&ty.code())).copied().filter(|m| *m > 0.0)
+    }
+
+    /// For tests: (type, size, median) and (type, median).
+    pub fn from_pairs(sizes: &[(ProductType, f64, f64)], types: &[(ProductType, f64)]) -> SizeMedians {
+        SizeMedians {
+            by_size: sizes.iter().map(|(t, g, m)| ((t.code(), grams_key(*g)), *m)).collect(),
+            by_type: types.iter().map(|(t, m)| (t.code(), *m)).collect(),
+        }
+    }
 }
 
 /// Each group's count and median.
@@ -145,6 +208,26 @@ fn far_from_type(product_type: &str, weight_g: Option<f64>, price_per_g: Option<
     None
 }
 
+/// A size over an ounce the name or the item itself accounts for, so `odd_size` has nothing to say (1,700 of its
+/// flags on 2026-11-21): the name states it, or its pack's total ("30 Pack - 30x1g Pre-roll", "50-PACK" of 1 g
+/// joints at 50 g), or the item has a size of an ounce or less at about the same price per gram, so this one is a
+/// quantity price ("Single 1g Pre-roll" also sold as 84 g at $2.04 a gram).
+fn size_explained(r: &Row, sizes: &[(f64, f64)]) -> bool {
+    let Some(w) = r.weight_g else { return false };
+    let near = |g: f64| (g - w).abs() <= 0.03 * w.max(g);
+    if r.named_g.iter().any(|g| near(*g)) || r.pack_total_g.is_some_and(near) {
+        return true;
+    }
+    if let Some(count) = r.pack.filter(|c| *c > 1) {
+        let each = r.piece_g.unwrap_or(1.0);
+        if near(count as f64 * each) || near(count as f64) {
+            return true;
+        }
+    }
+    let Some(ppg) = r.price_per_g else { return false };
+    sizes.iter().any(|(g, p)| *g <= 28.5 && *g < w && *p > 0.0 && ppg / p >= 1.0 / 3.0 && ppg / p <= 3.0)
+}
+
 /// Works out the auto flags of every live price in these states, and writes the ones that changed. Returns how many.
 pub fn flag_prices(w: &mut Writer, states: &[State], now: Time) -> Result<usize> {
     let mut changed = 0;
@@ -177,6 +260,8 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
     let since_t = |t: std::time::Instant| t.elapsed().as_secs_f64();
     // The state's live prices.
     let mut rows: Vec<Row> = Vec::new();
+    // The medians the state's file is built with, for the same sizes (`SizeMedians`).
+    let medians = SizeMedians::load(w, st)?;
     let mut source_texts: HashMap<StrId, String> = HashMap::new();
     for store_id in w.stores_in(st)? {
         let at = std::time::Instant::now();
@@ -197,6 +282,8 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
             let name_mg = ty.filter(|t| t.by_dose()).and_then(|_| normalize::dose::package_mg(&name)).filter(|m| *m > 0.0);
             let (pack, piece_g) = (pack_in(&name), piece_in(&name));
             let pack_total_g = normalize::products::pack_size(&name).map(|p| p.total_g);
+            let named_g = normalize::weights::sizes_in_name(&name);
+            let form = it.form.map(|f| (f.code(), f.text()));
             let mg_in_name = mg_in(&name);
             spent[2] += since_t(at);
             let at = std::time::Instant::now();
@@ -210,8 +297,8 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
             // would be flagged for a price per gram the file no longer shows.
             prices.sort_by_key(|p| p.tier);
             crate::save::drop_repeated_sizes(&mut prices);
-            let by_weight_type = it.product_type.map_or("", |t| t.text());
-            let mut sources: Vec<(u8, Option<String>)> = Vec::with_capacity(prices.len());
+            let by_weight_type = ty.map_or("", |t| t.text());
+            let mut sources: Vec<(u8, Option<String>, Option<String>)> = Vec::with_capacity(prices.len());
             for p in prices.iter_mut() {
                 let mut source = match p.weight_source {
                     Some(id) => match source_texts.get(&id) {
@@ -231,9 +318,22 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
                     p.price_per_g = normalize::weights::price_per_gram(Some(p.price), size, by_weight_type);
                     source = (!now.is_empty()).then_some(now);
                 }
-                sources.push((p.tier, source));
+                let label = match p.label {
+                    Some(id) => match source_texts.get(&id) {
+                        Some(t) => Some(t.clone()),
+                        None => {
+                            let t = w.text(id)?.unwrap_or_default();
+                            source_texts.insert(id, t.clone());
+                            Some(t)
+                        }
+                    },
+                    None => None,
+                };
+                sources.push((p.tier, source, label));
             }
-            crate::save::fix_sizes(it.product_type, &name, &mut prices, |p| sources.iter().find(|(tier, _)| *tier == p.tier).and_then(|(_, s)| s.clone()));
+            crate::save::fix_sizes_with(ty, &name, &mut prices, Some(&medians), |p| {
+                sources.iter().find(|(tier, ..)| *tier == p.tier).map_or((None, None), |(_, s, l)| (s.clone(), l.clone()))
+            });
             spent[3] += since_t(at);
             for p in prices {
                 rows.push(Row {
@@ -255,6 +355,8 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
                     pack,
                     piece_g,
                     pack_total_g,
+                    named_g: named_g.clone(),
+                    form,
                     mg_in_name,
                     flags: p.auto_flags.clone(),
                 });
@@ -269,6 +371,10 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
     let mut dose: HashMap<(String, String), Vec<f64>> = HashMap::new();
     // Every price per gram of a type sold by weight, whatever its size (`far_from_type`).
     let mut typed: HashMap<String, Vec<f64>> = HashMap::new();
+    // By form and size: a live rosin pod is compared with live rosin pods, not with every cartridge (a look at every
+    // state's flags, 2026-11-21: 12,000 of the "3 times the state median" were rosin, Persy and hash holes at their
+    // usual prices, measured against distillate).
+    let mut by_form: HashMap<(String, u8, Option<u64>), Vec<f64>> = HashMap::new();
     for r in &rows {
         if let Some(ppg) = r.price_per_g {
             fine.entry((r.product_type.clone(), r.sub.clone(), key_w(r.weight_g))).or_default().push(ppg);
@@ -276,12 +382,43 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
             if normalize::weights::by_weight(&r.product_type) {
                 typed.entry(r.product_type.clone()).or_default().push(ppg);
             }
+            if let Some((f, _)) = r.form {
+                by_form.entry((r.product_type.clone(), f, key_w(r.weight_g))).or_default().push(ppg);
+            }
         }
         if let Some(pp) = r.price_per_100mg {
             dose.entry((r.product_type.clone(), r.sub.clone())).or_default().push(pp);
         }
     }
-    let (fine, coarse, dose, typed) = (stats(fine), stats(coarse), stats(dose), stats(typed));
+    let (fine, coarse, dose, typed, by_form) = (stats(fine), stats(coarse), stats(dose), stats(typed), stats(by_form));
+    // The medians kept for `save::fix_sizes_with`, from these prices.
+    if check.is_none() {
+        let mut kept = SizeMedians::default();
+        for ((t, wk), (n, m)) in &coarse {
+            if let (Some(ty), Some(wb)) = (ProductType::ALL.iter().find(|p| p.text() == t), wk)
+                && *n >= 10
+                && ty.by_weight()
+            {
+                kept.by_size.insert((ty.code(), grams_key(f64::from_bits(*wb))), *m);
+            }
+        }
+        for (t, (n, m)) in &typed {
+            if let Some(ty) = ProductType::ALL.iter().find(|p| p.text() == t)
+                && *n >= 30
+            {
+                kept.by_type.insert(ty.code(), *m);
+            }
+        }
+        kept.save(w, st)?;
+    }
+    // Each item's sizes and prices per gram, for telling a quantity price ("84 g" of 1 g joints at $2 a gram) from a
+    // wrong size (`odd_size`).
+    let mut item_sizes: HashMap<&[u8], Vec<(f64, f64)>> = HashMap::new();
+    for r in &rows {
+        if let (Some(wg), Some(ppg)) = (r.weight_g, r.price_per_g) {
+            item_sizes.entry(r.key.as_slice()).or_default().push((wg, ppg));
+        }
+    }
     // Stores where at least 10 flower items list THC and 60% or more sit exactly on 20, 25 or 30%.
     let mut flower: HashMap<u32, (std::collections::HashSet<Vec<u8>>, std::collections::HashSet<Vec<u8>>)> = HashMap::new();
     for r in rows.iter().filter(|r| r.product_type == "Flower" && r.thc_unit == Some("%") && r.thc.is_some_and(|t| t > 0.0)) {
@@ -304,9 +441,11 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
         let wk = key_w(r.weight_g);
         let fine_s = fine.get(&(r.product_type.clone(), r.sub.clone(), wk)).filter(|_| r.price_per_g.is_some());
         let coarse_s = coarse.get(&(r.product_type.clone(), wk)).filter(|_| r.price_per_g.is_some());
-        // Compare with the same subtype when there are enough of them, else the whole product type.
-        let (n, med, sub) = match fine_s {
-            Some(&(n, m)) if n >= 5 => (Some(n), Some(m), r.sub.as_str()),
+        let form_s = r.form.and_then(|(f, _)| by_form.get(&(r.product_type.clone(), f, wk))).filter(|_| r.price_per_g.is_some());
+        // Compare with the same form when there are enough of them, else the same subtype, else the whole type.
+        let (n, med, sub) = match (form_s, fine_s) {
+            (Some(&(n, m)), _) if n >= 5 => (Some(n), Some(m), r.form.map_or("", |(_, t)| t)),
+            (_, Some(&(n, m))) if n >= 5 => (Some(n), Some(m), r.sub.as_str()),
             _ => (coarse_s.map(|c| c.0), coarse_s.map(|c| c.1), ""),
         };
         let size = |r: &Row| {
@@ -353,7 +492,9 @@ fn flag_state(w: &mut Writer, st: State, now: Time, mut check: Option<&mut FlagC
                 f.push(format!("price per 100 mg THC is under a sixth of the state median (${})", pg_round(med, 2)));
             }
         }
-        if let Some(odd) = odd_size(&r.product_type, r.weight_g, r.mg_in_name) {
+        if let Some(odd) = odd_size(&r.product_type, r.weight_g, r.mg_in_name)
+            && !size_explained(r, item_sizes.get(r.key.as_slice()).map_or(&[][..], Vec::as_slice))
+        {
             f.push(odd);
         }
         if let Some(low) = too_cheap(&r.product_type, r.price_per_g) {

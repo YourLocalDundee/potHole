@@ -676,7 +676,10 @@ pub fn replace_menu(w: &mut Writer, store_id: u32, source: Source, items: &[Norm
         let key = w.put_item(&it.source_item_id, &row)?;
         let mut prices: Vec<Price> = it.prices.iter().map(|p| to_price(w, p)).collect::<Result<_>>()?;
         drop_repeated_sizes(&mut prices);
-        let fixes = fix_sizes(row.product_type, &it.name, &mut prices, |p| p.weight_source.and_then(|id| w.text(id).ok().flatten()));
+        let fixes = fix_sizes_with(row.product_type, &it.name, &mut prices, None, |p| {
+            (p.weight_source.and_then(|id| w.text(id).ok().flatten()), p.label.and_then(|id| w.text(id).ok().flatten()))
+        })
+        .changed;
         // A source's "name says 0.5 g but price is for 2.5 g" that no longer holds (`name_still_disagrees`) goes.
         for p in prices.iter_mut() {
             if !name_still_disagrees(&it.name, p.weight_g) {
@@ -799,15 +802,51 @@ pub fn fix_sizes(
     prices: &mut [Price],
     source_of: impl Fn(&Price) -> Option<String>,
 ) -> Vec<(u8, String, Option<&'static str>)> {
+    fix_sizes_with(product_type, name, prices, None, |p| (source_of(p), None)).changed
+}
+
+/// What `fix_sizes_with` did: each changed tier, its note and its size's source now; and the tiers whose listed size
+/// the price confirms over the name's, whose source note ("name says 1 g but price is for 3.5 g") is then wrong.
+#[derive(Debug, Default)]
+pub struct SizeFixes {
+    pub changed: Vec<(u8, String, Option<&'static str>)>,
+    pub listed_fits: Vec<u8>,
+}
+
+/// `fix_sizes`, with each price's size source and label (`info`), and the state's prices per gram by size
+/// (`medians`, when known), which add:
+/// - a pack the name gives, listed at one piece's size, on an item with one size: the pack's total, unless that's too
+///   cheap for the pack (`normalize::products::pack_change`, which the sources' adapters apply when they first save a
+///   menu; a menu saved before a fix to the reading, or a name read better since, got none). Not a pack of two;
+/// - Leafly's "pack of 5" label on a size read from the name: five of them;
+/// - Weedmaps' gram slots of 100 g or more on a vape or concentrate: milligrams (the adapter reads them so since
+///   2026-11-17; Ohio's "589.9 g" pens were saved before);
+/// - a pen's or concentrate's compliance or net weight over the name's size too ("Atlas 510 Cartridge 1.0g" at 5 g),
+///   and a net weight under it, as the compliance weight below;
+/// - with `medians`, the price deciding between the name's size and a different one listed, on an item with one size:
+///   whichever gives a price per gram near the state's usual for that size (within 2.5 times) when the other is far
+///   off (over 4 times). "Buddhas Hand - 14g" in Weedmaps' "1 g" slot at $60; "TANK | 510 Vape Cartridge | 1.0g" listed
+///   at 33.99 g, its price. The other way, the listed size stands and the source's note goes: "JARTY Pack Pre-Rolls -
+///   0.6g Each" at 16.8 g is the pack of 28 (2,033 and 2,145 prices on 2026-11-21; 17,203 fitting both stay noted).
+pub fn fix_sizes_with(
+    product_type: Option<model::ProductType>,
+    name: &str,
+    prices: &mut [Price],
+    medians: Option<&crate::flags::SizeMedians>,
+    info: impl Fn(&Price) -> (Option<String>, Option<String>),
+) -> SizeFixes {
     use model::ProductType as T;
-    let Some(ty) = product_type else { return vec![] };
-    let mut changed = Vec::new();
+    static PACK_OF: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)^pack of (\d+)$").expect("pack of"));
+    let mut out = SizeFixes::default();
+    let Some(ty) = product_type else { return out };
     let in_name = normalize::weights::weight_from_name(name).filter(|g| *g > 0.0);
     // The package's size as the name gives it: a pack's total, else the size in it.
     // Only a size the name states in grams counts here, not one worked out from an ounce or a product of two numbers:
     // "GMO OZ" is a strain, a "2 oz Shooter" a drink, and "(5 x 7g)" a slip for 5 × 0.7 g, each of which a listed
     // size was "put right" to on the first run (2026-11-21). And no more than the type is sold in.
     let grams = normalize::weights::sizes_in_name(name);
+    let stated = in_name.filter(|g| grams.iter().any(|x| (x - g).abs() < 0.0005));
     let pre_roll = matches!(ty, T::PreRolls | T::InfusedPreRolls);
     let most = match ty {
         T::VapePens => 10.0,
@@ -815,12 +854,15 @@ pub fn fix_sizes(
         T::PreRolls | T::InfusedPreRolls => 60.0,
         _ => f64::INFINITY,
     };
+    let pack = normalize::products::pack_size(name);
     // Where the count stands apart from the size (".5G Infused Preroll 8PK", ".5G 40's Infused Mini Blunt 5 Pack"),
     // a pre-roll's size under 1.5 g is each one's, as `pack_size` has it, and the pack is the count of them.
-    let package = normalize::products::pack_size(name)
+    let package = pack
         .map(|p| (p.total_g, "pack in name"))
+        // A case of 40 ("Kief | 1g | 40ct") is more than the type is sold in: the size in the name.
+        .filter(|(g, _)| *g <= most)
         .or_else(|| {
-            let g = in_name.filter(|g| grams.iter().any(|x| (x - g).abs() < 0.0005))?;
+            let g = stated?;
             Some(match normalize::weights::piece_count(name).filter(|_| pre_roll && g < 1.5 && !normalize::products::ambiguous_pack(name)) {
                 Some(count) => ((count * g * 1000.0).round() / 1000.0, "pack in name"),
                 None => (g, "parsed from name"),
@@ -828,11 +870,15 @@ pub fn fix_sizes(
         })
         .filter(|(g, _)| *g <= most);
     let one_size = prices.len() == 1;
-    let says = |g: f64, listed: &str| format!("size listed as {listed} g; the name says {} g", normalize::js::num_text(g));
+    let num = normalize::js::num_text;
+    let says = |g: f64, listed: &str| format!("size listed as {listed} g; the name says {} g", num(g));
+    let near = |a: f64, b: f64| (a - b).abs() <= 0.01 * a.max(b).max(0.01);
     for p in prices.iter_mut() {
         let Some(w) = p.weight_g else { continue };
-        let listed = normalize::js::num_text(w);
-        let source = source_of(p).unwrap_or_default();
+        let listed = num(w);
+        let (source, label) = info(p);
+        let (source, label) = (source.unwrap_or_default(), label.unwrap_or_default());
+        let weighed = source == "compliance net weight" || source == "net weight";
         let fix = if (w - PLACEHOLDER_G).abs() < 0.0005 {
             Some((None, "size listed as 999.999 g, a placeholder".to_owned(), None))
         } else if let Some(g) = in_name.filter(|g| ty.by_weight() && (w - g * 1000.0).abs() <= 0.01 * w) {
@@ -841,20 +887,62 @@ pub fn fix_sizes(
             Some((Some(g), says(g, &listed), Some(from)))
         } else if w >= 1000.0 && matches!(ty, T::VapePens | T::Concentrates | T::PreRolls | T::InfusedPreRolls) {
             Some((None, format!("size listed as {listed} g, too much for a {}", ty.text().to_lowercase()), None))
+        } else if w >= 100.0 && matches!(ty, T::VapePens | T::Concentrates) && source.starts_with("price tier (gram)") {
+            let mg = (w / 1000.0 * 1000.0).round() / 1000.0;
+            Some((Some(mg), format!("size listed as {listed} g, milligrams: {} g", num(mg)), Some("price tier (milligrams)")))
         } else if ty == T::VapePens && source == "parsed from name" && w >= 14.0 {
             Some((None, format!("size listed as {listed} g, too much for a vape pen"), None))
         } else if let Some((g, from)) = package.filter(|(g, _)| {
             one_size
-                && source == "compliance net weight"
+                && weighed
                 && matches!(ty, T::VapePens | T::Concentrates | T::PreRolls | T::InfusedPreRolls)
                 && w < g * 0.95
                 && in_name.is_some_and(|n| w < n * 0.95)
         }) {
             // A pen or concentrate listed at most of the name's own size is one of them, whatever count the name has
             // ("Vape Cart (10ct, 1g, Tangie)" at 0.824 g for $20 is one cartridge of a case of ten).
-            match in_name.filter(|n| !pre_roll && w >= n * 0.5 && grams.iter().any(|x| (x - n).abs() < 0.0005)) {
+            match stated.filter(|n| !pre_roll && w >= n * 0.5) {
                 Some(n) => Some((Some(n), says(n, &listed), Some("parsed from name"))),
                 None => Some((Some(g), says(g, &listed), Some(from))),
+            }
+        } else if let Some(n) = stated.filter(|n| {
+            one_size && weighed && matches!(ty, T::VapePens | T::Concentrates) && w > n * 1.05 && *n <= most && pack.is_none()
+        }) {
+            Some((Some(n), says(n, &listed), Some("parsed from name")))
+        } else if let Some(count) = PACK_OF.captures(&label).and_then(|c| c[1].parse::<f64>().ok()).filter(|c| {
+            one_size
+                && ty.by_weight()
+                && (2.0..=100.0).contains(c)
+                && source == "parsed from name"
+                && w < 1.5
+                && normalize::weights::piece_count(name).is_none_or(|n| n == *c)
+                && !package.is_some_and(|(g, _)| near(g, w * c))
+        }) {
+            let total = (count * w * 1000.0).round() / 1000.0;
+            Some((Some(total), format!("size listed as {listed} g, one of the pack of {} the label gives", num(count)), Some("pack in label")))
+        } else if let Some(pk) = pack.filter(|pk| {
+            one_size
+                && ty.by_weight()
+                && pk.count >= 3
+                && near(w, pk.piece_g)
+                && !near(w, pk.total_g)
+                && !source.starts_with("multipack")
+                && !source.starts_with("one piece")
+                && source != "pack in name"
+        }) {
+            match normalize::products::pack_change(1, p.price, Some(w), Some(pk.clone())) {
+                Some((Some(total), _)) if !near(total, w) => {
+                    Some((Some(total), format!("size listed as {listed} g; the name says {} × {} g", pk.count, num(pk.piece_g)), Some("pack in name")))
+                }
+                _ => None,
+            }
+        } else if let Some(fit) = medians.filter(|_| one_size && ty.by_weight()).and_then(|m| price_decides(m, ty, &grams, pack.as_ref(), stated, most, w, p.price)) {
+            match fit {
+                Fit::Name(n) => Some((Some(n), format!("size listed as {listed} g; the price fits the name's {} g", num(n)), Some("parsed from name"))),
+                Fit::Listed => {
+                    out.listed_fits.push(p.tier);
+                    None
+                }
             }
         } else {
             normalize::weights::pre_roll_pack_size(ty.text(), name, w).map(|(size, note)| (size, note, size.map(|_| "pack in name")))
@@ -862,10 +950,46 @@ pub fn fix_sizes(
         if let Some((size, note, source)) = fix {
             p.weight_g = size;
             p.price_per_g = normalize::weights::price_per_gram(Some(p.price), size, ty.text());
-            changed.push((p.tier, note, source));
+            out.changed.push((p.tier, note, source));
         }
     }
-    changed
+    out
+}
+
+/// Which of the name's size and a different listed one the price fits (`price_decides`).
+enum Fit {
+    Name(f64),
+    Listed,
+}
+
+/// Which of the name's size and a different listed one the price fits (`fix_sizes_with`); None when both fit,
+/// neither does, or the name gives the listed size somewhere.
+#[allow(clippy::too_many_arguments)]
+fn price_decides(
+    m: &crate::flags::SizeMedians,
+    ty: model::ProductType,
+    grams: &[f64],
+    pack: Option<&normalize::products::Pack>,
+    stated: Option<f64>,
+    most: f64,
+    w: f64,
+    price: f64,
+) -> Option<Fit> {
+    let n = stated.filter(|n| *n <= most && normalize::weights::weights_conflict(w, *n))?;
+    let named = |g: f64| (g - w).abs() <= 0.03 * g.max(w);
+    if grams.iter().any(|g| named(*g)) || pack.is_some_and(|p| named(p.total_g)) || price <= 0.0 || w <= 0.0 {
+        return None;
+    }
+    let (mn, mw) = (m.get(ty, n)?, m.get(ty, w)?);
+    let (qn, qw) = (price / n / mn, price / w / mw);
+    let fits = |q: f64, t: f64| q >= 1.0 / t && q <= t;
+    if fits(qn, 2.5) && !fits(qw, 4.0) {
+        Some(Fit::Name(n))
+    } else if fits(qw, 2.5) && !fits(qn, 4.0) {
+        Some(Fit::Listed)
+    } else {
+        None
+    }
 }
 
 fn to_item(w: &mut Writer, store_id: u32, source: Source, it: &NormalizedItem, old: Option<&Item>, now: Time) -> Result<Item> {
@@ -1055,6 +1179,17 @@ mod tests {
         assert_eq!(fix(T::PreRolls, "Wedding Cake | Pre-Rolls | 0.5g each | 28pk", 52.0, 0.014, "compliance net weight").0, Some(14.0));
         assert_eq!(fix(T::VapePens, "National CC - Vape Cart (10ct, 1g, Tangie)", 20.0, 0.824, "compliance net weight").0, Some(1.0));
         assert_eq!(fix(T::VapePens, "Chemdog | Live Resin Cartridges | 0.5g each | 2pk", 50.0, 0.001, "compliance net weight").0, Some(1.0));
+        // A pack priced as one piece: the pack, not a pack of two.
+        assert_eq!(fix(T::InfusedPreRolls, "- CEREAL MILK - .5G 40's Infused Mini Blunt 5 Pack", 29.9, 0.5, "parsed from name").0, Some(2.5));
+        assert_eq!(fix(T::PreRolls, "Ghost OG | 10pk Pre-rolls | 0.5g Each", 55.0, 0.5, "parsed from name").0, Some(5.0));
+        assert_eq!(fix(T::PreRolls, "Fried Ice Cream 2pk Pre-Rolls - 1g", 12.0, 1.0, "parsed from name").2, None);
+        assert_eq!(fix(T::PreRolls, "Pre-roll 5pk 0.5g", 0.5, 0.5, "parsed from name").2, None);
+        // Weedmaps' milligram slots; a pen's compliance weight over the name's.
+        assert_eq!(fix(T::VapePens, "&Shine | Blu Burst | Disposable", 70.0, 589.9, "price tier (gram)").0, Some(0.59));
+        assert_eq!(fix(T::VapePens, "Atlas 510 Cartridge - Couch Kush (indica) 1.0g", 14.0, 5.0, "compliance net weight").0, Some(1.0));
+        assert_eq!(fix(T::PreRolls, "- PINEAPPLE EXPRESS - .5G 40's Infused Preroll", 21.0, 2.5, "compliance net weight").2, None);
+        // A net weight under the name's, as the compliance weight.
+        assert_eq!(fix(T::InfusedPreRolls, "Cloud Walker Live Resin Infused Pre-Roll 1g 1pk", 23.0, 0.26, "net weight").0, Some(1.0));
         // A real size next to a bigger number in the name isn't a slip of the unit.
         assert_eq!(fix(T::Flower, "Red Run - Ninja OG 114g", 12.0, 1.0, "price tier (gram)").2, None);
         // A vape pen read as an ounce from its name: no size. Weedmaps' ounce slots are that many pens.
@@ -1063,6 +1198,29 @@ mod tests {
         assert_eq!(fix(T::VapePens, "1g Watermelon Splash Cartridge - Oil Traderz (Indica)", 110.36, 28.0, "price tier (ounce)").2, None);
         assert_eq!(fix(T::VapePens, "Oil | Fresh Squeeze (S) | 1G Cart", 105.0, 7.0, "price tier (ounce)").2, None);
         assert_eq!(fix(T::VapePens, "GG#4 | Cartridge | 1g", 85.11, 10.0, "price tier (gram)").2, None);
+    }
+
+    #[test]
+    fn labels_and_prices_decide() {
+        use model::ProductType as T;
+        let fix = |ty, name: &str, price, w, source: &'static str, label: &'static str, medians: Option<&crate::flags::SizeMedians>| {
+            let mut ps = one(price, w);
+            let f = fix_sizes_with(Some(ty), name, &mut ps, medians, |_| (Some(source.to_owned()), Some(label.to_owned())));
+            (ps[0].weight_g, f.changed.first().map(|c| c.1.clone()), f.listed_fits)
+        };
+        // Leafly's "pack of 14" on a size from the name.
+        let (w, note, _) = fix(T::PreRolls, "The Big Smooth - Indica - Pre-Roll [1g] (Nature's Heritage)", 119.0, 1.0, "parsed from name", "pack of 14", None);
+        assert_eq!((w, note.as_deref()), (Some(14.0), Some("size listed as 1 g, one of the pack of 14 the label gives")));
+        assert_eq!(fix(T::PreRolls, "Dogwalkers | 5 Pack 2.25g | 0.45g ea", 45.0, 2.25, "multipack in name (5 × 0.45 g)", "pack of 5", None).0, Some(2.25));
+        // The price decides, with the state's usual prices per gram.
+        let m = crate::flags::SizeMedians::from_pairs(&[(T::Flower, 1.0, 12.0), (T::Flower, 14.0, 4.3), (T::Flower, 3.5, 7.0), (T::PreRolls, 0.6, 9.0), (T::PreRolls, 16.8, 6.0)], &[]);
+        let (w, note, _) = fix(T::Flower, "Buddhas Hand - 14g", 60.0, 1.0, "price tier (gram)", "1 g", Some(&m));
+        assert_eq!((w, note.as_deref()), (Some(14.0), Some("size listed as 1 g; the price fits the name's 14 g")));
+        let (w, note, fits) = fix(T::PreRolls, "Blue Slushie - JARTY Pack Pre-Rolls - 0.6g Each", 120.0, 16.8, "size option", "16.8g", Some(&m));
+        assert_eq!((w, note, fits), (Some(16.8), None, vec![1]));
+        // Both fit: nothing decided. No medians: nothing decided.
+        assert_eq!(fix(T::Flower, "Alien OG 3.5g", 30.0, 1.0, "price tier (gram)", "1 g", Some(&m)).0, Some(1.0));
+        assert_eq!(fix(T::Flower, "Buddhas Hand - 14g", 60.0, 1.0, "price tier (gram)", "1 g", None).0, Some(1.0));
     }
 
     #[test]
