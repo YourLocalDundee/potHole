@@ -108,7 +108,7 @@ fn a_refresh_saves_and_a_second_changes_nothing() {
     let st = r.store(with_menu).unwrap().unwrap().state.unwrap();
     let file = store::packing::build(&r, st, 1, t2, None).unwrap();
     let row = file.stores.id.iter().position(|x| *x == with_menu).unwrap();
-    let times: Vec<i64> = (0..file.items.id.len()).filter(|&i| file.items.store[i] as usize == row).map(|i| file.items.fetched_at[i]).collect();
+    let times: Vec<i64> = (0..file.items.id.len()).filter(|&i| file.items.store[i] as usize == row).map(|i| pack::unsecs(file.items.fetched_at[i])).collect();
     assert!(!times.is_empty() && times.iter().all(|t| *t == t2.0), "packed items carry the listing's time");
     drop(r);
 

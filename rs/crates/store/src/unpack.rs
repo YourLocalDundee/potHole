@@ -164,7 +164,7 @@ pub fn load(w: &mut Writer, f: &ArchivedStateFile) -> Result<Loaded> {
                 item_url: f.item_url(i).map(|u| w.string(&u)).transpose()?,
                 image_url: f.image_url(i).map(|u| w.string(&u)).transpose()?, name_parts: None::<NameParts>,
                 terpenes: (!terpenes.is_empty()).then_some(terpenes), deal_title: s(w, its.deal_title[i].to_native())?, pack_count: None,
-                source_updated_at: None, first_seen_at: None, fetched_at: Time(its.fetched_at[i].to_native()), removed_at: None,
+                source_updated_at: None, first_seen_at: None, fetched_at: Time(its.fetched_at(i)), removed_at: None,
             };
             let key = w.put_item(strings.get(its.source_item_id[i].to_native()), &item)?;
             out.items += 1;
@@ -179,17 +179,17 @@ pub fn load(w: &mut Writer, f: &ArchivedStateFile) -> Result<Loaded> {
                 }
                 let stock = ps.stock[p].to_native();
                 let price = Price {
-                    tier: ps.tier[p], price: ps.price[p].to_native(), original_price: opt(ps.original[p].to_native()),
-                    on_sale: tri_of(ps.on_sale[p]), label: s(w, ps.label[p].to_native())?, weight_g: opt(ps.weight_g[p].to_native()),
-                    weight_source: s(w, ps.weight_source[p].to_native())?, price_per_g: opt(ps.price_per_g[p].to_native()),
-                    price_per_100mg_thc: opt(ps.price_per_100mg[p].to_native()), flags, auto_flags,
+                    tier: ps.tier[p], price: ps.price(p), original_price: opt(ps.original(p)),
+                    on_sale: tri_of(ps.on_sale[p]), label: s(w, ps.label[p].to_native())?, weight_g: opt(ps.weight_g(p)),
+                    weight_source: s(w, ps.weight_source[p].to_native())?, price_per_g: opt(ps.price_per_g(p)),
+                    price_per_100mg_thc: opt(ps.price_per_100mg(p)), flags, auto_flags,
                     stock: (stock >= 0).then_some(stock as u32),
                 };
                 w.put_price(&key, &price)?;
                 out.prices += 1;
                 for h in run(&ps.history[p]) {
                     let point = PricePoint {
-                        observed_at: Time(f.history_at[h].to_native()), price: f.history_price[h].to_native(), original_price: None,
+                        observed_at: Time(f.history_at(h)), price: f.history_price(h), original_price: None,
                         on_sale: tri_of(f.history_sale[h]), weight_g: price.weight_g,
                     };
                     w.put_history(&key, price.tier, &point)?;

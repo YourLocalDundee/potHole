@@ -235,14 +235,14 @@ fn prices_tsv(file: &str) {
             clean(s.get(f.items.brand[it].to_native())),
             f.prices.tier[pr],
             clean(s.get(f.prices.label[pr].to_native())),
-            num(f.prices.weight_g[pr].to_native()),
+            num(f.prices.weight_g(pr)),
             clean(s.get(f.prices.weight_source[pr].to_native())),
-            num(f.prices.price[pr].to_native()),
-            num(f.prices.price_per_g[pr].to_native()),
+            num(f.prices.price(pr)),
+            num(f.prices.price_per_g(pr)),
             num(f.items.thc[it].to_native()),
             model::PotencyUnit::from_code(f.items.thc_unit[it]).map_or("", |x| x.text()),
             num(f.items.thc_mg[it].to_native()),
-            num(f.prices.price_per_100mg[pr].to_native()),
+            num(f.prices.price_per_100mg(pr)),
             flags(&f.prices.flags[pr]),
             flags(&f.prices.auto_flags[pr]),
             f.item_url(it).map(|u| clean(&u)).unwrap_or_default(),
@@ -279,8 +279,8 @@ fn sizes(file: &str) {
     cols.push(("strings.blob".into(), b(f.strings.blob.as_slice())));
     cols.push(("strings.ends".into(), b(f.strings.ends.as_slice())));
     cols.push(("text.words".into(), b(f.text.words.blob.as_slice())));
-    cols.push(("text.text".into(), b(f.text.text.as_slice())));
-    cols.push(("text.word".into(), b(f.text.word.as_slice())));
+    cols.push(("text.starts".into(), b(f.text.starts.as_slice())));
+    cols.push(("text.texts".into(), b(f.text.texts.as_slice())));
     let mut rows: Vec<(String, usize, usize)> =
         cols.iter().map(|(n, d)| (n.clone(), d.len(), zstd::encode_all(*d, 19).map_or(0, |z| z.len()))).collect();
     rows.sort_by_key(|r| std::cmp::Reverse(r.2));

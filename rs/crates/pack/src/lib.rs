@@ -7,17 +7,49 @@
 //! flags, a price's flags, an item's terpenes) are a start and a length into one shared array. Text is a string id
 //! into the file's own string table.
 //!
-//! Money and weights are f64, as in the store: the file keeps every price as Postgres holds it, so a search gives the
-//! numbers today's SQL gives. Cents and milligrams would halve those columns; the size is measured at milestone 7.
+//! Money and weights are whole numbers at a fixed scale (format 8): a price is kept in hundredths of a cent and a
+//! weight in tenths of a milligram, which give back the store's f64 exactly (every price and weight in the 40 states'
+//! files on 2026-11-21 had four decimals or fewer; `pothole-cli f8-check` shows it), in half the room. Price per gram
+//! and per 100 mg are rounded to cents when they're worked out, so they're kept in cents. Times are whole seconds.
+//! THC and CBD stay f64: some carry five decimals and more. Read them with the columns' methods (`price(row)`).
 
 use rkyv::{Archive, Deserialize, Serialize};
 
 /// Bumped whenever the layout changes; a phone with an older file downloads a new full one.
-pub const FORMAT_VERSION: u32 = 7;
+pub const FORMAT_VERSION: u32 = 8;
 /// No string, no row.
 pub const NONE: u32 = u32::MAX;
 /// No time.
 pub const NO_TIME: i64 = i64::MIN;
+/// No number, in a whole-number column.
+pub const NO_FIXED: i32 = i32::MIN;
+/// No time, in a seconds column.
+pub const NO_SECS: u32 = u32::MAX;
+/// Money and weights: hundredths of a cent, tenths of a milligram.
+pub const FINE: f64 = 10_000.0;
+/// Price per gram and per 100 mg: cents.
+pub const CENTS: f64 = 100.0;
+
+/// `x` at `scale` as a whole number; NaN is `NO_FIXED`.
+pub fn fixed(x: f64, scale: f64) -> i32 {
+    if x.is_nan() { NO_FIXED } else { (x * scale).round().clamp(f64::from(i32::MIN + 1), f64::from(i32::MAX)) as i32 }
+}
+
+/// The number `fixed` kept; NaN for `NO_FIXED`. A whole number over the scale is the nearest f64 to the decimal,
+/// which is what reading the decimal gave in the first place.
+pub fn unfixed(k: i32, scale: f64) -> f64 {
+    if k == NO_FIXED { f64::NAN } else { f64::from(k) / scale }
+}
+
+/// A time in milliseconds as whole seconds; `NO_TIME` is `NO_SECS`.
+pub fn secs(ms: i64) -> u32 {
+    if ms == NO_TIME { NO_SECS } else { ms.div_euclid(1000).clamp(0, i64::from(u32::MAX - 1)) as u32 }
+}
+
+/// The time `secs` kept, in milliseconds.
+pub fn unsecs(s: u32) -> i64 {
+    if s == NO_SECS { NO_TIME } else { i64::from(s) * 1000 }
+}
 
 /// A tri-state flag as one byte: 0 unknown, 1 false, 2 true.
 pub fn tri(v: Option<bool>) -> u8 {
@@ -174,7 +206,8 @@ pub struct Items {
     pub item_url: Vec<u32>,
     pub image_url_head: Vec<u32>,
     pub image_url: Vec<u32>,
-    pub fetched_at: Vec<i64>,
+    /// Seconds (`secs`).
+    pub fetched_at: Vec<u32>,
     pub deal_title: Vec<u32>,
     /// `deal_kind_of(deal_title)` (`DealKind` code).
     pub deal_kind: Vec<u8>,
@@ -194,14 +227,16 @@ pub struct Items {
 pub struct Prices {
     pub item: Vec<u32>,
     pub tier: Vec<u8>,
-    pub price: Vec<f64>,
-    pub original: Vec<f64>,
+    /// `FINE`, as the money and weight columns below; read with `price(row)` and the like.
+    pub price: Vec<i32>,
+    pub original: Vec<i32>,
     pub on_sale: Vec<u8>,
     pub label: Vec<u32>,
-    pub weight_g: Vec<f64>,
+    pub weight_g: Vec<i32>,
     pub weight_source: Vec<u32>,
-    pub price_per_g: Vec<f64>,
-    pub price_per_100mg: Vec<f64>,
+    /// `CENTS`.
+    pub price_per_g: Vec<i32>,
+    pub price_per_100mg: Vec<i32>,
     /// Into `flags`: the source's flags.
     pub flags: Vec<Run>,
     /// Into `flags`: potHole's checks.
@@ -209,10 +244,10 @@ pub struct Prices {
     pub stock: Vec<i32>,
     /// From the price history, as of the file's build time: the first observation, the 30-day low and high, and when
     /// the current sale started.
-    pub tracked_since: Vec<i64>,
-    pub min30: Vec<f64>,
-    pub max30: Vec<f64>,
-    pub sale_since: Vec<i64>,
+    pub tracked_since: Vec<u32>,
+    pub min30: Vec<i32>,
+    pub max30: Vec<i32>,
+    pub sale_since: Vec<u32>,
     /// Into the history columns (`StateFile::history_at` and the rest): the price's whole history, oldest first, for
     /// the product page's chart.
     pub history: Vec<Run>,
@@ -369,10 +404,20 @@ pub struct Reports {
 pub struct TextIndex {
     /// Each word once, as its own string table.
     pub words: Strings,
-    /// Which texts hold which words: (the text's string id, the word's id), sorted by text then word, so a file built on
-    /// the last one adds its new texts' pairs at the end.
-    pub text: Vec<u32>,
-    pub word: Vec<u32>,
+    /// Which texts hold each word (format 8): word `w`'s texts (string ids, rising) are
+    /// `texts[starts[w]..starts[w + 1]]`, so a typed word reads only its own words' texts, not every pair.
+    pub starts: Vec<u32>,
+    pub texts: Vec<u32>,
+}
+
+impl ArchivedTextIndex {
+    /// The texts holding word `w`.
+    pub fn texts_of(&self, w: usize) -> &[rkyv::rend::u32_le] {
+        match (self.starts.get(w), self.starts.get(w + 1)) {
+            (Some(a), Some(b)) => self.texts.get(a.to_native() as usize..b.to_native() as usize).unwrap_or(&[]),
+            _ => &[],
+        }
+    }
 }
 
 /// One state, as the phone keeps it.
@@ -402,8 +447,8 @@ pub struct StateFile {
     pub grid: Vec<(u32, u32)>,
     pub text: TextIndex,
     /// Every price's history (a row only when it changed): when, the price, and 0, 1 or 2 for on sale unknown, no, yes.
-    pub history_at: Vec<i64>,
-    pub history_price: Vec<f64>,
+    pub history_at: Vec<u32>,
+    pub history_price: Vec<i32>,
     pub history_sale: Vec<u8>,
     pub tax: Vec<Tax>,
     pub rules: Rules,
@@ -423,7 +468,63 @@ pub fn split_url(url: &str) -> (&str, &str) {
     url.split_at(at)
 }
 
+impl ArchivedPrices {
+    pub fn price(&self, row: usize) -> f64 {
+        unfixed(self.price[row].to_native(), FINE)
+    }
+
+    pub fn original(&self, row: usize) -> f64 {
+        unfixed(self.original[row].to_native(), FINE)
+    }
+
+    pub fn weight_g(&self, row: usize) -> f64 {
+        unfixed(self.weight_g[row].to_native(), FINE)
+    }
+
+    pub fn price_per_g(&self, row: usize) -> f64 {
+        unfixed(self.price_per_g[row].to_native(), CENTS)
+    }
+
+    pub fn price_per_100mg(&self, row: usize) -> f64 {
+        unfixed(self.price_per_100mg[row].to_native(), CENTS)
+    }
+
+    pub fn min30(&self, row: usize) -> f64 {
+        unfixed(self.min30[row].to_native(), FINE)
+    }
+
+    pub fn max30(&self, row: usize) -> f64 {
+        unfixed(self.max30[row].to_native(), FINE)
+    }
+
+    /// Milliseconds, or `NO_TIME`.
+    pub fn tracked_since(&self, row: usize) -> i64 {
+        unsecs(self.tracked_since[row].to_native())
+    }
+
+    /// Milliseconds, or `NO_TIME`.
+    pub fn sale_since(&self, row: usize) -> i64 {
+        unsecs(self.sale_since[row].to_native())
+    }
+}
+
+impl ArchivedItems {
+    /// Milliseconds.
+    pub fn fetched_at(&self, row: usize) -> i64 {
+        unsecs(self.fetched_at[row].to_native())
+    }
+}
+
 impl ArchivedStateFile {
+    /// History row `row`'s time, in milliseconds.
+    pub fn history_at(&self, row: usize) -> i64 {
+        unsecs(self.history_at[row].to_native())
+    }
+
+    pub fn history_price(&self, row: usize) -> f64 {
+        unfixed(self.history_price[row].to_native(), FINE)
+    }
+
     fn joined(&self, head: u32, tail: u32) -> Option<String> {
         (tail != NONE).then(|| format!("{}{}", self.strings.get(head), self.strings.get(tail)))
     }
@@ -503,6 +604,15 @@ impl StringTable {
             start = end as usize;
         }
         unused as f64 / (self.strings.blob.len() + 4 * self.strings.ends.len()).max(1) as f64
+    }
+
+    /// How many texts the table holds.
+    pub fn len(&self) -> usize {
+        self.strings.ends.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.strings.ends.is_empty()
     }
 
     pub fn opt(&mut self, text: Option<&str>) -> u32 {

@@ -205,7 +205,8 @@ impl Phone {
     pub fn update_ask(&self, request: &[u8]) -> Result<UpdateAsk, String> {
         let mut r = In::new(request);
         let look = r.u8()? == 0;
-        let mut add = Vec::new();
+        // States kept in an older format come again whole, as if added.
+        let mut add = self.carried.clone();
         for _ in 0..r.u32()? {
             let code = r.text()?;
             let st = State::parse(code).ok_or_else(|| format!("{code} isn't a state"))?;
@@ -576,8 +577,12 @@ mod tests {
         f.seq = seq;
         // Each file built at its own time, as packd's are (two builds with the same number differ by it).
         f.built_at += 3_600_000 * (seq - 1) as i64 + (times * 1000.0) as i64;
-        for p in f.prices.price.iter_mut().chain(f.prices.price_per_g.iter_mut()) {
-            *p = (*p * times * 100.0).round() / 100.0;
+        // Whole cents: prices are kept in hundredths of a cent, prices per gram in cents.
+        for p in f.prices.price.iter_mut() {
+            *p = (f64::from(*p) * times / 100.0).round() as i32 * 100;
+        }
+        for p in f.prices.price_per_g.iter_mut() {
+            *p = (f64::from(*p) * times).round() as i32;
         }
         pack::write(&f).unwrap()
     }

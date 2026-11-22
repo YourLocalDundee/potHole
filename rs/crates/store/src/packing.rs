@@ -408,7 +408,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
         for r in 0..b.prices.item.len() {
             let i = b.prices.item[r].to_native() as usize;
             let g = b.prices.group[r].to_native();
-            group_ids.insert(group_key(b.items.product_key[i].to_native(), b.items.id[i].to_native(), b.prices.weight_g[r].to_native()), g);
+            group_ids.insert(group_key(b.items.product_key[i].to_native(), b.items.id[i].to_native(), b.prices.weight_g(r)), g);
             groups = groups.max(g + 1);
         }
     }
@@ -601,7 +601,7 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
             its.item_url.push(x.5.1);
             its.image_url_head.push(x.6.0);
             its.image_url.push(x.6.1);
-            its.fetched_at.push(item_time(&it));
+            its.fetched_at.push(pack::secs(item_time(&it)));
             its.deal_title.push(x.7);
             its.deal_kind.push(model::code_of(deal_kind));
             its.product_key.push(x.8);
@@ -662,8 +662,8 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
                 let (tracked, min30, max30, sale_since) = history_badges(&points, now);
                 let history = Run { start: f.history_at.len() as u32, len: points.len() as u32 };
                 for h in &points {
-                    f.history_at.push(h.observed_at.0);
-                    f.history_price.push(h.price);
+                    f.history_at.push(pack::secs(h.observed_at.0));
+                    f.history_price.push(pack::fixed(h.price, pack::FINE));
                     f.history_sale.push(tri(h.on_sale));
                 }
                 let fl = f.flags.len() as u32;
@@ -727,23 +727,23 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
                 let ps = &mut f.prices;
                 ps.item.push(irow);
                 ps.tier.push(p.tier);
-                ps.price.push(p.price);
-                ps.original.push(nan(p.original_price));
+                ps.price.push(pack::fixed(p.price, pack::FINE));
+                ps.original.push(pack::fixed(nan(p.original_price), pack::FINE));
                 ps.on_sale.push(tri(p.on_sale));
                 ps.label.push(label);
-                ps.weight_g.push(nan(p.weight_g));
+                ps.weight_g.push(pack::fixed(nan(p.weight_g), pack::FINE));
                 ps.weight_source.push(ws);
-                ps.price_per_g.push(nan(p.price_per_g));
-                ps.price_per_100mg.push(nan(p.price_per_100mg_thc));
+                ps.price_per_g.push(pack::fixed(nan(p.price_per_g), pack::CENTS));
+                ps.price_per_100mg.push(pack::fixed(nan(p.price_per_100mg_thc), pack::CENTS));
                 ps.flags.push(Run { start: fl, len: al - fl });
                 ps.auto_flags.push(Run { start: al, len: end - al });
                 // Flagged prices after the clean ones, as the search's own price-per-gram sort has them.
                 keys.push((end != al, ppg.unwrap_or(f64::INFINITY), eff, it.id, p.tier));
                 ps.stock.push(p.stock.map_or(-1, |s| s.min(i32::MAX as u32) as i32));
-                ps.tracked_since.push(tracked);
-                ps.min30.push(min30);
-                ps.max30.push(max30);
-                ps.sale_since.push(sale_since);
+                ps.tracked_since.push(pack::secs(tracked));
+                ps.min30.push(pack::fixed(min30, pack::FINE));
+                ps.max30.push(pack::fixed(max30, pack::FINE));
+                ps.sale_since.push(pack::secs(sale_since));
                 ps.history.push(history);
                 let g = *group_ids.entry(group_key(x.8, it.id, nan(p.weight_g))).or_insert_with(|| {
                     groups += 1;
@@ -816,11 +816,18 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
         }
     }
     f.reports = reports(v, st, &mut t, medians, eighths)?;
+    // Word by word (format 8): each word's texts, rising.
+    let mut by_word: Vec<Vec<u32>> = vec![Vec::new(); words.len()];
     for (id, ws) in index {
         for w in ws {
-            f.text.text.push(id);
-            f.text.word.push(w);
+            by_word[w as usize].push(id);
         }
+    }
+    f.text.starts.reserve(by_word.len() + 1);
+    f.text.starts.push(0);
+    for texts in by_word {
+        f.text.texts.extend(texts);
+        f.text.starts.push(f.text.texts.len() as u32);
     }
     f.text.words = words.finish();
     let unused = t.table.unused_share();

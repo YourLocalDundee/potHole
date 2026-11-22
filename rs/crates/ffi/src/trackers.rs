@@ -80,15 +80,15 @@ fn unit(h: &search::Hit) -> f64 {
 /// it was first seen.
 fn unit_on(f: &pack::ArchivedStateFile, h: &search::Hit, day: i32) -> Option<(f64, bool)> {
     let pr = h.price as usize;
-    let now = f.prices.price[pr].to_native();
+    let now = f.prices.price(pr);
     if now <= 0.0 {
         return None;
     }
     let run = &f.prices.history[pr];
     let (start, len) = (run.start.to_native() as usize, run.len.to_native() as usize);
     let end = (i64::from(day) + 1) * DAY_MS;
-    let i = (start..start + len).rev().find(|&i| f.history_at[i].to_native() < end)?;
-    Some((f.history_price[i].to_native() * unit(h) / now, f.history_sale[i] == 2))
+    let i = (start..start + len).rev().find(|&i| f.history_at(i) < end)?;
+    Some((f.history_price(i) * unit(h) / now, f.history_sale[i] == 2))
 }
 
 #[derive(Default)]
@@ -172,8 +172,8 @@ pub fn measure(runs: Vec<Runs>) -> Vec<Measured> {
                             "{} at {}: ${:.2}, \"was\" ${:.2}",
                             strings.get(it.name[h.item as usize].to_native()),
                             strings.get(s.name[h.store as usize].to_native()),
-                            p.price[pr].to_native(),
-                            p.original[pr].to_native()
+                            p.price(pr),
+                            p.original(pr)
                         ));
                     }
                 }
@@ -616,7 +616,7 @@ mod tests {
         let bytes = pack::aligned(&base);
         let mut f: pack::StateFile = rkyv::deserialize::<_, rkyv::rancor::Error>(pack::open(&bytes).unwrap()).unwrap();
         for p in f.prices.price.iter_mut().chain(f.prices.price_per_g.iter_mut()).chain(f.prices.price_per_100mg.iter_mut()) {
-            *p *= 0.9;
+            *p = (f64::from(*p) * 0.9).round() as i32;
         }
         let cheaper = dir.path().join("cheaper.pack");
         std::fs::write(&cheaper, pack::write(&f).unwrap()).unwrap();

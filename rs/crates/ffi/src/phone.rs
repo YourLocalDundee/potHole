@@ -11,9 +11,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-/// A state file this build reads: `<ST>-v<format>.pack`. A file of another format is left for its own build.
+/// A state file this build reads: `<ST>-v<format>.pack`.
 pub(crate) fn file_name(st: State) -> String {
     format!("{}-v{}.pack", st.usps(), pack::FORMAT_VERSION)
+}
+
+/// The state's files in older formats, which an earlier build of the app downloaded (format 7 until 0.6.17).
+fn older_files(dir: &Path, st: State) -> Vec<PathBuf> {
+    (1..pack::FORMAT_VERSION).map(|v| dir.join(format!("{}-v{v}.pack", st.usps()))).filter(|p| p.exists()).collect()
 }
 
 pub(crate) struct Kept {
@@ -54,6 +59,10 @@ pub struct Phone {
     pub(crate) profile: Profile,
     pub(crate) trackers: Trackers,
     pub(crate) last: Option<Last>,
+    /// States the phone kept in an older format and not yet in this one: the next update downloads them whole
+    /// (`update_ask`), and the old file goes once the new one is in (`swap_in`), so an app update keeps the person's
+    /// states.
+    pub(crate) carried: Vec<State>,
 }
 
 fn map(path: &Path) -> Result<memmap2::Mmap, String> {
@@ -174,10 +183,16 @@ impl Phone {
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         crate::remembered::set_dir(files_dir);
         let mut states = Vec::new();
+        let mut carried = Vec::new();
         for st in State::all() {
             let path = dir.join(file_name(st));
             if path.exists() {
                 states.push(kept(st, &path)?);
+                for old in older_files(&dir, st) {
+                    let _ = std::fs::remove_file(old);
+                }
+            } else if !older_files(&dir, st).is_empty() {
+                carried.push(st);
             }
         }
         // The state searched last is the one the next search most likely wants; a phone with no search yet has its
@@ -186,7 +201,15 @@ impl Phone {
         if let Some(k) = states.iter().find(|k| Some(k.state) == last).or(states.first()).filter(|_| shown) {
             warm(Arc::clone(k));
         }
-        Ok(Phone { dir, files_dir: files_dir.to_owned(), states, profile: Profile::load(files_dir), trackers: Trackers::load(files_dir), last: None })
+        Ok(Phone {
+            dir,
+            files_dir: files_dir.to_owned(),
+            states,
+            profile: Profile::load(files_dir),
+            trackers: Trackers::load(files_dir),
+            last: None,
+            carried,
+        })
     }
 
     /// The app left the screen (`rest`): every state file's pages are let go, so a phone short of memory has less
@@ -234,6 +257,10 @@ impl Phone {
         self.states.retain(|k| k.state != st);
         let renamed = std::fs::rename(path, &to).map_err(|e| format!("{}: {e}", to.display()));
         if to.exists() {
+            for old in older_files(&self.dir, st) {
+                let _ = std::fs::remove_file(old);
+            }
+            self.carried.retain(|c| *c != st);
             let k = kept(st, &to)?;
             // A state in use stays read in; one that isn't waits for a search to go to it.
             self.states.push(if was_warm { warm(k) } else { k });

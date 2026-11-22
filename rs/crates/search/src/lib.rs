@@ -361,52 +361,27 @@ fn words_holding(words: &pack::ArchivedStrings, typed: &str, mut found: impl FnM
 }
 
 /// For each of `words`, the texts (string ids, as bits) with it inside one of their words, from the state file's word
-/// index: what `text ILIKE '%word%'` matches, since a word has no spaces. The index's (text, word) pairs are read once
-/// for up to eight typed words together, only the word column until a pair matches, by up to four threads.
+/// index: what `text ILIKE '%word%'` matches, since a word has no spaces. The index lists each word's texts (format 8),
+/// so only the words holding a typed one are read.
 fn texts_with(f: &ArchivedStateFile, words: &[String]) -> Vec<Vec<u64>> {
     let ix = &f.text;
-    let mut bits = vec![vec![0u64; f.strings.ends.len().div_ceil(64)]; words.len()];
-    for (n, some) in words.chunks(8).enumerate() {
-        // Which of the typed words each of the file's words holds, a bit each.
-        let mut holds = vec![0u8; ix.words.ends.len()];
-        let mut any = false;
-        for (k, typed) in some.iter().enumerate() {
+    let n = f.strings.ends.len().div_ceil(64);
+    words
+        .iter()
+        .map(|typed| {
+            let mut bits = vec![0u64; n];
             words_holding(&ix.words, typed, |word| {
-                holds[word] |= 1 << k;
-                any = true;
+                for t in ix.texts_of(word) {
+                    let t = t.to_native() as usize;
+                    if let Some(b) = bits.get_mut(t / 64) {
+                        *b |= 1 << (t % 64);
+                    }
+                }
             });
-        }
-        if !any {
-            continue;
-        }
-        // The pairs whose word holds a typed one: (the text, which typed words).
-        let scan = |from: usize, to: usize| -> Vec<(u32, u8)> {
-            let mut out = Vec::new();
-            for pair in from..to {
-                let m = holds[ix.word[pair].to_native() as usize];
-                if m != 0 {
-                    out.push((ix.text[pair].to_native(), m));
-                }
-            }
-            out
-        };
-        let pairs = ix.word.len();
-        let shares = if pairs >= PAIR_THREADS_FROM { 16 } else { 1 };
-        let found: Vec<Vec<(u32, u8)>> = shared(shares, &|share: usize| scan(pairs * share / shares, pairs * (share + 1) / shares));
-        for (t, m) in found.into_iter().flatten() {
-            let t = t as usize;
-            for k in 0..some.len() {
-                if m & (1 << k) != 0 {
-                    bits[n * 8 + k][t / 64] |= 1 << (t % 64);
-                }
-            }
-        }
-    }
-    bits
+            bits
+        })
+        .collect()
 }
-
-/// The word index's pairs are read on more than one thread from this many (Oklahoma has 1.3 million).
-const PAIR_THREADS_FROM: usize = 300_000;
 
 fn has_text(bits: &[u64], id: u32) -> bool {
     id != NONE && bits.get(id as usize / 64).is_some_and(|b| (b >> (id % 64)) & 1 == 1)
@@ -1350,8 +1325,8 @@ fn run(
                         if p.auto_flags[pr].len.to_native() != 0 {
                             continue;
                         }
-                        let w = p.weight_g[pr].to_native();
-                        if let Some(ppg) = opt(p.price_per_g[pr].to_native())
+                        let w = p.weight_g(pr);
+                        if let Some(ppg) = opt(p.price_per_g(pr))
                             && !w.is_nan()
                             && need.is_none_or(|n| n.sizes.contains(&(ty, w.to_bits())))
                         {
@@ -1360,7 +1335,7 @@ fn run(
                                 by_tfw.entry((ty, it.form[item], w.to_bits())).or_default().push(ppg);
                             }
                         }
-                        if let Some(x) = opt(p.price_per_100mg[pr].to_native()) {
+                        if let Some(x) = opt(p.price_per_100mg(pr)) {
                             by_t100.entry(ty).or_default().push(x);
                         }
                     }
@@ -1576,9 +1551,9 @@ fn run(
                 let dose = (per100_all && all_met).then(|| dose_of(item));
                 let mut sized = 0;
                 for pr in price_run(item) {
-                    let price = p.price[pr].to_native();
+                    let price = p.price(pr);
                     let on_sale = tri_of(p.on_sale[pr]);
-                    let w = opt(p.weight_g[pr].to_native());
+                    let w = opt(p.weight_g(pr));
                     let size_ok = if let Some(sz) = &sizes {
                         let near = |w: f64| {
                             let wd = Dec::stored(w);
@@ -1596,7 +1571,7 @@ fn run(
                         continue;
                     }
                     if let Some(m) = fl.max_price_per_g
-                        && !opt(p.price_per_g[pr].to_native()).is_some_and(|x| x <= m)
+                        && !opt(p.price_per_g(pr)).is_some_and(|x| x <= m)
                     {
                         continue;
                     }
@@ -1626,7 +1601,7 @@ fn run(
                     if !all_met {
                         continue;
                     }
-                    let base = if basis_regular { opt(p.original[pr].to_native()).unwrap_or(price) } else { price };
+                    let base = if basis_regular { opt(p.original(pr)).unwrap_or(price) } else { price };
                     let eff = if disc_pct == 0.0 {
                         fast_round(base, 2).unwrap_or_else(|| Dec::stored(base).round(2).to_f64())
                     } else {
@@ -1737,9 +1712,9 @@ fn run(
         let (item, pr, sto) = (r.item as usize, r.price as usize, &stores[r.store]);
         let (eff, eff_ppg, eff_per100) = (r.eff, r.eff_ppg, r.eff_per100);
         let ty = it.product_type[item];
-        let w = opt(p.weight_g[pr].to_native());
-        let original = opt(p.original[pr].to_native());
-        let age_h = (now - it.fetched_at[item].to_native()) as f64 / 3_600_000.0;
+        let w = opt(p.weight_g(pr));
+        let original = opt(p.original(pr));
+        let age_h = (now - it.fetched_at(item)) as f64 / 3_600_000.0;
         let (rate, after_tax) = after_tax_of(r);
         let typ_ppg = w.and_then(|w| typ.by_form.get(&(ty, it.form[item], w.to_bits())).or_else(|| typ.by_size.get(&(ty, w.to_bits()))).copied());
         let typ_per100 = typ.per100.get(&ty).copied();
@@ -1808,7 +1783,7 @@ fn run(
             SortBy::DealScore => col(Some(key[xi]), Some(key[yi]), !desc).then(asc(x.eff_ppg, y.eff_ppg)),
             SortBy::Store => turned(lower_cmp(store_name(x), store_name(y))).then(asc(x.eff_ppg, y.eff_ppg)),
             SortBy::Product => turned(lower_cmp(item_name(x), item_name(y))).then(asc(x.eff_ppg, y.eff_ppg)),
-            SortBy::Size => col(opt(p.weight_g[x.price as usize].to_native()), opt(p.weight_g[y.price as usize].to_native()), desc)
+            SortBy::Size => col(opt(p.weight_g(x.price as usize)), opt(p.weight_g(y.price as usize)), desc)
                 .then(asc(x.eff_ppg, y.eff_ppg)),
             SortBy::Thc => col(opt(it.thc[x.item as usize].to_native()), opt(it.thc[y.item as usize].to_native()), desc).then(asc(x.eff_ppg, y.eff_ppg)),
             // Price per gram of THC: per gram over the THC share, so a $25 eighth at 30% beats a $20 one at 15%.
@@ -1952,7 +1927,7 @@ fn run(
     if !per100_all {
         for &i in &shown {
             let (item, pr, eff) = (rows[i].item as usize, rows[i].price as usize, rows[i].eff);
-            rows[i].eff_per100 = per100(&dose_of(item), opt(p.weight_g[pr].to_native()), eff);
+            rows[i].eff_per100 = per100(&dose_of(item), opt(p.weight_g(pr)), eff);
         }
     }
     let typ = typ_all.unwrap_or_else(|| {
@@ -1960,7 +1935,7 @@ fn run(
         for &i in &shown {
             let ty = it.product_type[rows[i].item as usize];
             need.types[ty as usize] = true;
-            if let Some(w) = opt(p.weight_g[rows[i].price as usize].to_native()) {
+            if let Some(w) = opt(p.weight_g(rows[i].price as usize)) {
                 need.sizes.insert((ty, w.to_bits()));
             }
         }
@@ -1977,9 +1952,9 @@ fn run(
         let g = &groups[group_at[group_key(r)] as usize];
         let (ii, pr, sto) = (r.item as usize, r.price as usize, &stores[r.store]);
         let si = sto.row as usize;
-        let price = p.price[pr].to_native();
-        let tracked = p.tracked_since[pr].to_native();
-        let (min30, max30) = (opt(p.min30[pr].to_native()), opt(p.max30[pr].to_native()));
+        let price = p.price(pr);
+        let tracked = p.tracked_since(pr);
+        let (min30, max30) = (opt(p.min30(pr)), opt(p.max30(pr)));
         let tracked_days = if tracked == NO_TIME { 0.0 } else { (now - tracked) as f64 / DAY_MS };
         let lowest_days = (tracked_days >= 7.0 && min30.is_some_and(|m| price <= m) && max30.unwrap_or(0.0) > price).then(|| tracked_days.floor().min(30.0));
         let mut reasons: Vec<String> = Vec::new();
@@ -2039,10 +2014,10 @@ fn run(
             thc_mg: dose_mg(f, ii, it.product_type[ii]),
             tier: p.tier[pr],
             price,
-            original: opt(p.original[pr].to_native()),
+            original: opt(p.original(pr)),
             on_sale,
             label: strings.opt(p.label[pr].to_native()).map(str::to_owned),
-            weight_g: opt(p.weight_g[pr].to_native()),
+            weight_g: opt(p.weight_g(pr)),
             stock: (stock >= 0).then_some(stock),
             eff: r.eff,
             eff_ppg: r.eff_ppg,
@@ -2082,7 +2057,7 @@ fn run(
             put("thca", num(opt(it.thca[ii].to_native())));
             put("itemUrl", json!(f.item_url(ii)));
             put("imageUrl", json!(f.image_url(ii)));
-            put("fetchedAt", iso(it.fetched_at[ii].to_native()));
+            put("fetchedAt", iso(it.fetched_at(ii)));
             put("dealTitle", json!(strings.opt(it.deal_title[ii].to_native())));
             put("productKey", json!(if k == NONE { format!("item:{}", it.id[ii].to_native()) } else { strings.get(k).to_owned() }));
             put("weightSource", json!(weight_source));
@@ -2095,7 +2070,7 @@ fn run(
             put("groupMin", json!(g.min));
             put("groupMax", json!(g.max));
             put("lowestDays", num(lowest_days));
-            put("saleSince", if on_sale == Some(true) { iso(p.sale_since[pr].to_native()) } else { Value::Null });
+            put("saleSince", if on_sale == Some(true) { iso(p.sale_since(pr)) } else { Value::Null });
             put("openReports", json!(0));
         }
         items.push(Value::Object(o));

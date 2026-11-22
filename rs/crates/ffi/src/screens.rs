@@ -134,23 +134,23 @@ impl Phone {
             }
         }
         offers.sort_by(|a, b| {
-            let (wa, wb) = (opt(p.weight_g[a.1].to_native()), opt(p.weight_g[b.1].to_native()));
+            let (wa, wb) = (opt(p.weight_g(a.1)), opt(p.weight_g(b.1)));
             let w = match (wa, wb) {
                 (Some(x), Some(y)) => x.total_cmp(&y),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
                 (None, None) => std::cmp::Ordering::Equal,
             };
-            w.then(p.price[a.1].to_native().total_cmp(&p.price[b.1].to_native()))
+            w.then(p.price(a.1).total_cmp(&p.price(b.1)))
         });
         // For Add the cheapest and Add the closest: the opened item's (first) size at every store.
-        let own_w = { let r = &it.prices[row]; (r.len.to_native() > 0).then(|| p.weight_g[r.start.to_native() as usize].to_native().to_bits()) };
+        let own_w = { let r = &it.prices[row]; (r.len.to_native() > 0).then(|| p.weight_g(r.start.to_native() as usize).to_bits()) };
         let miles_of = |j: usize| {
             let sr = it.store[j].to_native() as usize;
             centre.map_or(f64::NAN, |(lat, lon)| normalize::pg::round_f(search::metres(s.lat[sr].to_native(), s.lon[sr].to_native(), lat, lon) / search::MILES, 1))
         };
-        let same_size: Vec<usize> = (0..offers.len()).filter(|&k| Some(p.weight_g[offers[k].1].to_native().to_bits()) == own_w).collect();
-        let cheapest = same_size.iter().copied().min_by(|&a, &b| p.price[offers[a].1].to_native().total_cmp(&p.price[offers[b].1].to_native()));
+        let same_size: Vec<usize> = (0..offers.len()).filter(|&k| Some(p.weight_g(offers[k].1).to_bits()) == own_w).collect();
+        let cheapest = same_size.iter().copied().min_by(|&a, &b| p.price(offers[a].1).total_cmp(&p.price(offers[b].1)));
         let closest = same_size.iter().copied().filter(|&k| !miles_of(offers[k].0).is_nan()).min_by(|&a, &b| miles_of(offers[a].0).total_cmp(&miles_of(offers[b].0)));
         o.u32(cheapest.map_or(u32::MAX, |k| k as u32)).u32(closest.map_or(u32::MAX, |k| k as u32));
         o.u32(offers.len() as u32);
@@ -159,15 +159,15 @@ impl Phone {
             let miles = centre.map_or(f64::NAN, |(lat, lon)| {
                 normalize::pg::round_f(search::metres(s.lat[sr].to_native(), s.lon[sr].to_native(), lat, lon) / search::MILES, 1)
             });
-            let w = p.weight_g[pr].to_native();
+            let w = p.weight_g(pr);
             let label = strings.opt(p.label[pr].to_native()).map(str::to_owned);
             let size = label.unwrap_or_else(|| if w.is_nan() { String::new() } else { format!("{} g", normalize::js::num_text(w)) });
             o.i64(it.id[j].to_native() as i64).u32(u32::from(p.tier[pr])).u32(s.id[sr].to_native());
             o.text(&text(s.name[sr].to_native())).text(&text(s.city[sr].to_native())).f64(miles).text(&size).f64(w);
-            o.f64(p.price[pr].to_native()).f64(p.original[pr].to_native()).f64(p.price_per_g[pr].to_native());
+            o.f64(p.price(pr)).f64(p.original(pr)).f64(p.price_per_g(pr));
             o.u32(p.flags[pr].len.to_native() + p.auto_flags[pr].len.to_native());
-            o.i64(p.tracked_since[pr].to_native()).f64(p.min30[pr].to_native()).f64(p.max30[pr].to_native());
-            let sale = if tri_of(p.on_sale[pr]) == Some(true) { p.sale_since[pr].to_native() } else { NO_TIME };
+            o.i64(p.tracked_since(pr)).f64(p.min30(pr)).f64(p.max30(pr));
+            let sale = if tri_of(p.on_sale[pr]) == Some(true) { p.sale_since(pr) } else { NO_TIME };
             o.i64(sale);
         }
 
@@ -245,13 +245,13 @@ impl Phone {
         o.u32(run.len.to_native());
         for pr in run.start.to_native()..run.start.to_native() + run.len.to_native() {
             let pr = pr as usize;
-            let w = p.weight_g[pr].to_native();
+            let w = p.weight_g(pr);
             let size = strings.opt(p.label[pr].to_native()).map(str::to_owned).unwrap_or_else(|| if w.is_nan() { String::new() } else { format!("{} g", normalize::js::num_text(w)) });
             let h = &p.history[pr];
             let (start, len) = (h.start.to_native() as usize, h.len.to_native() as usize);
             o.text(&size).u32(len as u32);
             for k in start..start + len {
-                o.i64(f.history_at[k].to_native()).f64(f.history_price[k].to_native()).u8(f.history_sale[k]);
+                o.i64(f.history_at(k)).f64(f.history_price(k)).u8(f.history_sale[k]);
             }
         }
         Ok(o.finish())
@@ -742,7 +742,7 @@ impl Phone {
             .find(|&x| u32::from(p.tier[x as usize]) == tier)
             .ok_or("That size isn't on the menu any more")? as usize;
         let sr = it.store[row].to_native() as usize;
-        let w = opt(p.weight_g[pr].to_native());
+        let w = opt(p.weight_g(pr));
         let size = strings.opt(p.label[pr].to_native()).map(str::to_owned).unwrap_or_else(|| w.map_or(String::new(), |w| format!("{} g", normalize::js::num_text(w))));
         let unit_mg = model::PotencyUnit::from_code(it.thc_unit[row]) == Some(model::PotencyUnit::Mg);
         Ok(CartLine {
@@ -752,9 +752,9 @@ impl Phone {
             thc_mg: if unit_mg { opt(it.thc[row].to_native()) } else { opt(it.thc_mg[row].to_native()) },
             product_type: ProductType::from_code(it.product_type[row]).map(|t| t.text().to_owned()),
             license: License::from_code(it.license[row]).map(|l| l.text().to_owned()),
-            price: p.price[pr].to_native(), after_tax: None, done: false,
+            price: p.price(pr), after_tax: None, done: false,
             // As the product page adds them: the regular price when on sale; the store's tax comes from the state file.
-            original_price: if tri_of(p.on_sale[pr]) == Some(true) { opt(p.original[pr].to_native()) } else { None },
+            original_price: if tri_of(p.on_sale[pr]) == Some(true) { opt(p.original(pr)) } else { None },
             ..Default::default()
         })
     }
