@@ -402,6 +402,39 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
     1 ms; A2 and A8 less. What format 8 would still buy is room on the phone: Oklahoma is 156.6 MB, of it about
     44 MB in 8-byte price and time columns that 4 bytes would hold, 11.4 MB of item addresses, 7.2 MB of product
     keys.
+- **2026-11-22: format 8 and faster grabbing (Joseph: "smaller yes and quicker scanning methods for item grabbing").
+  Engines `pothole-fetcherd:f7558d0`, app 0.6.17 (127) on the download page.**
+  - **State file format 8** (`crates/pack`): prices, sale prices, 30-day lows and highs, history and weights in whole
+    hundredths of a cent and tenths of a milligram (`pack::FINE`), price per gram and per 100 mg in cents (they're
+    rounded to cents when worked out), times in seconds (`secs`/`unsecs`); read with the columns' methods
+    (`p.price(row)`, `p.weight_g(row)`, `f.history_at(row)`). Every value in that day's Oklahoma file had four
+    decimals or fewer (a one-off check over every column; THC and CBD didn't, with 8,678 values of five decimals, so
+    they stay f64; item addresses stay too: Weedmaps' end in a name slug, not the id). The word index lists each
+    word's texts (`text.starts`, `text.texts`, `texts_of`), so a typed word reads only its own words' texts, not
+    all 1.3 million pairs, and one of the two 5 MB columns went.
+  - **Sizes on the phone, live:** Oklahoma 156.6 to 124.0 MB, Michigan 399.7 to 305.9, California 447.7 to 358.0;
+    downloads Oklahoma 20.5 to 18.3 MB, Michigan 53.0 to 46.9. The emulator's 20 states 1.6 to 1.3 GB.
+  - **Checked:** both formats built from the same live store at the same time on minime (`pothole-cli pack` from
+    the deployed image and from the new code, `~/docker/pothole-f8/out`): the 192 bench searches of Oklahoma and
+    Michigan answer the same, field for field, times to the second (`rs/target/bench/compare8.py c7 c8 OK MI`;
+    `packs-f8/`). Summed medians Oklahoma 959 to 862 ms, Michigan 1,228 to 1,047 (Lawton "blue dream" 8.8 to 1.6).
+    Every workspace test passes.
+  - **Phones:** 0.6.17 finds its states kept in an older format (`<ST>-v7.pack`), asks for them again whole with the
+    next update (`Phone::carried`, `update_ask`) and deletes the old file once the new one is in (`swap_in`). On
+    the emulator, 0.6.16 with 20 format 7 states, then 0.6.17: all 20 back in format 8 within 60 s, the old files
+    gone; Tulsa 81,550 offers at 115 stores; a product page's history, "tracked since" and 30-day low and high right.
+    Phones on 0.6.16 keep their files and get "Update the app" until they do. packd started every state over from
+    #1 on the format change, as it does on its own (all 40 out by 06:09 UTC).
+  - **Grabbing items faster: the sources are at their limits, nothing changed.**
+    - Pages: Weedmaps refuses over 150 items a page (422 at 300, 500, 1000), Leafly over 50 (400 at 100 and up),
+      and Dutchie gives 100 whatever is asked (perPage 500: 56 requests for 10 stores against 50 at 100). All three
+      are already at their largest.
+    - Pace (`pothole-cli pace SOURCE DIR N MS`, 3 stores at once): Dutchie at 100 ms ran 1.4 s a store against 2.3 at
+      250 on 30 stores, but over 120 stores 2.1 s, its answers slowing from 0.33 to 0.45 s; 9% isn't worth Cloudflare's
+      bot check stopping Dutchie, so it stays at 250 ms. Weedmaps refused (406) both test runs, at 250 and 100 ms,
+      while its live Michigan area (run 5640) was running: the two together were over its limit, run 5640 failed
+      at 06:07 UTC and fetcherd paused Weedmaps an hour. A test against a source must not run while that source's
+      own refresh does. Weedmaps answered 200 again by 06:16.
 - Also seen: Dutchie answering 403 to fetcherd (`dutchie.com is paused: 3 refusals`), areas 12 and 15 failing.
   Valhalla holds 870 MB in swap but only 40 MB in memory (cold, potHole's own router): left alone.
 
