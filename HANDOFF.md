@@ -402,6 +402,42 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
     1 ms; A2 and A8 less. What format 8 would still buy is room on the phone: Oklahoma is 156.6 MB, of it about
     44 MB in 8-byte price and time columns that 4 bytes would hold, 11.4 MB of item addresses, 7.2 MB of product
     keys.
+- **2026-11-22 (later): more items a request. Engines `pothole-fetcherd:5ca6592`** (Joseph: the page limits have "to be
+  worked around ... whether it's how we organize it how we call it how we search it"). This replaces "the sources are
+  at their limits" in the entry below.
+  - **Dutchie: five pages a request, live.** One GraphQL request can name `filteredProducts` five times, each with its
+    own page (`dutchie::products_query`, `p0`..`p4`): 500 items in 0.73 s against 100 in 0.25 s. Six names are refused
+    with a 403, whether six pages of one store or one page of six stores (five passes either way); the 403 is the
+    request's, not the address's (the next plain request is answered). `fetch_menu` takes the last read's item count
+    and asks first for the pages it fills (`MenuHash.items`, `run::save_dutchie_store`); `POTHOLE_DUTCHIE_PAGES=1` puts
+    it back to a page a request. Checked: 8 Tulsa stores read both ways gave the same items and prices
+    (`pothole-cli dutchie-try BBOX SKIP COUNT`); 40 random stores, 3 at once at 250 ms: 3.2 s a store and 341
+    requests a page at a time, 1.0 s and 78 requests five at a time (0.8 s with 6 stores at once), none refused. Live:
+    Colorado's 194 stores, 63,531 items, in 4 min 19 s (run 5661; one store kept its last menu, "got 104 menu items,
+    Dutchie says 117", the count that runs over).
+  - **Leafly: 60 items a page, live.** `take` is answered up to 60 and refused from 61 (tried 51, 60, 61 to 64, 68,
+    70, 72, 75, 99; only 100 had been tried before). 20 stores at 700 ms: 15,435 items in 264 requests, none refused.
+    Leafly has no order by change (its 17 sorts: name, price, THC, deals) and no other menu address
+    (`/dispensaries/v2/...` and `/menu_items/v2` take the same 60).
+  - **Weedmaps: tried reading only the changed items; it gives wrong prices, so it isn't in.** The plan: keep each
+    store's records, ask `menu_items?sort_by=updated_at&sort_order=desc` for the items changed since, put them into
+    the copy, and read whole only when the count is off. Built and compared with a whole read on 38 random stores
+    (`wm-snap`, `wm-check`, removed with it). After 8 minutes: 34 the same, 4 had lost an item. After 90 minutes: in 5
+    of 38 stores items differed that Weedmaps hadn't dated as changed: prices ($19 to $18), sale prices and deal
+    titles ending (10 items in one store with nothing dated changed and the same count). `updated_at` doesn't move
+    when a deal starts or ends. Also seen: 12 of 38 stores lost an item in 90 minutes, and Weedmaps doesn't say
+    which (its category counts, `include[]=facets.categories`, and `filter[any_categories][]=flower` would narrow
+    it: 62 requests against 158 whole, but the price miss rules the approach out). A one-item page takes 0.8 s and a
+    150-item page 1.0 s, so Weedmaps' time is per request, not per item. Sparse fields (`fields=id`), v2 and
+    `limit=` are ignored or refused.
+    - **Open, Joseph's call:** the live check that skips a Weedmaps menu ("N items, unchanged, not read":
+      `weedmaps::menu_changes`, `save::can_skip_read`, same count and nothing dated newer) rests on the same
+      `updated_at`, so a skipped menu can miss a deal's start or end until its next whole read (every sixth check, or
+      when anything else changes). Taking it out reads those menus whole every time: right prices, more requests.
+  - Not built, and won't be: changing addresses or identities to get past the sources' limits (Joseph asked,
+    2026-11-22).
+  - `pothole-cli peek URL POINTERS...` makes one request as a refresh does and prints the JSON at each pointer. The
+    trip plan test fails in the build container (642 of 3000, no time zone data there) and passes on the PC.
 - **2026-11-22: format 8 and faster grabbing (Joseph: "smaller yes and quicker scanning methods for item grabbing").
   Engines `pothole-fetcherd:f7558d0`, app 0.6.17 (127) on the download page.**
   - **State file format 8** (`crates/pack`): prices, sale prices, 30-day lows and highs, history and weights in whole
