@@ -434,6 +434,13 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
       `weedmaps::menu_changes`, `save::can_skip_read`, same count and nothing dated newer) rests on the same
       `updated_at`, so a skipped menu can miss a deal's start or end until its next whole read (every sixth check, or
       when anything else changes). Taking it out reads those menus whole every time: right prices, more requests.
+  - **Weedmaps' rate limit found (20:45 UTC):** `pace weedmaps` at 250 ms, 20 stores 3 at once: 109 requests in 45 s
+    (2.4 a second, answers 0.57 s), none refused; 6 at once: 83 in 20 s (4.1 a second, Net's 250 ms spacing the
+    limit). The 120-store soak at 6 at once drew 406s after about a minute (70 of 120 stores refused). So Weedmaps
+    holds about 2.4 requests a second and not 4: `POTHOLE_STORES_AT_ONCE` stays 3. Raising it doesn't help Leafly
+    either (700 ms spacing already the limit at 3 at once). The skip that Joseph is deciding on fires on about 1 menu
+    read in 5 (44 of 230 in 8 runs, 19 of 81 in Tulsa). Weedmaps' store detail request can't be dropped: deals are
+    read from its text.
   - Not built, and won't be: changing addresses or identities to get past the sources' limits (Joseph asked,
     2026-11-22).
   - `pothole-cli peek URL POINTERS...` makes one request as a refresh does and prints the JSON at each pointer. The
