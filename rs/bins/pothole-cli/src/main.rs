@@ -84,6 +84,8 @@ async fn main() {
         ["due", dir] => due(dir),
         ["pass", dir] => pass(dir),
         ["peek", url, pointers @ ..] => peek(url, pointers).await,
+        ["watch-snap", source, dir, out, count] => watch(source, Some(dir), out, Some(count)).await,
+        ["watch-check", source, out] => watch(source, None, out, None).await,
         ["dutchie-try", bbox, skip, count] => dutchie_try(bbox, skip, count).await,
         ["dutchie-pace", bbox, per, paces @ ..] => dutchie_pace(bbox, per, paces).await,
         ["pace", source, dir, per, paces @ ..] => pace(source, dir, per, paces).await,
@@ -878,6 +880,89 @@ async fn peek(url: &str, pointers: &[&str]) {
             }
         }
         Err(e) => println!("error: {e}"),
+    }
+}
+
+/// Whether a source's "menu changed" signal can be trusted. `watch-snap` reads COUNT random stores' whole menus with
+/// the signal (Weedmaps: the menu's `meta.updated_at`; Leafly: the store's `lastMenuUpdate`) and keeps them in OUT;
+/// `watch-check` reads them again and says, store by store, whether what a shopper sees changed and whether the
+/// signal moved. A change with the signal standing still is a miss: the signal can't stand for a read.
+async fn watch(source: &str, dir: Option<&str>, out: &str, count: Option<&str>) {
+    use store::View;
+    let source = model::Source::from_ingest_name(source).expect("weedmaps or leafly");
+    let net = Net::new().expect("clients");
+    let out = std::path::Path::new(out);
+    std::fs::create_dir_all(out).expect("out");
+    // A store's menu as a shopper sees it (times dropped) and its signal.
+    async fn read(net: &Net, source: model::Source, slug: &str) -> Result<(std::collections::BTreeMap<String, String>, String), String> {
+        let shown = |mut it: sources::NormalizedItem| {
+            it.source_updated_at = serde_json::Value::Null;
+            (it.source_item_id.clone(), serde_json::to_string(&it).unwrap_or_default())
+        };
+        match source {
+            model::Source::Weedmaps => {
+                let (items, meta) = sources::weedmaps::fetch_menu(net, slug).await.map_err(|e| e.to_string())?;
+                Ok((items.iter().map(|i| shown(sources::weedmaps::normalize_item(i, slug, None))).collect(), meta["updated_at"].to_string()))
+            }
+            _ => {
+                let (d, _) = sources::leafly::fetch_menu_page(net, slug).await.map_err(|e| e.to_string())?;
+                let items = sources::leafly::fetch_menu_items(net, slug, 0.0).await.map_err(|e| e.to_string())?;
+                Ok((items.iter().map(|i| shown(sources::leafly::normalize_item(i, slug, None))).collect(), d["lastMenuUpdate"].to_string()))
+            }
+        }
+    }
+    let list_file = out.join("stores.txt");
+    let slugs: Vec<String> = match (dir, count) {
+        (Some(dir), Some(count)) => {
+            let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("store");
+            let r = store.read().expect("read");
+            let mut list = Vec::new();
+            for (_, l) in r.listings_of(source).expect("listings") {
+                if r.opt_text(l.menu_status).expect("read").as_deref() == Some("fresh") {
+                    list.push(r.opt_text(l.slug).expect("read").unwrap_or_default());
+                }
+            }
+            let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64 | 1;
+            for i in (1..list.len()).rev() {
+                seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+                list.swap(i, (seed % (i as u64 + 1)) as usize);
+            }
+            list.truncate(count.parse().expect("count"));
+            list
+        }
+        _ => std::fs::read_to_string(&list_file).expect("stores.txt").lines().map(str::to_owned).collect(),
+    };
+    let (mut kept, mut misses, mut caught, mut alarms, mut quiet) = (Vec::new(), 0, 0, 0, 0);
+    for slug in &slugs {
+        let file = out.join(format!("{}.json", slug.replace('/', "_")));
+        let got = read(&net, source, slug).await;
+        let Ok((items, signal)) = got else {
+            println!("{slug}: {}", got.err().unwrap_or_default());
+            continue;
+        };
+        if dir.is_some() {
+            std::fs::write(&file, serde_json::to_vec(&json!({ "signal": signal, "items": items })).unwrap()).expect("write");
+            println!("{slug}: {} items, signal {signal}", items.len());
+            kept.push(slug.clone());
+            continue;
+        }
+        let Ok(old) = std::fs::read(&file).map(|b| serde_json::from_slice::<serde_json::Value>(&b).unwrap()) else { continue };
+        let old_items: std::collections::BTreeMap<String, String> = serde_json::from_value(old["items"].clone()).unwrap();
+        let old_signal = old["signal"].as_str().map(str::to_owned).unwrap_or_else(|| old["signal"].to_string());
+        let changed = items.iter().filter(|(k, v)| old_items.get(*k) != Some(*v)).count() + old_items.keys().filter(|k| !items.contains_key(*k)).count();
+        let moved = old_signal != signal;
+        let verdict = match (changed > 0, moved) {
+            (true, false) => { misses += 1; "MISS: changed, signal stood still" }
+            (true, true) => { caught += 1; "changed, signal moved" }
+            (false, true) => { alarms += 1; "same, signal moved anyway" }
+            (false, false) => { quiet += 1; "same, signal stood still" }
+        };
+        println!("{slug}: {} items, {changed} changed; signal {old_signal} -> {signal}: {verdict}", items.len());
+    }
+    if dir.is_some() {
+        std::fs::write(&list_file, kept.join("\n")).expect("write");
+    } else {
+        println!("{misses} missed, {caught} caught, {alarms} moved with nothing changed, {quiet} the same and still");
     }
 }
 

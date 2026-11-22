@@ -438,14 +438,10 @@ pub async fn weedmaps(net: &Net, store: &Store, args: &Args) -> Result<Summary, 
             let mut menu = None;
             let mut taxes_included = Value::Null;
             let has_items = l.get("menu_items_count").and_then(Value::as_f64).unwrap_or(0.0) > 0.0;
-            // One small request first: the same count and nothing changed since potHole's copy, so the menu isn't read.
-            let mut unchanged = false;
-            let worth = save::worth_checking(&store.read().map_err(|e| e.to_string())?, Source::Weedmaps, &sid).map_err(|e| e.to_string())?;
-            if !args.no_menus && higher_before.is_none() && has_items && worth {
-                if let Ok((count, newest)) = sources::weedmaps::menu_changes(net, &slug).await {
-                    unchanged = save::can_skip_read(&store.read().map_err(|e| e.to_string())?, Source::Weedmaps, &sid, newest, Some(count)).map_err(|e| e.to_string())?;
-                }
-            }
+            // Read whole every time. Until 2026-11-22 a menu with the same count and no item dated newer than potHole's copy
+            // wasn't read (`weedmaps::menu_changes`), but Weedmaps doesn't date an item when its price or deal changes:
+            // 10 items of one store kept an ended sale (HANDOFF.md, 2026-11-22). Joseph: accurate before fast.
+            let unchanged = false;
             if !args.no_menus && higher_before.is_none() && has_items && !unchanged {
                 menu = Some(match sources::weedmaps::fetch_menu(net, &slug).await {
                     Ok((items, meta)) => {
