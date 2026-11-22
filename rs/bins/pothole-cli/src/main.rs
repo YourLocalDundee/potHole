@@ -56,6 +56,7 @@ async fn main() {
         ["reports", file] => reports(file),
         ["sizes", file] => sizes(file),
         ["prices-tsv", file] => prices_tsv(file),
+        ["delta-bench", from, to, levels @ ..] => delta_bench(from, to, levels),
         ["cameras", what, dir] => cameras(what, dir).await,
         ["pack", st, dir, out, rest @ ..] => pack_state(st, dir, out, rest.first().copied(), rest.get(1).copied()),
         ["pack-diff", old, new] => pack_diff(old, new),
@@ -183,6 +184,25 @@ fn weekdays(dir: &str) {
 /// city, source, type, subtype, form, infused, name, brand, tier, label, grams, the size's source, price, price per
 /// gram, THC, its unit, THC mg, price per 100 mg, the source's flags and potHole's (each joined with " ; "), the
 /// item's page and the source's id for it.
+/// Each zstd level's delta from one state file to the next: bytes and seconds (how packd's levels were chosen).
+fn delta_bench(from: &str, to: &str, levels: &[&str]) {
+    let read = |f: &str| {
+        let raw = std::fs::read(f).expect("can't read the state file");
+        if f.ends_with(".zst") { zstd::decode_all(&raw[..]).expect("zstd") } else { raw }
+    };
+    let (a, b) = (read(from), read(to));
+    let workers: u32 = std::env::var("WORKERS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    for l in levels {
+        let level: i32 = l.parse().expect("a level");
+        let t = std::time::Instant::now();
+        let d = pack::delta(&a, &b, level, workers).expect("delta");
+        let made = t.elapsed().as_secs_f64();
+        let t = std::time::Instant::now();
+        assert_eq!(pack::apply_delta(&a, &d).expect("apply"), b);
+        println!("level {level:>2}: {:>9} bytes, made in {made:6.1} s, applied in {:.2} s", d.len(), t.elapsed().as_secs_f64());
+    }
+}
+
 fn prices_tsv(file: &str) {
     use std::io::Write;
     let raw = std::fs::read(file).expect("can't read the state file");

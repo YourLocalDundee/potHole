@@ -385,6 +385,23 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
     - The rest, about 5,000: far from the type's usual at any size, under 10 cents a gram, weights on items with a
       dose in mg.
   - Push messages move to 0.6.17 (NEXT-STEPS.md).
+- **2026-11-21, the speed list again (Joseph: "do it all and open tabs in brave for what i need to do"):**
+  - **Push messages dropped** (Joseph: "in firebase dont like it needs 2fa to use it now"). Firebase needs 2-step
+    sign-in; nothing else delivers background pushes on Android. Phones keep the 1-minute check while open and the
+    15-minute background check. The push code stays unused in the repo. R2 stays off (his call of 2026-11-17).
+  - **B5, the deltas' zstd level: kept at 19, measured** (`pothole-cli delta-bench FROM TO LEVELS...`, `WORKERS=2` as
+    packd; Oklahoma 138 to 139 and Michigan 82 to 83, on the PC): Oklahoma 12: 1.19 MB 0.5 s, 15: 1.14 MB 4.7 s, 17:
+    1.10 MB 3.2 s, 19: 0.67 MB 4.6 s, 20: 0.66 MB 8.3 s, 22: 0.51 MB 33.9 s; Michigan 12: 4.60 MB, 15: 4.44, 19: 2.80
+    MB 8.6 s, 22: 1.71 MB 46.3 s. 19 is the knee: under 12 s in the background (phones get the level 6 ones first).
+    With no worker threads level 19 came out far worse (5.4 MB for Oklahoma), so packd's `POTHOLE_PACK_WORKERS`
+    must stay above 0.
+  - **Format 8, measured before building** (`rs/target/bench`, `cli-f7.exe`, today's Oklahoma 139 and Michigan 83
+    in `packs-live/`, 6 runs each in one process as the phone does): every search 2 to 14 ms on the PC (Tulsa all
+    9.3, Tulsa "blue dream" 8.0, Tulsa flower 7.3, Detroit all 11.6). A typed word costs about 1 ms warm (the 11 ms
+    seen from a fresh `pothole-cli search` is the file's pages being read the first time), so A3 would save about
+    1 ms; A2 and A8 less. What format 8 would still buy is room on the phone: Oklahoma is 156.6 MB, of it about
+    44 MB in 8-byte price and time columns that 4 bytes would hold, 11.4 MB of item addresses, 7.2 MB of product
+    keys.
 - Also seen: Dutchie answering 403 to fetcherd (`dutchie.com is paused: 3 refusals`), areas 12 and 15 failing.
   Valhalla holds 870 MB in swap but only 40 MB in memory (cold, potHole's own router): left alone.
 
