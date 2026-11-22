@@ -52,7 +52,7 @@ async fn fresh_menu(net: &Net, source: Source, slug: &str, raw: &Value) -> Resul
             Ok(items.iter().map(|i| sources::weedmaps::normalize_item(i, slug, None)).collect())
         }
         Source::Dutchie => {
-            let products = sources::dutchie::fetch_menu(net, raw).await.map_err(|e| e.to_string())?;
+            let products = sources::dutchie::fetch_menu(net, raw, None).await.map_err(|e| e.to_string())?;
             Ok(products.iter().flat_map(|p| sources::dutchie::normalize_item(p, raw, None)).collect())
         }
         Source::Leafly => {

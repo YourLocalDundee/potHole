@@ -245,37 +245,77 @@ pub fn specials_to_deals(specials: &[Value], store: &Value, now_ms: i64, year: i
         .collect()
 }
 
-const PRODUCTS_QUERY: &str = "query FilteredProducts($productsFilter: productsFilterInput!, $page: Int, $perPage: Int) {
-  filteredProducts(filter: $productsFilter, page: $page, perPage: $perPage) {
-    products { id cName Name brandName type subcategory strainType Options Image medicalPrices recPrices
+const PRODUCT_FIELDS: &str = "products { id cName Name brandName type subcategory strainType Options Image medicalPrices recPrices
       medicalSpecialPrices recSpecialPrices medicalOnly recOnly THCContent { unit range } CBDContent { unit range }
       measurements { netWeight { unit values } } POSMetaData { children { option quantity quantityAvailable } } updatedAt }
-    queryInfo { totalCount totalPages } } }";
+    queryInfo { totalCount totalPages }";
+/// The most menu pages Dutchie answers in one request, each under its own name in the query: 500 items in 0.73 s
+/// where one page of 100 takes 0.25 s. A sixth is refused with a 403, whether six pages of one store or one page of
+/// six stores (2026-11-22). `POTHOLE_DUTCHIE_PAGES` sets fewer (1 is a page a request, as before).
+const PAGES_AT_ONCE: u32 = 5;
 
-/// Every product a shopper sees on the store's menu, 100 at a time.
-pub async fn fetch_menu(net: &Net, store: &Value) -> Result<Vec<Value>, Error> {
+fn pages_at_once() -> u32 {
+    std::env::var("POTHOLE_DUTCHIE_PAGES").ok().and_then(|v| v.parse().ok()).unwrap_or(PAGES_AT_ONCE).clamp(1, PAGES_AT_ONCE)
+}
+
+/// The query for `n` pages of one menu: `p0` to `p{n-1}`, each with its own page number (`$page0`...).
+fn products_query(n: u32) -> String {
+    use std::fmt::Write;
+    let mut q = String::from("query FilteredProducts($productsFilter: productsFilterInput!, $perPage: Int");
+    for i in 0..n {
+        let _ = write!(q, ", $page{i}: Int");
+    }
+    q.push_str(") {");
+    for i in 0..n {
+        let _ = write!(q, "\n  p{i}: filteredProducts(filter: $productsFilter, page: $page{i}, perPage: $perPage) {{\n    {PRODUCT_FIELDS} }}");
+    }
+    q.push_str(" }");
+    q
+}
+
+/// Every product a shopper sees on the store's menu, 100 to a page and up to five pages a request. `expected` is the
+/// item count of the last read: the first request asks for the pages that many items fill, all five when it isn't
+/// known.
+pub async fn fetch_menu(net: &Net, store: &Value, expected: Option<u32>) -> Result<Vec<Value>, Error> {
     let mut items: Vec<Value> = Vec::new();
     let mut total = 0.0;
     let pricing = if truthy_at(store.get("recDispensary")) { "rec" } else { "med" };
-    for page in 0.. {
-        let filter = json!({
-            "dispensaryId": or_null(store.get("id")), "pricingType": pricing, "Status": "Active", "types": [],
-            "isKioskMenu": false, "removeProductsBelowOptionThresholds": true, "bypassOnlineThresholds": false,
-            // Sorted by name: the default order shifts between pages, so a store came back about 2% short.
-            "sortBy": "name", "sortDirection": 1,
+    let most = pages_at_once();
+    let mut ask = expected.map_or(most, |n| n.div_ceil(PAGE).clamp(1, most));
+    let mut next = 0;
+    loop {
+        let mut vars = json!({
+            "perPage": PAGE,
+            "productsFilter": {
+                "dispensaryId": or_null(store.get("id")), "pricingType": pricing, "Status": "Active", "types": [],
+                "isKioskMenu": false, "removeProductsBelowOptionThresholds": true, "bypassOnlineThresholds": false,
+                // Sorted by name: the default order shifts between pages, so a store came back about 2% short.
+                "sortBy": "name", "sortDirection": 1,
+            },
         });
-        let d = gql(net, PRODUCTS_QUERY, json!({ "page": page, "perPage": PAGE, "productsFilter": filter })).await?;
-        let fp = &d["filteredProducts"];
-        let batch = fp["products"].as_array().cloned().unwrap_or_default();
-        let empty = batch.is_empty();
-        items.extend(batch);
-        if let Some(t) = fp.pointer("/queryInfo/totalCount").filter(|v| !v.is_null()) {
-            total = number_of(Some(t));
+        for i in 0..ask {
+            vars[format!("page{i}")] = json!(next + i);
         }
-        let pages = fp.pointer("/queryInfo/totalPages").filter(|v| !v.is_null()).map_or(0.0, |v| number_of(Some(v)));
-        if empty || f64::from(page + 1) >= pages {
+        let d = gql(net, &products_query(ask), vars).await?;
+        let mut pages = 0.0;
+        let mut empty = false;
+        for i in 0..ask {
+            let fp = &d[format!("p{i}")];
+            let batch = fp["products"].as_array().cloned().unwrap_or_default();
+            empty |= batch.is_empty();
+            items.extend(batch);
+            if let Some(t) = fp.pointer("/queryInfo/totalCount").filter(|v| !v.is_null()) {
+                total = number_of(Some(t));
+            }
+            if let Some(p) = fp.pointer("/queryInfo/totalPages").filter(|v| !v.is_null()) {
+                pages = number_of(Some(p));
+            }
+        }
+        next += ask;
+        if empty || f64::from(next) >= pages {
             break;
         }
+        ask = ((pages - f64::from(next)) as u32).clamp(1, most);
     }
     let unique: std::collections::HashSet<String> = items.iter().map(|i| string_of(i.get("id"))).collect();
     // Dutchie's count runs a few percent over what it pages out (sold-out items, it seems): 704 of 732, 108 of 119.
@@ -606,7 +646,7 @@ pub async fn capture(net: &Net, b: &Bbox) -> Result<Value, Error> {
     for s in &stores {
         let id = string_of(s.get("id"));
         specials.insert(id.clone(), Value::Array(fetch_specials(net, s).await?));
-        match fetch_menu(net, s).await {
+        match fetch_menu(net, s, None).await {
             Ok(m) => {
                 menus.insert(id, Value::Array(m));
             }

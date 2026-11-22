@@ -319,15 +319,17 @@ async fn save_dutchie_store(
     let mut src = sources::dutchie::to_source_store(raw, specials.clone().unwrap_or_default());
     // An empty prefix keeps every saved special when they couldn't be read.
     src.keep_deals_prefix = Some(if specials.is_some() { None } else { Some(String::new()) });
-    let (store_id, higher) = {
+    let (store_id, higher, count) = {
         let mut w = store.write().map_err(|e| e.to_string())?;
         let id = save::upsert_linked(&mut w, &src, Source::Dutchie, args.known_area, link_to, t).map_err(|e| e.to_string())?;
         let higher = if args.no_menus { None } else { save::menu_from_higher(&w, id, Source::Dutchie, now()).map_err(|e| e.to_string())? };
+        // The last read's item count says how many pages the first request asks for.
+        let count = w.menu_hash(Source::Dutchie, &src.source_store_id).map_err(|e| e.to_string())?.map(|m| m.items).filter(|n| *n > 0);
         w.commit().map_err(|e| e.to_string())?;
-        (id, higher)
+        (id, higher, count)
     };
     let menu = if !args.no_menus && higher.is_none() {
-        Some(match sources::dutchie::fetch_menu(net, raw).await {
+        Some(match sources::dutchie::fetch_menu(net, raw, count).await {
             Ok(products) => MenuResult::Ok(products.iter().flat_map(|p| sources::dutchie::normalize_item(p, raw, Some(brands))).collect()),
             Err(e) => MenuResult::Failed(e.to_string()),
         })

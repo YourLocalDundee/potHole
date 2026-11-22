@@ -83,6 +83,8 @@ async fn main() {
         ["areas", dir] => list_areas(dir),
         ["due", dir] => due(dir),
         ["pass", dir] => pass(dir),
+        ["peek", url, pointers @ ..] => peek(url, pointers).await,
+        ["dutchie-try", bbox, skip, count] => dutchie_try(bbox, skip, count).await,
         ["dutchie-pace", bbox, per, paces @ ..] => dutchie_pace(bbox, per, paces).await,
         ["pace", source, dir, per, paces @ ..] => pace(source, dir, per, paces).await,
         ["drop-menus", source, dir] => drop_menus(source, dir),
@@ -807,7 +809,7 @@ async fn dutchie_pace(bbox: &str, per: &str, paces: &[&str]) {
         let t = std::time::Instant::now();
         let (mut ok, mut failed, mut items) = (0, Vec::new(), 0);
         for s in next.by_ref().take(per) {
-            match sources::dutchie::fetch_menu(&net, &s).await {
+            match sources::dutchie::fetch_menu(&net, &s, None).await {
                 Ok(p) => { ok += 1; items += p.len(); }
                 Err(e) => failed.push(e.to_string()),
             }
@@ -817,6 +819,65 @@ async fn dutchie_pace(bbox: &str, per: &str, paces: &[&str]) {
         for f in failed.iter().take(5) {
             println!("   {}", f.chars().take(160).collect::<String>());
         }
+    }
+}
+
+/// Reads COUNT Dutchie stores of a box (after SKIP) a page a request and five pages a request, and says whether the
+/// two menus are the same items and how long each took.
+async fn dutchie_try(bbox: &str, skip: &str, count: &str) {
+    let net = Net::new().expect("clients");
+    let n: Vec<f64> = bbox.split(',').map(|x| x.trim().parse().expect("bbox")).collect();
+    let b = sources::Bbox { min_lat: n[0], min_lon: n[1], max_lat: n[2], max_lon: n[3] };
+    let all = sources::dutchie::list_stores(&net, &b).await.expect("stores");
+    let (mut t1, mut t5, mut same, mut differ) = (0.0, 0.0, 0, 0);
+    for s in all.into_iter().skip(skip.parse().expect("skip")).take(count.parse().expect("count")) {
+        let mut got = Vec::new();
+        for pages in ["1", "5"] {
+            // SAFETY: one thread reads the variable, between requests.
+            unsafe { std::env::set_var("POTHOLE_DUTCHIE_PAGES", pages) };
+            let t = std::time::Instant::now();
+            let r = sources::dutchie::fetch_menu(&net, &s, None).await;
+            let secs = t.elapsed().as_secs_f64();
+            if pages == "1" { t1 += secs } else { t5 += secs }
+            got.push((r.map(|items| items.iter().map(|i| format!("{} {}", i["id"], i["recPrices"])).collect::<std::collections::BTreeSet<_>>()), secs));
+        }
+        let text = match (&got[0].0, &got[1].0) {
+            (Ok(a), Ok(b)) if a == b => { same += 1; format!("{} items, the same", a.len()) }
+            (Ok(a), Ok(b)) => { differ += 1; format!("{} and {} items, {} differ", a.len(), b.len(), a.symmetric_difference(b).count()) }
+            (a, b) => { differ += 1; format!("{:?} / {:?}", a.as_ref().err(), b.as_ref().err()) }
+        };
+        println!("{}: {text}; {:.1} s and {:.1} s", s["cName"].as_str().unwrap_or("?"), got[0].1, got[1].1);
+    }
+    println!("{same} the same, {differ} not; {t1:.0} s a page a request, {t5:.0} s five pages a request");
+}
+
+/// One GET of URL as a refresh makes it: the status, seconds, bytes, and the JSON values at POINTERS ("/meta/total").
+async fn peek(url: &str, pointers: &[&str]) {
+    let net = Net::new().expect("clients");
+    let t = std::time::Instant::now();
+    match net.get(url, Duration::from_millis(500)).await {
+        Ok(r) => {
+            println!("{} in {:.2} s, {} bytes", r.status, t.elapsed().as_secs_f64(), r.body.len());
+            match r.json() {
+                Ok(v) => {
+                    if pointers.is_empty() {
+                        println!("{}", v.to_string().chars().take(600).collect::<String>());
+                    }
+                    for p in pointers {
+                        let x = v.pointer(p);
+                        let text = match x {
+                            Some(serde_json::Value::Array(a)) => format!("array of {}", a.len()),
+                            Some(serde_json::Value::Object(o)) => format!("keys {}", o.keys().cloned().collect::<Vec<_>>().join(",")),
+                            Some(x) => x.to_string(),
+                            None => "-".into(),
+                        };
+                        println!("  {p}: {}", text.chars().take(400).collect::<String>());
+                    }
+                }
+                Err(_) => println!("{}", r.text().chars().filter(|c| !c.is_control()).take(300).collect::<String>()),
+            }
+        }
+        Err(e) => println!("error: {e}"),
     }
 }
 

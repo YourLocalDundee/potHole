@@ -14,8 +14,8 @@ use std::time::Duration;
 
 const PAGE_DELAY: Duration = Duration::from_millis(1000);
 const CONSUMER_API: &str = "https://consumer-api.leafly.com/api/dispensaries/v1";
-/// The API's largest page; 100 is refused.
-const MENU_PAGE: u64 = 50;
+/// The API's largest page: 60 is answered, 61 and up are refused (2026-11-22; 50 until then).
+const MENU_PAGE: u64 = 60;
 /// 3 s until 2026-11-18, then 1 s (Joseph) after 25 stores each at 3/2/1 s and a 120-store soak at 1 s
 /// (`pothole-cli pace`); 500 ms and 250 ms drew 429s on about a third of stores. 700 ms (2026-11-19) after 25 each at
 /// 900/800/700 ms and a 120-store soak at 700 ms (0.48 s an answer), none refused.
@@ -210,7 +210,7 @@ fn item_id(i: &Value) -> String {
     }))
 }
 
-/// Every item on the menu, 50 at a time.
+/// Every item on the menu, 60 at a time.
 pub async fn fetch_menu_items(net: &Net, slug: &str, expected: f64) -> Result<Vec<Value>, Error> {
     let mut items = Vec::new();
     let mut total = expected;
