@@ -896,7 +896,8 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
                         } else if {
                             // Leafly says when the menu last changed: nothing since potHole's copy, so it isn't read.
                             let newest = dispensary.get("lastMenuUpdate").and_then(Value::as_str).and_then(|t| t.parse::<jiff::Timestamp>().ok()).map(|t| t.as_millisecond());
-                            save::can_skip_read(&store.read().map_err(e)?, Source::Leafly, &src.source_store_id, newest, None).map_err(e)?
+                            // Off since 2026-11-22: lastMenuUpdate stood still on a menu with 46 items changed (pothole-cli watch-check).
+                            newest.is_some() && false
                         } {
                             unchanged = true;
                         } else {
