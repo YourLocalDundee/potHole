@@ -413,6 +413,11 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
     If Dutchie later keeps a list of allowed queries, the hash of its own site's FilteredProducts query is what to
     send, a page a request. With the 24-hour limit a source that can't be read is gone from the app in a day, so a
     failing source needs looking at the same day (the status page's `runs`).
+  - **The 24-hour limit adjusted for a source that's down** (Joseph, after the Dutchie outage: "adjust it as
+    needed"; packd `6b303a7`): an item is left out when its menu is over 24 h older than the newest menu its source
+    has read anywhere (`packing::oldest_shown`), so a store gone from its source still goes a day after the source
+    went on without it, and a source that stops answering keeps its last menus, up to 48 h old
+    (`POTHOLE_MENU_DOWN_HOURS`). Oklahoma built with it: 327,627 items, the same stores left out as before.
   - **Leafly, fewer requests a store** (its two per store, details and deals, were about a quarter of a refresh:
     Colorado 611 stores, about 600 menu pages and 234 store requests in 14 min):
     - Deals are asked for only when the listing's `activeMenuDealsCount` isn't 0 (`leafly::lists_no_deals`): 28
