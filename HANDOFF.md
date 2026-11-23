@@ -424,9 +424,17 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
       (two Weedmaps areas at once, or 6 stores at once), and one area alone runs at about 2.4; 400 ms caps all of
       them together at 2.5.
     - State files leave out an item whose menu hasn't been read in 24 h (`packing::max_menu_hours`,
-      `POTHOLE_MENU_MAX_HOURS`). **Deployed off** (`POTHOLE_MENU_MAX_HOURS=9999` on packd) until the first 12-hour
-      cycle has read every state; then `bash deploy/minime/deploy-rs.sh --packd-only --no-build 3ef60fc --env
-      POTHOLE_MENU_MAX_HOURS=24` (or the tag then running).
+      `POTHOLE_MENU_MAX_HOURS=24` on packd). Turned on 2026-11-23 06:50 UTC once the first cycle had read every
+      state (22:30 to 06:45 UTC, no refusal or failure in 14 half-hour checks): menus under a day old then Dutchie
+      3,158 of 3,240 away from phones and 60 of 61 near them, Weedmaps 3,674 of 3,870 and 213 of 222, Leafly 1,170
+      of 1,280 and 31 of 42. What it leaves out is only menus nothing reads any more: Oklahoma 348,172 to 328,223
+      items, every one of the 19,919 from a menu last read 11 to 33 days ago (Okie Wonderland's stores, gone from
+      Leafly and Weedmaps, and about 15 others; `pothole-cli stale-items ST DIR`).
+    - **Weedmaps at 3 requests a second** (2026-11-23): `pace weedmaps` 120 stores 6 at once at 333 ms: 575
+      requests in 200 s, none refused (2 stores gone, 404). Now `POTHOLE_WEEDMAPS_DELAY_MS=333` and
+      `POTHOLE_STORES_AT_ONCE=6` (Dutchie at 6 at once was 0.8 s a store, 40 stores, none refused; Leafly's 700 ms is
+      its limit either way). Engines both `3ef60fc`. Note: `deploy-rs.sh TAG --no-build` puts **both** containers
+      on TAG, so name the newest tag.
   - Still to try for speed without stale prices: the area's Weedmaps deals feed as a reason to read a store whole
     (it wouldn't catch plain price changes, so it needs the same watch test), and Weedmaps at 3 requests a second
     (a 120-store soak while no Weedmaps area runs).
@@ -2246,7 +2254,7 @@ random accuracy checks, refresh progress) and what's waiting on him.
 - **Release files** (`release/`): `potHole-0.4.9.apk` is current (map area kept until Edit, no area size cap, long searches; 2026-10-20) (also served at
   `https://pothole.minijoe.dev/downloads/potHole.apk`); older APKs and the 0.1.0 installer are still there.
   APKs are signed with `mobile/pothole-release.jks`.
-- **Android tools.** The SDK is at `C:\Android\sdk`. The emulator `pothole_test` (shut down) has app 0.2.1
+- **Android tools.** The SDK is at `D:\Dev\Android\sdk` (moved from C: Nov 22, 2026; `C:\Android` is a shortcut to it). The emulator `pothole_test` (shut down) has app 0.2.1
   with cleared data. Debug builds need `adb uninstall com.pothole.app` first, because their signing key differs.
 - **Not tried on a real phone yet,** only the emulator.
 - **VS Code** has the Claude Code extension (`anthropic.claude-code`). There's no Claude extension for
@@ -4332,8 +4340,8 @@ Code starts at milestone 1, and each milestone is done only when its check passe
 #### Milestones 2 and 3 (done 2026-10-24)
 
 - **Tools on the PC:** Rust 1.99.1 (rustup, MSVC) with the aarch64, armv7 and x86_64 Android targets, NDK r30
-  (`C:\Android\sdk\ndk\30.0.16248370`), SDK CMake 4.1.2, NASM, LLVM, cargo-ndk 4.1.2. In Git Bash:
-  `export PATH="$HOME/.cargo/bin:$PATH" ANDROID_NDK_HOME='C:\Android\sdk\ndk\30.0.16248370'`.
+  (`D:\Dev\Android\sdk\ndk\30.0.16248370`), SDK CMake 4.1.2, NASM, LLVM, cargo-ndk 4.1.2. In Git Bash:
+  `export PATH="/d/Dev/cargo/bin:$PATH" ANDROID_NDK_HOME='D:\Dev\Android\sdk\ndk\30.0.16248370'`.
 - **minime builds in a throwaway container** (nothing installed there): from the repo,
   `tar --exclude=./rs/target -czf - rs testdata/parity | ssh joe@10.10.10.10 'docker run --rm -i --cpus 2 -v pothole-rs-cargo:/usr/local/cargo/registry rust:1.99-slim sh -c "mkdir /w && tar xzf - -C /w && cd /w/rs && cargo test --workspace --release"'`.
 - **Milestone 2** (commit aa06cf5): `rs/` workspace with every crate and bin from the layout above. `model` has the

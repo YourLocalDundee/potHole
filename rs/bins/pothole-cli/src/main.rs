@@ -85,6 +85,7 @@ async fn main() {
         ["pass", dir] => pass(dir),
         ["peek", url, pointers @ ..] => peek(url, pointers).await,
         ["ages", dir] => ages(dir),
+        ["stale-items", st, dir] => stale_items(st, dir),
         ["watch-snap", source, dir, out, count] => watch(source, Some(dir), out, Some(count)).await,
         ["watch-check", source, out] => watch(source, None, out, None).await,
         ["dutchie-try", bbox, skip, count] => dutchie_try(bbox, skip, count).await,
@@ -996,6 +997,39 @@ fn ages(dir: &str) {
             println!("{}\t{where_}\t{n}\t{}", src.text(), rows[i].iter().map(|x| x.to_string()).collect::<Vec<_>>().join("\t"));
         }
     }
+}
+
+/// The items of a state the 24-hour rule leaves out (`packing::max_menu_hours`), by store and source: how many, and
+/// how old the store's listings of that source say its menu is, and how many listings it has from it.
+fn stale_items(st: &str, dir: &str) {
+    let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("store");
+    let r = store.read().expect("read");
+    let st = model::State::parse(st).expect("state");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let h = |t: i64| (now - t) as f64 / 3_600_000.0;
+    let mut rows = Vec::new();
+    for id in r.stores_in(st).expect("stores") {
+        let listings = r.sources_of(id).expect("sources");
+        let mut by: std::collections::BTreeMap<&str, (usize, usize)> = Default::default();
+        for (_, it) in r.items_of(id).expect("items") {
+            if it.removed_at.is_some() { continue }
+            let mine: Vec<&model::StoreSource> = listings.iter().map(|(_, l)| l).filter(|l| l.source == it.source).collect();
+            let listing = if mine.len() == 1 { mine[0].menu_fetched_at.map_or(i64::MIN, |t| t.0) } else { i64::MIN };
+            let e = by.entry(it.source.text()).or_default();
+            e.1 += 1;
+            if it.fetched_at.0.max(listing) < now - 24 * 3_600_000 { e.0 += 1 }
+        }
+        let name = r.store(id).ok().flatten().and_then(|s| r.text(s.name).ok().flatten()).unwrap_or_default();
+        for (src, (old, all)) in by {
+            if old == 0 { continue }
+            let ls: Vec<String> = listings.iter().filter(|(_, l)| l.source.text() == src)
+                .map(|(_, l)| format!("{} read {:.0} h ago", r.opt_text(l.menu_status).ok().flatten().unwrap_or_default(), l.menu_fetched_at.map_or(f64::NAN, |t| h(t.0)))).collect();
+            rows.push((old, format!("{old} of {all}\t{src}\t{name}\t{}", ls.join("; "))));
+        }
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    println!("{} items left out", rows.iter().map(|r| r.0).sum::<usize>());
+    for (_, line) in rows.iter().take(40) { println!("{line}"); }
 }
 
 /// Pace test for a source: PER random stores of it with a fresh menu read at each pace (ms between requests).
