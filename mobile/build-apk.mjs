@@ -3,14 +3,14 @@
 //   cd mobile && npm run apk
 //
 // Needs JDK 21 and the Android SDK (platform 36, build tools 36): set ANDROID_HOME, or it uses
-// C:\Android\sdk. The first run makes a signing key (pothole-release.jks + keystore.properties,
+// D:\Dev\Android\sdk. The first run makes a signing key (pothole-release.jks + keystore.properties,
 // both kept out of git). Keep them: an update to the app must be signed with the same key.
 import { execFileSync, execSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || "C:\\Android\\sdk";
+const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || "D:\\Dev\\Android\\sdk";
 if (!existsSync(sdk)) throw new Error(`Android SDK not found at ${sdk}. Set ANDROID_HOME.`);
 const env = { ...process.env, ANDROID_HOME: sdk, ANDROID_SDK_ROOT: sdk };
 const run = (cmd, cwd = ".") => execSync(cmd, { stdio: "inherit", cwd, env });

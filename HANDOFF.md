@@ -402,6 +402,26 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
     1 ms; A2 and A8 less. What format 8 would still buy is room on the phone: Oklahoma is 156.6 MB, of it about
     44 MB in 8-byte price and time columns that 4 bytes would hold, 11.4 MB of item addresses, 7.2 MB of product
     keys.
+- **2026-11-23: Dutchie now wants persisted queries; Leafly asks less. Engines `pothole-fetcherd:91da34d`.**
+  - **Dutchie refused every menu from about 17:40 UTC** (10 scheduled runs failed, "3 refusals (403 refused)"): the
+    answer is `{"errors":[{"message":"Anonymous catalog queries must be sent as persisted queries"}]}` for
+    `filteredProducts` and `filteredSpecials` sent bare (`filteredDispensaries` still answers). Not the address:
+    all four clients got it, and store lists worked. `dutchie::gql` now sends Apollo's persisted-query form, the
+    query with `extensions.persistedQuery {version: 1, sha256Hash}` (SHA-256 of the query text, `sha2`), and Dutchie
+    answers as before, five pages a request included (4 Tulsa stores read both ways the same; Missouri 163 stores
+    and Colorado 194 refreshed right after the deploy). `pothole-cli post URL JSON` shows a refusal's own words.
+    If Dutchie later keeps a list of allowed queries, the hash of its own site's FilteredProducts query is what to
+    send, a page a request. With the 24-hour limit a source that can't be read is gone from the app in a day, so a
+    failing source needs looking at the same day (the status page's `runs`).
+  - **Leafly, fewer requests a store** (its two per store, details and deals, were about a quarter of a refresh:
+    Colorado 611 stores, about 600 menu pages and 234 store requests in 14 min):
+    - Deals are asked for only when the listing's `activeMenuDealsCount` isn't 0 (`leafly::lists_no_deals`): 28
+      stores in Tulsa, Denver and Detroit, the 17 listed with 0 had none; counts over 0 run a few high.
+    - Details (license, website, `lastMenuUpdate` for the 30-day rule) every 72 h (`run::leafly_menu_page`, kept in
+      `meta` as `leafly_details:<id>`: when asked, the menu's last update), every time when that update is within 5
+      days of the 30-day line. The saved license and website stay when it isn't asked.
+    - 600 ms spacing drew 429s inside a minute (40 stores): 700 ms stays. No other menu address: `/menu_items/v2`
+      is a search of every store (1,987,884 items, 7.7 s an answer) and takes 60 at most too.
 - **2026-11-22 (evening): accurate first. Engines fetcherd `d5a8b94`, packd `3ef60fc`** (Joseph: "accurate matters
   more than speed"; a couple of hours or 6 hours old is fine, "longer than one full business day stale" is not).
   - **Change signals tested and dropped** (`pothole-cli watch-snap SOURCE DIR OUT N`, then `watch-check SOURCE OUT`
