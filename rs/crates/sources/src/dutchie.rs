@@ -40,8 +40,13 @@ const CHALLENGE_PAUSE: Duration = Duration::from_secs(60);
 /// The API's largest page.
 const PAGE: u32 = 100;
 
+/// Dutchie's answer to a query. Since 2026-11-23 (about 17:40 UTC) a menu or specials query sent bare is refused:
+/// 403, "Anonymous catalog queries must be sent as persisted queries". So each goes as Apollo's persisted-query form,
+/// the query with its SHA-256 beside it, which Dutchie answers as before.
 async fn gql(net: &Net, query: &str, variables: Value) -> Result<Value, Error> {
-    let body = json!({ "query": query, "variables": variables });
+    use sha2::Digest;
+    let hash: String = sha2::Sha256::digest(query.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let body = json!({ "query": query, "variables": variables, "extensions": { "persistedQuery": { "version": 1, "sha256Hash": hash } } });
     let mut res = net.post_json(GRAPHQL, &body, &[], delay()).await?;
     if res.status == 403 {
         // A challenge page: pause, then try once more.

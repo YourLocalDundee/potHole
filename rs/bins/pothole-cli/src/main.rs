@@ -85,6 +85,7 @@ async fn main() {
         ["pass", dir] => pass(dir),
         ["peek", url, pointers @ ..] => peek(url, pointers).await,
         ["ages", dir] => ages(dir),
+        ["post", url, body] => post_each(url, body).await,
         ["stale-items", st, dir] => stale_items(st, dir),
         ["watch-snap", source, dir, out, count] => watch(source, Some(dir), out, Some(count)).await,
         ["watch-check", source, out] => watch(source, None, out, None).await,
@@ -1569,6 +1570,23 @@ async fn get_each(url: &str) {
             Ok(r) => {
                 let head: String = r.text().chars().filter(|c| !c.is_control()).take(120).collect();
                 println!("{client:<8} {:>4}  {} bytes  {head}", r.status, r.body.len());
+            }
+            Err(e) => println!("{client:<8}    -  error: {e}"),
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+/// POSTs a JSON body to URL with each client and prints the status, some headers and the start of the answer.
+async fn post_each(url: &str, body: &str) {
+    let net = Net::new().expect("clients");
+    let v: serde_json::Value = serde_json::from_str(body).expect("a JSON body");
+    for client in Net::client_names() {
+        match net.probe(client, url, Body::Json(&v), &[]).await {
+            Ok(r) => {
+                let head: String = r.text().chars().filter(|c| !c.is_control()).take(400).collect();
+                println!("{client:<8} {:>4}  {} bytes  server {:?} cf-mitigated {:?} retry-after {:?}
+   {head}", r.status, r.body.len(), r.header("server"), r.header("cf-mitigated"), r.header("retry-after"));
             }
             Err(e) => println!("{client:<8}    -  error: {e}"),
         }
