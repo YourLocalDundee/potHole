@@ -987,6 +987,9 @@ fn ages(dir: &str) {
             let inside = matches!((l.lat, l.lon), (Some(a), Some(b)) if cells.contains(&store::demand_cell(a, b)));
             let b = edges.iter().position(|e| h < *e).unwrap_or(5);
             rows[usize::from(!inside)][b] += 1;
+            if inside && h > 48.0 {
+                println!("  old near a phone: {} {} {:.0} h, note {:?}", src.text(), r.opt_text(l.slug).ok().flatten().unwrap_or_default(), h, r.opt_text(l.menu_note).ok().flatten());
+            }
         }
         for (i, where_) in ["phones", "elsewhere"].iter().enumerate() {
             let n: usize = rows[i].iter().sum();

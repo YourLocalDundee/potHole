@@ -362,6 +362,12 @@ pub const REBUILD_UNUSED: f64 = 0.25;
 
 /// One state's file as of `now`, at refresh sequence `seq`. With `base` (the state's previous file), texts keep their
 /// string ids and products their group numbers, so a delta between the two files is only what changed.
+/// Hours since a menu was last read after which its items are left out of the state files: 24, or
+/// `POTHOLE_MENU_MAX_HOURS`. A menu is read every 12-hour refresh, so one missed refresh still shows it.
+pub fn max_menu_hours() -> f64 {
+    std::env::var("POTHOLE_MENU_MAX_HOURS").ok().and_then(|v| v.parse().ok()).filter(|h: &f64| *h > 0.0).unwrap_or(24.0)
+}
+
 pub fn build(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::ArchivedStateFile>) -> Result<StateFile> {
     let base = base.filter(|b| b.state == st.code() && b.version.to_native() == pack::FORMAT_VERSION);
     let (f, unused) = build_on(v, st, seq, now, base)?;
@@ -533,7 +539,11 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
         let store_city = v.opt_text(s.city)?;
         let item_start = f.items.id.len() as u32;
         let at = std::time::Instant::now();
-        let mut items: Vec<(Vec<u8>, model::Item)> = v.items_of(id)?.into_iter().filter(|(_, i)| i.removed_at.is_none()).collect();
+        // Not shown when its menu hasn't been read in `max_menu_hours` (a store gone from its source, a source that
+        // keeps failing): a price from yesterday that may be gone today does no one any good (Joseph, 2026-11-22).
+        let oldest = now.0 - (max_menu_hours() * 3_600_000.0) as i64;
+        let mut items: Vec<(Vec<u8>, model::Item)> =
+            v.items_of(id)?.into_iter().filter(|(_, i)| i.removed_at.is_none() && item_time(i) >= oldest).collect();
         items.sort_by_key(|(_, i)| i.id);
         spent[1] += since(at);
         for (key, mut it) in items {
@@ -889,7 +899,7 @@ mod tests {
                 infused: None, thc: None, thc_mg: None, thca: None, cbd: None, license: None,
                 product_key: Some(w.string(key).unwrap()), catalog_id: None, item_url: None, image_url: None, name_parts: None,
                 terpenes: None, deal_title: None, pack_count: None, source_updated_at: None, first_seen_at: None,
-                fetched_at: Time(0), removed_at: None,
+                fetched_at: Time(1_792_600_000_000), removed_at: None,
             };
             let k = w.put_item(&format!("item-{id}"), &item).unwrap();
             let price = model::Price {
