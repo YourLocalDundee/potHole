@@ -84,6 +84,7 @@ async fn main() {
         ["due", dir] => due(dir),
         ["pass", dir] => pass(dir),
         ["peek", url, pointers @ ..] => peek(url, pointers).await,
+        ["ages", dir] => ages(dir),
         ["watch-snap", source, dir, out, count] => watch(source, Some(dir), out, Some(count)).await,
         ["watch-check", source, out] => watch(source, None, out, None).await,
         ["dutchie-try", bbox, skip, count] => dutchie_try(bbox, skip, count).await,
@@ -963,6 +964,34 @@ async fn watch(source: &str, dir: Option<&str>, out: &str, count: Option<&str>) 
         std::fs::write(&list_file, kept.join("\n")).expect("write");
     } else {
         println!("{misses} missed, {caught} caught, {alarms} moved with nothing changed, {quiet} the same and still");
+    }
+}
+
+/// How old the menus shoppers see are: each source's fresh menus by hours since they were last read whole
+/// (`menu_fetched_at`), inside the cells phones checked in for and outside them.
+fn ages(dir: &str) {
+    let store = store::Store::open(std::path::Path::new(dir), if cfg!(windows) { 2 << 30 } else { 256 << 30 }).expect("store");
+    let r = store.read().expect("read");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let cells = r.demand_cells().unwrap_or_default();
+    let edges = [6.0, 12.0, 24.0, 48.0, 168.0, f64::MAX];
+    println!("source\twhere\tmenus\t<6h\t6-12h\t12-24h\t1-2d\t2-7d\t>7d");
+    for src in [model::Source::Dutchie, model::Source::Weedmaps, model::Source::Leafly] {
+        let mut rows = [[0usize; 6]; 2];
+        for (_, l) in r.listings_of(src).expect("listings") {
+            if r.opt_text(l.menu_status).expect("read").as_deref() != Some("fresh") {
+                continue;
+            }
+            let Some(t) = l.menu_fetched_at else { continue };
+            let h = (now - t.0) as f64 / 3_600_000.0;
+            let inside = matches!((l.lat, l.lon), (Some(a), Some(b)) if cells.contains(&store::demand_cell(a, b)));
+            let b = edges.iter().position(|e| h < *e).unwrap_or(5);
+            rows[usize::from(!inside)][b] += 1;
+        }
+        for (i, where_) in ["phones", "elsewhere"].iter().enumerate() {
+            let n: usize = rows[i].iter().sum();
+            println!("{}\t{where_}\t{n}\t{}", src.text(), rows[i].iter().map(|x| x.to_string()).collect::<Vec<_>>().join("\t"));
+        }
     }
 }
 

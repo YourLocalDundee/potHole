@@ -165,7 +165,9 @@ fn brands_now(v: &impl View) -> StoreResult<BrandFinder> {
 
 /// Hours a stable store's menu is left alone (HANDOFF.md C2, poll by volatility): after this many refreshes in a row
 /// found it the same, it's asked at most this often. Scheduled refreshes only; a search's own request asks every store.
-const STABLE_AFTER: [(u32, f64); 2] = [(30, 48.0), (10, 24.0)];
+/// None since 2026-11-22 (was 30 unchanged: 48 h, 10: 24 h): Joseph, a menu shown over a business day old does no one
+/// any good, and a stable menu still changes prices and deals.
+const STABLE_AFTER: [(u32, f64); 0] = [];
 
 fn stable_hours(unchanged: u32) -> f64 {
     STABLE_AFTER.iter().find(|(n, _)| unchanged >= *n).map_or(0.0, |(_, h)| *h)
@@ -1315,8 +1317,8 @@ mod tests {
     fn stable_windows() {
         assert_eq!(stable_hours(0), 0.0);
         assert_eq!(stable_hours(9), 0.0);
-        assert_eq!(stable_hours(10), 24.0);
-        assert_eq!(stable_hours(30), 48.0);
+        assert_eq!(stable_hours(10), 0.0);
+        assert_eq!(stable_hours(30), 0.0);
     }
 
     #[test]
