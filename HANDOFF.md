@@ -420,6 +420,8 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
     - Details (license, website, `lastMenuUpdate` for the 30-day rule) every 72 h (`run::leafly_menu_page`, kept in
       `meta` as `leafly_details:<id>`: when asked, the menu's last update), every time when that update is within 5
       days of the 30-day line. The saved license and website stay when it isn't asked.
+    - Measured on Colorado (611 stores, 36,300 items): about 14 min before (17:34 to 17:48 UTC), 13 min 8 s with
+      the deals rule alone, 11 min 26 s once the details were kept too (run 5923), no refusals.
     - 600 ms spacing drew 429s inside a minute (40 stores): 700 ms stays. No other menu address: `/menu_items/v2`
       is a search of every store (1,987,884 items, 7.7 s an answer) and takes 60 at most too.
 - **2026-11-22 (evening): accurate first. Engines fetcherd `d5a8b94`, packd `3ef60fc`** (Joseph: "accurate matters
