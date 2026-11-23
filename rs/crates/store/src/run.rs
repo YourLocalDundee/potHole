@@ -305,6 +305,46 @@ pub async fn dutchie(net: &Net, store: &Store, args: &Args) -> Result<Summary, S
     Ok(sum)
 }
 
+/// A store's Leafly details are asked for again after this long: its license and website seldom change, and the
+/// menu's last update is only used to leave out a menu Leafly hasn't seen updated in 30 days.
+const LEAFLY_DETAILS_HOURS: f64 = 72.0;
+/// Within this many days of that 30-day line the details are asked for every time, so the line is judged on today's
+/// answer.
+const LEAFLY_STALE_NEAR_DAYS: f64 = 5.0;
+
+/// What `fetch_menu_page` gives, with fewer requests (each store's two were a quarter of a Leafly refresh,
+/// 2026-11-23): the deals only when the listing doesn't say the store has none, and the details only every
+/// `LEAFLY_DETAILS_HOURS` (kept in `meta` as `leafly_details:<id>`: when asked, and the menu's last update). Returns
+/// the details (empty when not asked: the saved license and website stay), the deals, and the days since the menu's
+/// last update.
+async fn leafly_menu_page(net: &Net, store: &Store, listing: &serde_json::Value, sid: &str, slug: &str) -> Result<(serde_json::Value, Vec<serde_json::Value>, Option<f64>), sources::Error> {
+    let key = format!("leafly_details:{sid}");
+    let t = now().0;
+    let kept = store.read().ok().and_then(|r| r.meta_text(&key).ok().flatten()).and_then(|text| {
+        let (asked, updated) = text.split_once(',')?;
+        Some((asked.parse::<i64>().ok()?, updated.parse::<i64>().ok()))
+    });
+    let days = |ms: i64| (t - ms) as f64 / 86_400_000.0;
+    let reuse = kept.filter(|(asked, updated)| {
+        days(*asked) * 24.0 < LEAFLY_DETAILS_HOURS && updated.is_some_and(|u| days(u) < sources::leafly::STALE_MENU_DAYS - LEAFLY_STALE_NEAR_DAYS)
+    });
+    let (dispensary, age) = match reuse {
+        Some((_, updated)) => (serde_json::json!({}), updated.map(days)),
+        None => {
+            let d = sources::leafly::fetch_details(net, slug).await?;
+            let updated = d.get("lastMenuUpdate").and_then(serde_json::Value::as_str).and_then(|x| x.parse::<jiff::Timestamp>().ok()).map(|x| x.as_millisecond());
+            if let Ok(mut w) = store.write() {
+                let _ = w.put_meta_text(&key, &format!("{t},{}", updated.map_or(String::new(), |u| u.to_string())));
+                let _ = w.commit();
+            }
+            let age = sources::leafly::menu_age_days(&d, t);
+            (d, age)
+        }
+    };
+    let deals = if sources::leafly::lists_no_deals(listing) { Vec::new() } else { sources::leafly::fetch_deals(net, slug).await? };
+    Ok((dispensary, deals, age))
+}
+
 /// One Dutchie store, as `saveDutchieStore`: its specials (the saved ones kept when they can't be read), its listing,
 /// then its menu.
 async fn save_dutchie_store(
@@ -881,28 +921,22 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
             // a higher source, and a menu Leafly hasn't seen updated in 30 days is skipped (and an old copy taken down).
             let mut menu = None;
             let mut skip: Option<(String, String)> = None;
-            let mut unchanged = false;
+            let unchanged = false;
             let slug = normalize::js::string_of(Some(&src.slug));
             if !args.no_menus && src.has_menu == Some(true) {
-                match sources::leafly::fetch_menu_page(net, &slug).await {
-                    Ok((dispensary, deals)) => {
+                match leafly_menu_page(net, store, s, &src.source_store_id, &slug).await {
+                    Ok((dispensary, deals, age)) => {
                         let t = now();
                         src = sources::leafly::with_menu_page(src, &dispensary, &deals, t.0, year(t));
-                        let age = sources::leafly::menu_age_days(&dispensary, t.0);
                         let higher = save::menu_from_higher(&store.read().map_err(e)?, store_id, Source::Leafly, now()).map_err(e)?;
                         if let Some(h) = higher {
                             skip = Some(("elsewhere".into(), format!("menu taken from {}", save::source_name(h))));
                         } else if age.is_some_and(|a| a > sources::leafly::STALE_MENU_DAYS) {
                             let updated: String = normalize::js::string_of(dispensary.get("lastMenuUpdate")).chars().take(10).collect();
                             skip = Some(("stale".into(), format!("Leafly menu last updated {updated}")));
-                        } else if {
-                            // Leafly says when the menu last changed: nothing since potHole's copy, so it isn't read.
-                            let newest = dispensary.get("lastMenuUpdate").and_then(Value::as_str).and_then(|t| t.parse::<jiff::Timestamp>().ok()).map(|t| t.as_millisecond());
-                            // Off since 2026-11-22: lastMenuUpdate stood still on a menu with 46 items changed (pothole-cli watch-check).
-                            newest.is_some() && false
-                        } {
-                            unchanged = true;
                         } else {
+                            // Read whole every time: Leafly's lastMenuUpdate stood still on a menu with 46 items changed
+                            // (2026-11-22, `pothole-cli watch-check`), so it can't stand for a read.
                             menu = Some(match sources::leafly::fetch_menu_items(net, &slug, 0.0).await {
                                 Ok(raw) => MenuResult::Ok(raw.iter().map(|i| sources::leafly::normalize_item(i, &slug, brands.as_deref())).collect()),
                                 Err(err) => MenuResult::Failed(err.to_string()),

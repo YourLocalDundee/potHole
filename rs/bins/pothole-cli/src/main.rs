@@ -862,7 +862,10 @@ async fn peek(url: &str, pointers: &[&str]) {
     match net.get(url, Duration::from_millis(500)).await {
         Ok(r) => {
             println!("{} in {:.2} s, {} bytes", r.status, t.elapsed().as_secs_f64(), r.body.len());
-            match r.json() {
+            // A page's own data (`__NEXT_DATA__`) when the answer is a page, not JSON.
+            let page = r.text();
+            let inner = page.split_once("<script id=\"__NEXT_DATA__\" type=\"application/json\">").and_then(|(_, rest)| rest.split_once("</script>")).and_then(|(j, _)| serde_json::from_str::<serde_json::Value>(j).ok());
+            match r.json().or_else(|e| inner.ok_or(e)) {
                 Ok(v) => {
                     if pointers.is_empty() {
                         println!("{}", v.to_string().chars().take(600).collect::<String>());

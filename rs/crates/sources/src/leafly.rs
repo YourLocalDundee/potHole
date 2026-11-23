@@ -183,8 +183,8 @@ pub fn to_source_store(s: &Value, now_ms: i64, year: i64) -> SourceStore {
     }
 }
 
-/// What the store's menu page shows: store details (last menu update, license, website) and its deals.
-pub async fn fetch_menu_page(net: &Net, slug: &str) -> Result<(Value, Vec<Value>), Error> {
+/// The store's details: when Leafly last saw its menu updated, its license and website.
+pub async fn fetch_details(net: &Net, slug: &str) -> Result<Value, Error> {
     let d = get(net, &format!("{CONSUMER_API}/{slug}"), menu_delay()).await?.json().map_err(|e| Error(e.to_string()))?;
     let dispensary = match d.get("data").filter(|v| !v.is_null()) {
         Some(x) => x.clone(),
@@ -193,8 +193,26 @@ pub async fn fetch_menu_page(net: &Net, slug: &str) -> Result<(Value, Vec<Value>
     if !dispensary.as_object().is_some_and(|o| o.contains_key("hasMenuItems")) {
         return Err(Error(format!("{slug}: no store details from Leafly")));
     }
+    Ok(dispensary)
+}
+
+/// The store's deals, as its menu page lists them.
+pub async fn fetch_deals(net: &Net, slug: &str) -> Result<Vec<Value>, Error> {
     let deals = get(net, &format!("{CONSUMER_API}/{slug}/deals"), menu_delay()).await?.json().map_err(|e| Error(e.to_string()))?;
-    Ok((dispensary, deals.get("data").and_then(Value::as_array).cloned().unwrap_or_default()))
+    Ok(deals.get("data").and_then(Value::as_array).cloned().unwrap_or_default())
+}
+
+/// Whether the listing (a city page's store) says the store has no deals on its menu page: `activeMenuDealsCount` is
+/// 0. Then the deals aren't asked for: of 28 stores in Tulsa, Denver and Detroit, every one listed with 0 had none
+/// (2026-11-23). A listing without the count says nothing.
+pub fn lists_no_deals(listing: &Value) -> bool {
+    listing.get("activeMenuDealsCount").and_then(Value::as_f64) == Some(0.0)
+}
+
+/// What the store's menu page shows: store details (last menu update, license, website) and its deals.
+pub async fn fetch_menu_page(net: &Net, slug: &str) -> Result<(Value, Vec<Value>), Error> {
+    let dispensary = fetch_details(net, slug).await?;
+    Ok((dispensary, fetch_deals(net, slug).await?))
 }
 
 /// Days since Leafly last saw the menu updated; None when it doesn't say.
