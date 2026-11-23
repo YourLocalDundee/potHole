@@ -362,10 +362,25 @@ pub const REBUILD_UNUSED: f64 = 0.25;
 
 /// One state's file as of `now`, at refresh sequence `seq`. With `base` (the state's previous file), texts keep their
 /// string ids and products their group numbers, so a delta between the two files is only what changed.
-/// Hours since a menu was last read after which its items are left out of the state files: 24, or
-/// `POTHOLE_MENU_MAX_HOURS`. A menu is read every 12-hour refresh, so one missed refresh still shows it.
+/// Hours a menu can go unread, while its source goes on reading others, before its items are left out of the state
+/// files: 24, or `POTHOLE_MENU_MAX_HOURS`. A menu is read every 12-hour refresh, so one missed refresh still shows it.
 pub fn max_menu_hours() -> f64 {
     std::env::var("POTHOLE_MENU_MAX_HOURS").ok().and_then(|v| v.parse().ok()).filter(|h: &f64| *h > 0.0).unwrap_or(24.0)
+}
+
+/// Hours a menu stays whatever its source is doing: 48, or `POTHOLE_MENU_DOWN_HOURS`. A source that stops answering
+/// (Dutchie, 2026-11-23, for 90 minutes) keeps the menus it last read this long, time to put it right, instead of
+/// every one of them going at 24 hours.
+pub fn down_menu_hours() -> f64 {
+    std::env::var("POTHOLE_MENU_DOWN_HOURS").ok().and_then(|v| v.parse().ok()).filter(|h: &f64| *h > 0.0).unwrap_or(48.0).max(max_menu_hours())
+}
+
+/// The oldest menu time shown for a source that last read a menu (any store's) at `newest`: `max_hours` before that,
+/// so a store the source stopped reading goes a day after the source went on without it, and never more than
+/// `down_hours` before `now`.
+fn oldest_shown(newest: Option<i64>, now: i64, max_hours: f64, down_hours: f64) -> i64 {
+    let h = |hours: f64| (hours * 3_600_000.0) as i64;
+    (newest.unwrap_or(now).min(now) - h(max_hours)).max(now - h(down_hours))
 }
 
 pub fn build(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::ArchivedStateFile>) -> Result<StateFile> {
@@ -394,6 +409,12 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
     let since = |t: std::time::Instant| t.elapsed().as_secs_f64();
     let table = base.map_or_else(StringTable::default, |b| StringTable::from_previous(&b.strings));
     let mut t = Texts { v, table, seen: HashMap::new() };
+    // Each source's oldest menu time shown (`oldest_shown`), from when it last read any menu anywhere.
+    let mut oldest_by_source: Vec<(Source, i64)> = Vec::new();
+    for source in Source::ALL {
+        let newest = v.listings_of(*source)?.iter().filter_map(|(_, l)| l.menu_fetched_at).map(|x| x.0).max();
+        oldest_by_source.push((*source, oldest_shown(newest, now.0, max_menu_hours(), down_menu_hours())));
+    }
     let mut words = base.map_or_else(StringTable::default, |b| StringTable::from_previous(&b.text.words));
     let mut index: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
     // For the Reports screen: prices per gram at the median sizes by place, type and weight; and recreational eighths
@@ -539,11 +560,11 @@ fn build_on(v: &impl View, st: State, seq: u64, now: Time, base: Option<&pack::A
         let store_city = v.opt_text(s.city)?;
         let item_start = f.items.id.len() as u32;
         let at = std::time::Instant::now();
-        // Not shown when its menu hasn't been read in `max_menu_hours` (a store gone from its source, a source that
-        // keeps failing): a price from yesterday that may be gone today does no one any good (Joseph, 2026-11-22).
-        let oldest = now.0 - (max_menu_hours() * 3_600_000.0) as i64;
+        // Not shown when its source has gone on reading menus for `max_menu_hours` without this one (a store gone from
+        // its source): a price from yesterday that may be gone today does no one any good (Joseph, 2026-11-22).
+        let oldest = |src: Source| oldest_by_source.iter().find(|(x, _)| *x == src).map_or(i64::MIN, |e| e.1);
         let mut items: Vec<(Vec<u8>, model::Item)> =
-            v.items_of(id)?.into_iter().filter(|(_, i)| i.removed_at.is_none() && item_time(i) >= oldest).collect();
+            v.items_of(id)?.into_iter().filter(|(_, i)| i.removed_at.is_none() && item_time(i) >= oldest(i.source)).collect();
         items.sort_by_key(|(_, i)| i.id);
         spent[1] += since(at);
         for (key, mut it) in items {
@@ -881,6 +902,19 @@ mod tests {
 
     /// Two stores carrying the same 3.5 g flower under keys "a" and "b": their own groups, then one group once a is
     /// merged into b, then their own again once the merge is undone.
+    #[test]
+    fn oldest_menu_shown() {
+        const H: i64 = 3_600_000;
+        let now = 1000 * H;
+        // A source reading now: a day.
+        assert_eq!(oldest_shown(Some(now - H), now, 24.0, 48.0), now - 25 * H);
+        // A source that stopped 10 hours ago keeps what it read in the day before that.
+        assert_eq!(oldest_shown(Some(now - 10 * H), now, 24.0, 48.0), now - 34 * H);
+        // Never more than two days, however long it's been down, or with no menu read at all.
+        assert_eq!(oldest_shown(Some(now - 100 * H), now, 24.0, 48.0), now - 48 * H);
+        assert_eq!(oldest_shown(None, now, 24.0, 48.0), now - 24 * H);
+    }
+
     #[test]
     fn merged_products_share_a_group() {
         let dir = tempfile::tempdir().unwrap();
