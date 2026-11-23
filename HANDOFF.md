@@ -402,6 +402,34 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
     1 ms; A2 and A8 less. What format 8 would still buy is room on the phone: Oklahoma is 156.6 MB, of it about
     44 MB in 8-byte price and time columns that 4 bytes would hold, 11.4 MB of item addresses, 7.2 MB of product
     keys.
+- **2026-11-22 (evening): accurate first. Engines fetcherd `d5a8b94`, packd `3ef60fc`** (Joseph: "accurate matters
+  more than speed"; a couple of hours or 6 hours old is fine, "longer than one full business day stale" is not).
+  - **Change signals tested and dropped** (`pothole-cli watch-snap SOURCE DIR OUT N`, then `watch-check SOURCE OUT`
+    90 minutes later: whole menus as a shopper sees them, and whether the signal moved). Weedmaps' menu
+    `meta.updated_at` stood still on 10 of 19 menus that changed (39 stores); Leafly's `lastMenuUpdate` on 1 of 16
+    (46 items changed at greenwavemd; it moved on 5 menus with nothing changed). Item `updated_at` doesn't move on a
+    price or deal change (the run before). So neither source can say a menu is the same: **Weedmaps' and Leafly's
+    "not read" skips are off** (`run.rs`; `menu_changes` and `can_skip_read` are no longer called by refreshes).
+  - **Ages measured** (`pothole-cli ages DIR`: fresh menus by hours since read whole, near phones and elsewhere).
+    Before: near phones Dutchie 59 of 61 under 12 h, Weedmaps 213 of 222, Leafly 30 of 42; elsewhere nearly every
+    menu 1 to 7 days old (Weedmaps and Leafly waited 14 days outside phones' cells, Dutchie 48 h, stable menus 24 to
+    48 h). 20 menus near phones were 6 to 34 days old: stores gone from Weedmaps or Leafly (okie-wonderland-*, 404),
+    whose last menu stayed "fresh" because nothing read them again.
+  - **Now:**
+    - Every store is read at every 12-hour refresh: `POTHOLE_OUTSIDE_HOURS=dutchie=11,weedmaps=11,leafly=11`, and
+      `run::STABLE_AFTER` is empty. States no phone uses run as background areas (one a source at a time, load
+      gated) every 12 h instead of weekly. A pass of the country is about 1 h of Dutchie, 2 to 3 h of Weedmaps and
+      3 h of Leafly, so twice a day fits.
+    - Weedmaps spacing 400 ms (`POTHOLE_WEEDMAPS_DELAY_MS=400`): its refusals came at about 4 requests a second
+      (two Weedmaps areas at once, or 6 stores at once), and one area alone runs at about 2.4; 400 ms caps all of
+      them together at 2.5.
+    - State files leave out an item whose menu hasn't been read in 24 h (`packing::max_menu_hours`,
+      `POTHOLE_MENU_MAX_HOURS`). **Deployed off** (`POTHOLE_MENU_MAX_HOURS=9999` on packd) until the first 12-hour
+      cycle has read every state; then `bash deploy/minime/deploy-rs.sh --packd-only --no-build 3ef60fc --env
+      POTHOLE_MENU_MAX_HOURS=24` (or the tag then running).
+  - Still to try for speed without stale prices: the area's Weedmaps deals feed as a reason to read a store whole
+    (it wouldn't catch plain price changes, so it needs the same watch test), and Weedmaps at 3 requests a second
+    (a 120-store soak while no Weedmaps area runs).
 - **2026-11-22 (later): more items a request. Engines `pothole-fetcherd:5ca6592`** (Joseph: the page limits have "to be
   worked around ... whether it's how we organize it how we call it how we search it"). This replaces "the sources are
   at their limits" in the entry below.
