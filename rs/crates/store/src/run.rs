@@ -899,7 +899,9 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
     let reads: Vec<_> = keep
         .iter()
         .enumerate()
-        .map(|(n, s)| async move {
+        // Each store on one of Leafly's lanes (`Net::on_lane`); with one lane this changes nothing.
+        .map(|(n, s)| {
+            net.on_lane("https://leafly.com/", async move {
             let mut out = Summary::default();
             net.check_open("https://leafly.com/").map_err(|e| e.to_string())?;
             let t = now();
@@ -983,6 +985,7 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
                 }
             }
             Ok::<Summary, String>(out)
+            })
         })
         .collect();
     let mut each_store = futures_util::stream::iter(reads).buffered(stores_at_once());
@@ -990,6 +993,9 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
         sum.absorb(one?);
     }
     drop(each_store);
+    for line in net.lane_report() {
+        sum.say(line);
+    }
     if !sum.failures.is_empty() && sum.stores_ok == 0 {
         return Err(sum.failures[0].1.clone());
     }

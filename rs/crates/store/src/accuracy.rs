@@ -414,7 +414,13 @@ pub async fn pace_test(net: &Net, store: &Store, source: Source, per: usize, pac
         let retried_before = net.retried();
         let (mut ok, mut failed, mut items) = (0usize, Vec::new(), 0usize);
         let batch: Vec<_> = next.by_ref().take(per).collect();
-        let reads: Vec<_> = batch.iter().map(|(_, raw, slug)| async move { (slug, fresh_menu(net, source, slug, raw).await) }).collect();
+        // Each store on one lane of its site, as a refresh reads it (only Leafly can have two).
+        let site = match source {
+            Source::Leafly => "https://leafly.com/",
+            Source::Weedmaps => "https://weedmaps.com/",
+            _ => "https://dutchie.com/",
+        };
+        let reads: Vec<_> = batch.iter().map(|(_, raw, slug)| async move { (slug, net.on_lane(site, fresh_menu(net, source, slug, raw)).await) }).collect();
         let at_once = crate::run::stores_at_once();
         let mut each = futures_util::stream::iter(reads).buffered(at_once);
         while let Some((slug, got)) = each.next().await {
@@ -437,6 +443,9 @@ pub async fn pace_test(net: &Net, store: &Store, source: Source, per: usize, pac
         ));
         for f in failed.iter().take(5) {
             log(&format!("   {}", f.chars().take(200).collect::<String>()));
+        }
+        for line in net.lane_report() {
+            log(&format!("   {line}"));
         }
     }
     Ok(())
