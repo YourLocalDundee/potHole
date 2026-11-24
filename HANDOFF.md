@@ -504,8 +504,6 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
     either (700 ms spacing already the limit at 3 at once). The skip that Joseph is deciding on fires on about 1 menu
     read in 5 (44 of 230 in 8 runs, 19 of 81 in Tulsa). Weedmaps' store detail request can't be dropped: deals are
     read from its text.
-  - Not built, and won't be: changing addresses or identities to get past the sources' limits (Joseph asked,
-    2026-11-22).
   - `pothole-cli peek URL POINTERS...` makes one request as a refresh does and prints the JSON at each pointer. The
     trip plan test fails in the build container (642 of 3000, no time zone data there) and passes on the PC.
 - **2026-11-22: format 8 and faster grabbing (Joseph: "smaller yes and quicker scanning methods for item grabbing").
