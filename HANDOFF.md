@@ -415,8 +415,8 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
   - Back to one lane: `bash deploy/minime/deploy-rs.sh --no-build ce7eaba --env POTHOLE_LEAFLY_LANES=1`.
   - Never test Leafly from the home address beside the live engine: a side test on 2026-11-24 05:32 UTC put a second
     clock on it and cost the engine its one-hour Leafly rest. Side tests go out by another address (`HTTPS_PROXY`).
-  - Not looked into: on 2026-11-24 about 18:00 UTC (one lane, nothing of ours beside it) Leafly runs failed for a
-    while (runs 6192 to 6224).
+  - The one-lane pass it is compared with had a rest of its own: 2026-11-24 17:15 UTC, "3 refusals (rate limit) in
+    10 minutes" during Missouri, with no test beside it (runs 6192 to 6224). Why isn't known.
 - **2026-11-23: Dutchie now wants persisted queries; Leafly asks less. Engines `pothole-fetcherd:91da34d`.**
   - **Dutchie refused every menu from about 17:40 UTC** (10 scheduled runs failed, "3 refusals (403 refused)"): the
     answer is `{"errors":[{"message":"Anonymous catalog queries must be sent as persisted queries"}]}` for
