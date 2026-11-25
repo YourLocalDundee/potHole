@@ -402,6 +402,21 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
     1 ms; A2 and A8 less. What format 8 would still buy is room on the phone: Oklahoma is 156.6 MB, of it about
     44 MB in 8-byte price and time columns that 4 bytes would hold, 11.4 MB of item addresses, 7.2 MB of product
     keys.
+- **2026-11-24: Leafly on two lanes. Engines `pothole-fetcherd:ce7eaba`** (Joseph: two identities to speed the
+  scans up; no rented server). Plan, tests and safety check: `LEAFLY-TWO-LANES.md`.
+  - Lane 1 is the home address as before; lane 2 goes out by the proxy gluetun (the media stack's ProtonVPN) already
+    runs on minime: `POTHOLE_LEAFLY_LANES=2`, `POTHOLE_LANE2_VIA=http://127.0.0.1:8888`. Each lane keeps its own
+    700 ms clock, slowdown and rests; a store is read on one lane; a refusal is never moved to the other lane.
+  - **Whole nation, 2026-11-25 03:16 to 05:41 UTC** (every Leafly area asked for with `pothole-cli request`):
+    40 areas, 10,427 stores, 957,015 items in **132 min of Leafly reading**, no refusal on either lane, no failed
+    store, 5 network errors all asked again. Lane 1 9,776 answers, lane 2 9,034 (2.4 requests a second; one lane's
+    ceiling is 1.4). The last one-lane pass (2026-11-24): 980,157 items in 289 min. **7,247 items a minute against
+    3,387.**
+  - Back to one lane: `bash deploy/minime/deploy-rs.sh --no-build ce7eaba --env POTHOLE_LEAFLY_LANES=1`.
+  - Never test Leafly from the home address beside the live engine: a side test on 2026-11-24 05:32 UTC put a second
+    clock on it and cost the engine its one-hour Leafly rest. Side tests go out by another address (`HTTPS_PROXY`).
+  - Not looked into: on 2026-11-24 about 18:00 UTC (one lane, nothing of ours beside it) Leafly runs failed for a
+    while (runs 6192 to 6224).
 - **2026-11-23: Dutchie now wants persisted queries; Leafly asks less. Engines `pothole-fetcherd:91da34d`.**
   - **Dutchie refused every menu from about 17:40 UTC** (10 scheduled runs failed, "3 refusals (403 refused)"): the
     answer is `{"errors":[{"message":"Anonymous catalog queries must be sent as persisted queries"}]}` for

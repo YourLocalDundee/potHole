@@ -5,15 +5,18 @@ on either lane can never take the fetcher (or anything a phone depends on) down 
 
 ## Where it stands
 
-- **Built and tested on the PC, switched off, not deployed, not committed.** The live engines on minime are untouched.
-  With `POTHOLE_LEAFLY_LANES` unset (or 1) the code reads Leafly over one lane exactly as before.
+- **Built, committed (`688a691`) and deployed.** With `POTHOLE_LEAFLY_LANES` unset (or 1) the code reads Leafly over
+  one lane exactly as before.
 - **Measured (section 1): a second lane from minime's own address doesn't work.** Leafly counts the address. Lane 2
   needs an address of its own.
 - **Found 2026-11-24: minime already has a second address, the ProtonVPN one.** gluetun (the media stack's VPN
   container) runs an HTTP proxy on `127.0.0.1:8888`. Leafly read 40 and then 120 stores through it at 700 ms with no
   refusal, while the live run went on from the home address with none either. So lane 2 =
   `POTHOLE_LANE2_VIA=http://127.0.0.1:8888`: no rented server, nothing changed on the router, on minime or in the
-  media stack. Not yet run on the live engine (section 5).
+  media stack.
+- **Live since 2026-11-24 22:02 UTC (`pothole-fetcherd:ce7eaba`), whole nation read on two lanes 2026-11-25
+  03:16 to 05:41 UTC:** 40 areas, 10,427 stores, 957,015 items in 132 min of Leafly reading; no refusal on either
+  lane, no failed store. One lane the day before: 980,157 items in 289 min. 7,247 items a minute against 3,387.
 - **IPv6 on the home line was tried on paper and dropped after a safety check (2026-11-23, section 7).** It would
   put minime's and the PC's open services one router setting away from the internet and would let devices skip
   Pi-hole. Nothing was changed on the router or on minime. The code keeps the option (`POTHOLE_LANE2_VIA=ipv6`), unused.
@@ -109,15 +112,31 @@ Weedmaps and one-lane Leafly behave as they did.
 - `fetcherd` and `pothole-cli` compile with the change; clippy shows nothing new in `net`.
 - Not yet done: a run of two real lanes against Leafly (needs the second address), and the 120-store soak.
 
-## 5. What's left
+## 5. The live test, and what's left
 
-1. **Joseph's yes**, because it recreates the two potHole containers (a deploy) and needs a commit.
-2. The phone app links the same network code. Compile-checked for Android (arm64, `cargo ndk check -p ffi`) with
-   the change on 2026-11-24: passes. A full app build is only needed when the next app version is made. Note:
-   `rs/android/build.sh` still defaults to the SDK's old place (`C:\Android\sdk`); it is at `D:\Dev\Android\sdk`.
-3. Commit, deploy with `--env POTHOLE_LEAFLY_LANES=2 --env POTHOLE_LANE2_VIA=http://127.0.0.1:8888`, and watch one
-   full Leafly pass: the run's lane lines (answers, refused, network errors a lane) are the real test C. Any refusal
-   on lane 2: `--no-build TAG --env POTHOLE_LEAFLY_LANES=1` puts it back.
+**Test C, in the live engine (2026-11-25 03:16 to 05:41 UTC).** Every Leafly area was asked for at once
+(`pothole-cli request ID /data/lmdb`), so the whole nation was read state by state on two lanes:
+
+| | One lane (pass of 2026-11-24) | Two lanes |
+|---|---|---|
+| Leafly reading time | 289 min | **132 min** |
+| Stores / items | 10,567 / 980,157 | 10,427 / 957,015 |
+| Items a minute | 3,387 | **7,247** |
+| Refusals | (a rest in the middle of the pass) | **0 on lane 1, 0 on lane 2** |
+| Failed stores | 0 | 0 |
+| Answers | | lane 1 9,776, lane 2 9,034 (2.4 a second; one lane's ceiling is 1.4, two lanes' 2.8) |
+
+Largest states on two lanes: California 54 min (1,021 stores, 193,034 items), Oregon 29, Missouri 28, Washington 25,
+Illinois 23, New York 22, Arizona 20, Oklahoma 20. West Virginia (29 stores, no Leafly menus) wasn't asked for and
+runs on its schedule.
+
+Left:
+- The gap between 2.4 and 2.8 requests a second. Lane 2 gets about 48% of the answers: requests made outside a
+  store's read (a state's store-list pages) all go by lane 1, and a tie between lanes goes to lane 1. Not changed.
+- The phone app links the same network code. Compile-checked for Android (arm64, `cargo ndk check -p ffi`) with the
+  change on 2026-11-24: passes. Note: `rs/android/build.sh` still defaults to the SDK's old place (`C:\Android\sdk`);
+  it is at `D:\Dev\Android\sdk`.
+- Back to one lane at any time: `bash deploy/minime/deploy-rs.sh --no-build ce7eaba --env POTHOLE_LEAFLY_LANES=1`.
 
 Things to know about a VPN lane:
 - The exit address is shared with other ProtonVPN users and changes when gluetun reconnects. If someone else gets
