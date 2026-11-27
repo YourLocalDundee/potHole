@@ -1,0 +1,18 @@
+[package]
+name = "webd"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+model.workspace = true
+pack.workspace = true
+search.workspace = true
+ffi = { path = "../../crates/ffi" }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+zstd = "0.13"
+memmap2 = "0.9"
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"

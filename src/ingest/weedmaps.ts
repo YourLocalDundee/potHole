@@ -12,7 +12,7 @@ import {
 
 const API = "https://api-g.weedmaps.com/discovery/v1";
 const LISTING_PAGE = 100; // API maximum is larger, 100 keeps responses small
-const MENU_PAGE = 150; // API maximum
+const MENU_PAGE = 99; // API maximum since 2026-11-25 (100 or more is refused with 406; was 150)
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Raw = any;

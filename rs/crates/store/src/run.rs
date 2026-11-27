@@ -988,9 +988,18 @@ pub async fn leafly(net: &Net, store: &Store, args: &LeaflyArgs) -> Result<Summa
             })
         })
         .collect();
-    let mut each_store = futures_util::stream::iter(reads).buffered(stores_at_once());
-    while let Some(one) = each_store.next().await {
-        sum.absorb(one?);
+    // A new store starts as soon as any read ends, not only the oldest: with `buffered` a store with a long menu held
+    // every slot behind it until it was done, and the lanes sat part idle. The log still keeps the stores' order.
+    // Collected, as `reads` is: a stream that maps with a closure isn't Send in fetcherd's spawned task.
+    let numbered: Vec<_> = reads.into_iter().enumerate().map(|(i, read)| async move { (i, read.await) }).collect();
+    let mut each_store = futures_util::stream::iter(numbered).buffer_unordered(stores_at_once());
+    let (mut next, mut done) = (0, std::collections::BTreeMap::new());
+    while let Some((i, one)) = each_store.next().await {
+        done.insert(i, one?);
+        while let Some(one) = done.remove(&next) {
+            sum.absorb(one);
+            next += 1;
+        }
     }
     drop(each_store);
     for line in net.lane_report() {

@@ -1,0 +1,140 @@
+:root {
+  --green: #1f4d33;
+  --accent: #2f7d4f;
+  --line: #d9e2dc;
+  --soft: #f3f7f4;
+  --text: #1b1f1c;
+  --quiet: #5c6660;
+  --sale: #b45309;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.4;
+  color: var(--text);
+  background: #fff;
+}
+
+header {
+  background: var(--green);
+  color: #fff;
+  padding: calc(14px + env(safe-area-inset-top)) 16px 14px;
+}
+header h1, header p { max-width: 648px; margin-left: auto; margin-right: auto; }
+header h1 { margin-top: 0; margin-bottom: 0; font-size: 24px; }
+header p { margin-top: 2px; margin-bottom: 0; opacity: 0.85; font-size: 15px; }
+
+main, footer { max-width: 680px; margin: 0 auto; padding: 0 16px; }
+
+form { padding: 12px 0 4px; }
+label { display: block; font-weight: 600; margin: 12px 0 4px; }
+.checks label, .row.two label { font-weight: 600; }
+.checks { display: flex; gap: 20px; flex-wrap: wrap; margin-top: 12px; }
+.checks label { font-weight: normal; margin: 0; display: flex; align-items: center; gap: 6px; }
+
+input[type=search], select {
+  width: 100%;
+  font: inherit;
+  /* 16px or more, or iPhones zoom in on the box. */
+  font-size: 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text);
+}
+input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); }
+
+.row { display: flex; gap: 8px; }
+.row input { flex: 1; }
+.row.two > div { flex: 1; }
+
+button {
+  font: inherit;
+  border-radius: 8px;
+  border: 1px solid var(--accent);
+  background: #fff;
+  color: var(--accent);
+  padding: 10px 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#go {
+  width: 100%;
+  margin-top: 16px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+  font-size: 17px;
+  padding: 12px;
+}
+button:disabled { opacity: 0.6; }
+
+#places { margin-top: 6px; }
+.others { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.others button { text-align: left; white-space: normal; }
+button.link { border: 0; padding: 0; background: none; color: var(--accent); text-decoration: underline; font-size: 14px; }
+.quiet { color: var(--quiet); font-size: 14px; margin: 6px 0 0; }
+
+#status { color: var(--quiet); margin: 14px 0 6px; }
+#status.error { color: #b91c1c; }
+
+#results { list-style: none; margin: 0; padding: 0; }
+#results li {
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+}
+.name { font-weight: 600; }
+.what { color: var(--quiet); font-size: 14px; }
+.price { text-align: right; font-weight: 700; font-size: 18px; white-space: nowrap; }
+.per { text-align: right; color: var(--quiet); font-size: 14px; white-space: nowrap; }
+.was { text-decoration: line-through; color: var(--quiet); font-weight: normal; font-size: 14px; margin-right: 4px; }
+.where { grid-column: 1 / -1; font-size: 14px; }
+.where button {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+  font-size: 14px;
+  text-align: left;
+  white-space: normal;
+}
+.more { margin: 16px 0; color: var(--quiet); font-size: 14px; }
+
+dialog {
+  border: 0;
+  padding: 0;
+  width: 100%;
+  max-width: 680px;
+  max-height: 85vh;
+  margin: auto auto 0;
+  border-radius: 14px 14px 0 0;
+}
+dialog::backdrop { background: rgba(0, 0, 0, 0.35); }
+.sheet { padding: 16px 16px calc(20px + env(safe-area-inset-bottom)); }
+.sheet h2 { margin: 0 0 4px; font-size: 20px; padding-right: 70px; }
+.sheet p { margin: 6px 0; }
+.sheet ul { margin: 6px 0; padding-left: 20px; }
+.close { float: right; }
+.links { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+.links a {
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 8px 12px;
+  color: var(--accent);
+  text-decoration: none;
+}
+.open { color: var(--accent); font-weight: 600; }
+.closed { color: #b91c1c; font-weight: 600; }
+h3 { font-size: 16px; margin: 16px 0 4px; }
+
+footer { color: var(--quiet); font-size: 14px; padding-top: 16px; padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
+footer a { color: var(--accent); }

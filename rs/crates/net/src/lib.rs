@@ -154,6 +154,11 @@ struct Site {
     net_failed: u64,
 }
 
+/// An answer that counts as a refusal of the lane (`Net::note`): a rate limit, a plain refusal or a bot check.
+fn refusal(res: &Response) -> bool {
+    matches!(res.status, 429 | 403 | 406) || res.is_challenge()
+}
+
 /// Why a lane can't be asked now: resting after refusals, or after network trouble.
 fn resting(s: Option<&Site>, now: Instant) -> Option<String> {
     let s = s?;
@@ -314,8 +319,9 @@ impl Net {
         locked(&self.site_lanes).get(site).copied().unwrap_or(1)
     }
 
-    /// Runs a store's whole read on one lane of the site at `url`: the open lane with the fewest stores on it. A site
-    /// read over one lane just runs it. Requests outside any `on_lane` (Leafly's city pages) go by lane 1.
+    /// Runs a store's whole read on one lane of the site at `url`: the open lane with the fewest stores on it, and of
+    /// two with as many, the one whose turn comes first. A site read over one lane just runs it. Requests outside any
+    /// `on_lane` (Leafly's state and town pages) go by whichever open lane's turn comes first (`free_lane`).
     pub async fn on_lane<F: std::future::Future>(&self, url: &str, read: F) -> F::Output {
         let site = site_of(url);
         let lanes = self.lanes_of(&site);
@@ -327,13 +333,25 @@ impl Net {
             let now = Instant::now();
             let lane = (0..lanes)
                 .filter(|l| resting(sites.get(&(site.clone(), *l)), now).is_none())
-                .min_by_key(|l| sites.get(&(site.clone(), *l)).map_or(0, |s| s.holding))
+                .min_by_key(|l| sites.get(&(site.clone(), *l)).map_or((0, now), |s| (s.holding, s.next_slot.map_or(now, |t| t.max(now)))))
                 .unwrap_or(0);
             sites.entry((site.clone(), lane)).or_default().holding += 1;
             lane
         };
         let _held = Held { net: self, site, lane };
         LANE.scope(lane, read).await
+    }
+
+    /// The open lane whose next turn comes first (fewer stores on it, then lane 1, when they're even): for a request
+    /// that isn't part of a store's read, so lane 2 isn't idle while lane 1 reads a state's pages one after another.
+    /// Lane 1 when every lane is resting (the request then fails as it always has).
+    fn free_lane(&self, site: &str, lanes: usize) -> usize {
+        let sites = locked(&self.sites);
+        let now = Instant::now();
+        (0..lanes)
+            .filter(|l| resting(sites.get(&(site.to_owned(), *l)), now).is_none())
+            .min_by_key(|l| sites.get(&(site.to_owned(), *l)).map_or((now, 0), |s| (s.next_slot.map_or(now, |t| t.max(now)), s.holding)))
+            .unwrap_or(0)
     }
 
     /// For each site read over two lanes, a line a lane: answers, refusals, network errors and whether it's open,
@@ -353,7 +371,10 @@ impl Net {
             }
         }
         if !out.is_empty() {
-            out.push(format!("{} requests asked again after network trouble on a lane", self.moved.load(std::sync::atomic::Ordering::Relaxed)));
+            out.push(format!(
+                "{} requests asked again on the other lane (network trouble, or a page refused)",
+                self.moved.load(std::sync::atomic::Ordering::Relaxed)
+            ));
         }
         out
     }
@@ -559,7 +580,8 @@ impl Net {
         }
         // The store's lane. Resting after refusals, the request fails: a refusal isn't taken to the other lane.
         // Resting after network trouble, the request goes by a lane that's open.
-        let mut lane = LANE.try_with(|l| *l).ok().filter(|l| *l < lanes).unwrap_or(0);
+        let pinned = LANE.try_with(|l| *l).ok().filter(|l| *l < lanes);
+        let mut lane = pinned.unwrap_or_else(|| self.free_lane(&site, lanes));
         {
             let sites = locked(&self.sites);
             let now = Instant::now();
@@ -578,8 +600,23 @@ impl Net {
             }
         }
         let mut tries = 1;
+        let mut refused_once = false;
         loop {
             let err = match self.send_on(&site, lane, true, url, &body, headers, delay, follow).await {
+                // A request outside a store's read (a state's page) refused on one lane is asked once on the other,
+                // when it's open: such a page has no identity to keep, and one lane's refusal (a bot check on the
+                // VPN's address) mustn't fail a whole state's refresh. The refusal still counts against its lane.
+                Ok(res) if pinned.is_none() && !refused_once && refusal(&res) => {
+                    match (0..lanes).find(|l| *l != lane && self.lane_open(&site, *l)) {
+                        Some(other) => {
+                            refused_once = true;
+                            lane = other;
+                            self.moved.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            continue;
+                        }
+                        None => return Ok(res),
+                    }
+                }
                 Err(Error::Http(e)) if tries < TRIES_ACROSS_LANES => e,
                 done => return done,
             };
@@ -775,6 +812,67 @@ mod tests {
         assert!(res.ok());
         let report = net.lane_report();
         assert!(report[0].contains("lane 1: 2 answers") && report[1].contains("lane 2: 0 answers, 0 refused, 1 network errors"), "{report:?}");
+    }
+
+    /// A state's pages, asked one after another outside any store's read, go by both lanes: the second doesn't wait
+    /// out lane 1's gap.
+    #[tokio::test]
+    async fn pages_outside_a_store_take_the_free_lane() {
+        let port = local_server().await;
+        let url = format!("http://127.0.0.1:{port}/page");
+        let site = site_of(&url);
+        let net = Net::with_lanes(&site, 2, "").expect("clients");
+        let started = Instant::now();
+        for _ in 0..2 {
+            assert!(net.get(&url, Duration::from_secs(5)).await.expect("answered").ok());
+        }
+        assert!(started.elapsed() < Duration::from_secs(4), "waited out a lane's gap: {:?}", started.elapsed());
+        let report = net.lane_report();
+        assert!(report[0].contains("lane 1: 1 answers") && report[1].contains("lane 2: 1 answers"), "{report:?}");
+    }
+
+    /// A server that refuses everything (403), standing in for an address the site bot-checks. As lane 2's proxy it
+    /// answers lane 2's requests itself.
+    async fn refusing_server() -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut request = [0u8; 4096];
+                    let _ = socket.read(&mut request).await;
+                    let _ = socket.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 2\r\nconnection: close\r\n\r\nno").await;
+                });
+            }
+        });
+        port
+    }
+
+    /// A state's page refused on lane 2 is answered by lane 1; inside a store's read it isn't moved.
+    #[tokio::test]
+    async fn a_page_refused_on_one_lane_is_asked_on_the_other() {
+        let (port, refusing) = (local_server().await, refusing_server().await);
+        let url = format!("http://127.0.0.1:{port}/page");
+        let site = site_of(&url);
+        let net = Net::with_lanes(&site, 2, &format!("http://127.0.0.1:{refusing}")).expect("clients");
+        // Lane 1's turn is later, so the page goes to lane 2 first.
+        locked(&net.sites).entry((site.clone(), 0)).or_default().next_slot = Some(Instant::now() + Duration::from_millis(300));
+        let res = net.get(&url, Duration::from_millis(1)).await.expect("answered");
+        assert!(res.ok() && res.text() == "ok");
+        let report = net.lane_report();
+        assert!(report[0].contains("lane 1: 1 answers") && report[1].contains("lane 2: 0 answers, 1 refused"), "{report:?}");
+        let res = LANE.scope(1, net.get(&url, Duration::from_millis(1))).await.expect("an answer");
+        assert_eq!(res.status, 403);
+    }
+
+    /// Two lanes with a store each: the next store goes to the lane whose turn comes first.
+    #[tokio::test]
+    async fn an_even_split_goes_to_the_lane_free_first() {
+        let net = leafly(2);
+        locked(&net.sites).entry((LEAFLY.to_owned(), 0)).or_default().next_slot = Some(Instant::now() + Duration::from_secs(5));
+        let lane = net.on_lane(LEAFLY_URL, async { LANE.get() }).await;
+        assert_eq!(lane, 1);
     }
 
     #[test]

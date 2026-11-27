@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f4d33">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="potHole">
+<title>potHole: dispensary prices near you</title>
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>potHole</h1>
+  <p>Dispensary prices near you, cheapest first.</p>
+</header>
+
+<main>
+  <form id="ask" autocomplete="off">
+    <label for="where">Where?</label>
+    <div class="row">
+      <input id="where" name="where" type="search" placeholder="City or ZIP code" enterkeyhint="search">
+      <button type="button" id="here">Use my location</button>
+    </div>
+    <div id="places" hidden></div>
+    <p id="spot" class="quiet" hidden></p>
+
+    <label for="what">What?</label>
+    <input id="what" name="what" type="search" placeholder="A strain, brand or product (optional)" enterkeyhint="search">
+
+    <div class="row two">
+      <div>
+        <label for="type">Type</label>
+        <select id="type">
+          <option value="">All types</option>
+          <option>Flower</option>
+          <option>Pre-rolls</option>
+          <option>Vaporizers</option>
+          <option>Edibles</option>
+          <option>Concentrates</option>
+          <option>Drinks</option>
+          <option>Tinctures</option>
+          <option>Topicals</option>
+        </select>
+      </div>
+      <div>
+        <label for="miles">Within</label>
+        <select id="miles">
+          <option value="5">5 miles</option>
+          <option value="10">10 miles</option>
+          <option value="25" selected>25 miles</option>
+          <option value="50">50 miles</option>
+          <option value="100">100 miles</option>
+        </select>
+      </div>
+    </div>
+
+    <label for="sort">Sort by</label>
+    <select id="sort">
+      <option value="price_per_g">Price per gram</option>
+      <option value="price">Price</option>
+      <option value="distance">Nearest</option>
+      <option value="price_per_100mg_thc">Price per 100 mg THC (edibles)</option>
+    </select>
+
+    <div class="checks">
+      <label><input type="checkbox" id="sale"> On sale only</label>
+      <label><input type="checkbox" id="group"> Each product once</label>
+    </div>
+
+    <button type="submit" id="go">Search</button>
+  </form>
+
+  <p id="status" role="status"></p>
+  <ol id="results"></ol>
+</main>
+
+<dialog id="store">
+  <div class="sheet">
+    <button type="button" class="close" id="close">Close</button>
+    <div id="storeBody"></div>
+  </div>
+</dialog>
+
+<footer>
+  <p>Prices come from the stores' online menus and can change. Check with the store before you go.</p>
+  <p>On Android? <a href="/">Get the potHole app</a>.</p>
+</footer>
+</body>
+</html>

@@ -17,8 +17,10 @@ use std::time::Duration;
 const API: &str = "https://api-g.weedmaps.com/discovery/v1";
 /// The API takes more; 100 keeps answers small.
 const LISTING_PAGE: u64 = 100;
-/// The API's largest menu page.
-const MENU_PAGE: u64 = 150;
+/// The API's largest menu page: 150 until 2026-11-25 about 21:00 UTC, when Weedmaps began refusing (406, empty body)
+/// any page_size of 100 or more on menu_items; 99 is answered (checked 2026-11-27: 1 to 99 are 200, 100 to 150 are 406).
+/// The listing and deals pages still take 100.
+const MENU_PAGE: u64 = 99;
 const DEALS_PAGE: u64 = 100;
 /// 1 s until 2026-11-18, then 500 ms (Joseph) after 25 stores at 750/500/250 ms and a 120-store soak at 500 ms
 /// (`pothole-cli pace`), none refused; 250 ms (2026-11-19) after 25 each at 250/100/50 ms and a 120-store soak at

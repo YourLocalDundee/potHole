@@ -402,6 +402,56 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
     1 ms; A2 and A8 less. What format 8 would still buy is room on the phone: Oklahoma is 156.6 MB, of it about
     44 MB in 8-byte price and time columns that 4 bytes would hold, 11.4 MB of item addresses, 7.2 MB of product
     keys.
+- **2026-11-26: potHole on the web again, for iPhones (Joseph: "get it running on the web again for my iOS friends
+  ... You just need to be able to find the prices not necessarily the routes").** https://pothole.minijoe.dev/web/
+  - `rs/bins/webd`: a small Rust server (std threads, no web framework) that runs the Android app's own search
+    (`search::search_lean`, the app's default settings) on the same state files the app downloads. It reads packd's
+    `index.json` every 2 minutes, unpacks each newer `full-<seq>.pack.zst` into its cache (SHA-256 checked against
+    `packSha256`, then `pack::open` checked) and memory-maps it. 40 states, 2.4 GB unpacked, ready in under a minute
+    after a start. Searches 6 to 460 ms. Answers: `/api/search` (spot, miles up to 100, words, type, sort, on sale,
+    each product once; 200 rows), `/api/store` (address, hours, phone, website, deals; Apple Maps and Google Maps
+    links), `/api/places` (Photon and zippopotam.us, through `ffi::place` as the app does), `/api/states`.
+  - The page (`rs/bins/webd/src/page/`: index.html, app.js, app.css) puts every name on the page as text, never
+    HTML; strict content security policy (scripts and styles from itself only). It checks in each searched spot at
+    `/checkin` like the app (a random id per browser), so searched areas stay fresh. No routes, cart, saved searches,
+    alerts or trackers.
+  - Runs as `pothole-web` (`bash deploy/minime/deploy-web.sh [tag]`; image `pothole-web:<tag>`, built in
+    pothole-rs-build): pothole_default network, user nobody, `--cpus 1.5 --memory 4g`, packd's volume read-only,
+    its own `pothole-web-cache` volume. Two searches at a time; more wait up to 15 s, then "busy".
+  - Caddy: `redir /web /web/` and `handle_path /web/*` to pothole-web:8080 in the pothole block (backup
+    `~/docker/caddy/Caddyfile.bak-20261126-web`; validated, then `caddy reload`). The download page
+    (`deploy/minime/site/index.html`) has an iPhone card linking to it (old page kept as
+    `~/docker/pothole-site/index.html.bak-20261126`).
+  - To take it down: remove the four Caddy lines and reload, then `docker rm -f pothole-web`.
+- **2026-11-26: Leafly's lanes balanced. Engines `pothole-fetcherd:lanes4`.**
+  - Requests outside a store's read (the state's and towns' store-list pages) go by whichever open lane's turn
+    comes first (`Net::free_lane`), not always lane 1; such a page refused on one lane is asked once on the other
+    (it has no identity to keep; the refusal still counts against its lane). A store goes to the lane with fewer
+    stores on it, and of two even lanes to the one free first. A Leafly refresh starts a new store as soon as any
+    read ends (`buffer_unordered`, the log still in store order): with `buffered` a store with a long menu held every
+    slot behind it.
+  - **Lane 2 is bot-checked since 2026-11-26 03:00 UTC.** gluetun restarted its VPN after a failed health check and
+    came back on a new exit, 79.127.136.68 (Chicago); Leafly answered lane 2 with bot checks from 03:32 UTC (run
+    6693, Alaska) on, so lane 2 rests an hour, tries, rests again, and lane 1 has carried Leafly alone. The exit
+    the two-lane test ran on, 89.187.180.33, was never refused. gluetun picks a random US server each time it
+    reconnects; its control server allows nothing (no auth config), so a new server can't be asked for without
+    changing the media stack's VPN settings (Joseph's call).
+  - The first deploy (`lanes3`) sent store-list pages to lane 2 as well, and its bot checks failed three whole
+    states (runs 7052 to 7054, "403 from https://www.leafly.com/dispensaries/..."); `lanes4` asks a refused page on
+    the other lane. Those three again on `lanes4` (runs 7092 to 7094): all ok, 1,881 stores, 140,887 items, no
+    failed store; lane 1 about 3,045 answers each, lane 2 0 answers, 3 refused, 3 pages moved to lane 1.
+  - The fix found 2026-11-27 (Joseph let me look at the media stack's VPN settings): gluetun has
+    `PORT_FORWARD_ONLY=on` (qBittorrent's forwarded port), so it only uses Proton's 79 US port-forwarding servers,
+    picked at random. The clean exit came from server US-IL#249 (node-us-130.protonvpn.net, entry 89.187.180.27).
+    Plan, not done (needs Joseph's yes; it copies the WireGuard key and opens a second Proton connection): a
+    potHole-only gluetun, `pothole-vpn`, pinned with `SERVER_HOSTNAMES=node-us-130.protonvpn.net`, no port
+    forwarding, its HTTP proxy on 127.0.0.1:8889 only, and `POTHOLE_LANE2_VIA=http://127.0.0.1:8889`. The media
+    stack's gluetun and torrents stay as they are.
+- **2026-11-27: Weedmaps menus back. Engines `pothole-fetcherd:wm99`.** From 2026-11-25 about 21:00 UTC every
+  Weedmaps area failed ("weedmaps.com is paused: 3 refusals (406 refused) in 10 minutes"; last good run 6517).
+  Weedmaps began refusing `menu_items` pages of 100 or more items (406, empty body); potHole asked for 150. Checked
+  by hand: page_size 1 to 99 answered, 100 to 150 refused; store lists, store details and deals unchanged.
+  `MENU_PAGE` is 99 now (`rs/crates/sources/src/weedmaps.rs`, and the old `src/ingest/weedmaps.ts`).
 - **2026-11-24: Leafly on two lanes. Engines `pothole-fetcherd:ce7eaba`** (Joseph: two identities to speed the
   scans up; no rented server). Plan, tests and safety check: `LEAFLY-TWO-LANES.md`.
   - Lane 1 is the home address as before; lane 2 goes out by the proxy gluetun (the media stack's ProtonVPN) already
