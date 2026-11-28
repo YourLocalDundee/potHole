@@ -13,7 +13,6 @@ services:
       VPN_SERVICE_PROVIDER: protonvpn
       VPN_TYPE: wireguard
       SERVER_HOSTNAMES: node-us-130.protonvpn.net
-      WIREGUARD_MTU: "1320"
       HTTPPROXY: "on"
       HEALTH_RESTART_VPN: "on"
       DNS_UPSTREAM_IPV6: "off"
