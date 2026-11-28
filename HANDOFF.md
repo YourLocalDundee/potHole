@@ -452,7 +452,10 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
     lane 2 on the same server had 1 in 10,000). A lower MTU (1320) didn't change it. Stopped at 00:09 UTC
     (`restart: no`), lane 2 back on 127.0.0.1:8888; the media port has held since. What would work: a second
     WireGuard key from Joseph's Proton account (its own config, so its own session) in `~/docker/pothole-vpn/.env`,
-    then `docker compose up -d` there and `POTHOLE_LANE2_VIA=http://127.0.0.1:8889`. Engines are on
+    then `docker compose up -d` there and `POTHOLE_LANE2_VIA=http://127.0.0.1:8889`: all done by
+    `bash deploy/minime/pothole-vpn-key.sh <the potHole .conf>` (refuses the media key, watches the media port 3
+    minutes and backs out if it moves). Waiting on Joseph to sign in to Proton and make the config (named potHole,
+    Linux, US-IL#249, NAT-PMP off). Engines are on
     `pothole-fetcherd:netlog1`, which logs what each lane-2 network error was (`net: leafly.com lane 2 network
     trouble #n: ...`, the first 30, then each 50th).
 - **2026-11-27: Weedmaps menus back. Engines `pothole-fetcherd:wm99`.** From 2026-11-25 about 21:00 UTC every
