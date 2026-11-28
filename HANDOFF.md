@@ -454,8 +454,10 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
     WireGuard key from Joseph's Proton account (its own config, so its own session) in `~/docker/pothole-vpn/.env`,
     then `docker compose up -d` there and `POTHOLE_LANE2_VIA=http://127.0.0.1:8889`: all done by
     `bash deploy/minime/pothole-vpn-key.sh <the potHole .conf>` (refuses the media key, watches the media port 3
-    minutes and backs out if it moves). Waiting on Joseph to sign in to Proton and make the config (named potHole,
-    Linux, US-IL#249, NAT-PMP off). Engines are on
+    minutes and backs out if it moves). **Done 2026-11-28 ~05:00 UTC**: Proton config "potHole" (Linux, US-IL#249,
+    NetShield off, NAT-PMP off; file in D:\Downloads), pothole-vpn up on 89.187.180.32, lane 2 on 127.0.0.1:8889.
+    Colorado (7714) and Michigan (7715): lane 1 1,062 answers, lane 2 1,058, no refusal, no network error; the
+    media VPN's port held at 44238. Engines are on
     `pothole-fetcherd:netlog1`, which logs what each lane-2 network error was (`net: leafly.com lane 2 network
     trouble #n: ...`, the first 30, then each 50th).
 - **2026-11-27: Weedmaps menus back. Engines `pothole-fetcherd:wm99`.** From 2026-11-25 about 21:00 UTC every
