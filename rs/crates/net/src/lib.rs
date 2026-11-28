@@ -641,6 +641,19 @@ impl Net {
                 Err(e) => {
                     if two {
                         self.note_network(site, lane, true);
+                        // What the trouble was: the first 30 since the start, then each 50th.
+                        static SEEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                        let n = SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if n < 30 || n % 50 == 0 {
+                            let mut why = e.to_string();
+                            let mut src = std::error::Error::source(&e);
+                            while let Some(s) = src {
+                                why.push_str(": ");
+                                why.push_str(&s.to_string());
+                                src = s.source();
+                            }
+                            eprintln!("net: {site} lane {} network trouble #{}: {why}", lane + 1, n + 1);
+                        }
                     }
                     return Err(e);
                 }

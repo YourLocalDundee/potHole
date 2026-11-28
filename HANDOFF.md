@@ -443,10 +443,18 @@ strings 2.3 + ids 1.1. **5.4 of 11.1 million items were off their menus** (3.0 m
   - The fix found 2026-11-27 (Joseph let me look at the media stack's VPN settings): gluetun has
     `PORT_FORWARD_ONLY=on` (qBittorrent's forwarded port), so it only uses Proton's 79 US port-forwarding servers,
     picked at random. The clean exit came from server US-IL#249 (node-us-130.protonvpn.net, entry 89.187.180.27).
-    Plan, not done (needs Joseph's yes; it copies the WireGuard key and opens a second Proton connection): a
-    potHole-only gluetun, `pothole-vpn`, pinned with `SERVER_HOSTNAMES=node-us-130.protonvpn.net`, no port
-    forwarding, its HTTP proxy on 127.0.0.1:8889 only, and `POTHOLE_LANE2_VIA=http://127.0.0.1:8889`. The media
-    stack's gluetun and torrents stay as they are.
+    Tried 2026-11-27 with Joseph's yes, then stopped: a potHole-only gluetun, `pothole-vpn`
+    (`~/docker/pothole-vpn`, compose file and a copy of the media `.env`'s two WireGuard lines), pinned with
+    `SERVER_HOSTNAMES=node-us-130.protonvpn.net`, no port forwarding, HTTP proxy on 127.0.0.1:8889. It got
+    89.187.180.33 and Leafly answered it (no refusal), **but one WireGuard key on two connections fights**: from
+    22:40 UTC the media gluetun's forwarded port changed every 45 to 90 s (it had held 50643 since Nov 26), and
+    lane 2 lost its connections about every 65 s (three 30 s timeouts at a time, about 1 request in 9; the old
+    lane 2 on the same server had 1 in 10,000). A lower MTU (1320) didn't change it. Stopped at 00:09 UTC
+    (`restart: no`), lane 2 back on 127.0.0.1:8888; the media port has held since. What would work: a second
+    WireGuard key from Joseph's Proton account (its own config, so its own session) in `~/docker/pothole-vpn/.env`,
+    then `docker compose up -d` there and `POTHOLE_LANE2_VIA=http://127.0.0.1:8889`. Engines are on
+    `pothole-fetcherd:netlog1`, which logs what each lane-2 network error was (`net: leafly.com lane 2 network
+    trouble #n: ...`, the first 30, then each 50th).
 - **2026-11-27: Weedmaps menus back. Engines `pothole-fetcherd:wm99`.** From 2026-11-25 about 21:00 UTC every
   Weedmaps area failed ("weedmaps.com is paused: 3 refusals (406 refused) in 10 minutes"; last good run 6517).
   Weedmaps began refusing `menu_items` pages of 100 or more items (406, empty body); potHole asked for 150. Checked

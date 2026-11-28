@@ -1,0 +1,21 @@
+# potHole-only VPN (Leafly lane 2). Separate from the media stack gluetun so torrents never move when potHole
+# changes server. Same ProtonVPN key, pinned to the server Leafly answered (US-IL#249 gave 89.187.180.33, never
+# refused, Oct 23 to Nov 26). Proxy on 127.0.0.1:8889 only; fetcherd (host network) uses it. Joseph OK 2026-11-27.
+services:
+  pothole-vpn:
+    container_name: pothole-vpn
+    image: qmcgaw/gluetun:latest
+    cap_add: [NET_ADMIN]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    ports: ["127.0.0.1:8889:8888/tcp"]
+    env_file: [.env]
+    environment:
+      VPN_SERVICE_PROVIDER: protonvpn
+      VPN_TYPE: wireguard
+      SERVER_HOSTNAMES: node-us-130.protonvpn.net
+      WIREGUARD_MTU: "1320"
+      HTTPPROXY: "on"
+      HEALTH_RESTART_VPN: "on"
+      DNS_UPSTREAM_IPV6: "off"
+      TZ: America/Chicago
+    restart: unless-stopped
