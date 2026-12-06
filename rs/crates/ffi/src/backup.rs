@@ -42,6 +42,11 @@ fn progress(text: impl Into<String>) {
     *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = text.into();
 }
 
+/// Whether the phone's own refresh is running now (a state can't be removed meanwhile: it would put it back).
+pub fn running() -> bool {
+    RUNNING.load(Ordering::Relaxed)
+}
+
 /// What the running refresh is doing ("" when none runs).
 pub fn progress_text() -> String {
     if RUNNING.load(Ordering::Relaxed) { PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).clone() } else { String::new() }

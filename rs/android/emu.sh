@@ -9,8 +9,8 @@
 # "up" also starts a guard that shuts it down when it holds more than CAP_GB (default 5) or has run MAX_MIN minutes
 # (default 90), so a forgotten emulator can't eat the PC. Each test session: up, measure, down.
 set -uo pipefail
-ADB="/c/Android/sdk/platform-tools/adb.exe"
-EMU="/c/Android/sdk/emulator/emulator.exe"
+ADB="/d/Dev/Android/sdk/platform-tools/adb.exe"
+EMU="/d/Dev/Android/sdk/emulator/emulator.exe"
 QEMU=qemu-system-x86_64-headless.exe
 CAP_GB=${CAP_GB:-5}
 MAX_MIN=${MAX_MIN:-90}

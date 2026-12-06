@@ -128,12 +128,20 @@ class MainActivity : Activity() {
     private lateinit var group: CheckBox
     private lateinit var onSale: CheckBox
     private lateinit var several: CheckBox
-    /** The product type chips (filled from each search's counts) and the sort buttons. */
-    private lateinit var typeRow: LinearLayout
-    /** The sizes sold for the chosen type, under the types (results only), over-the-limit ones marked. */
-    private lateinit var sizeRow: LinearLayout
-    private lateinit var sizeBar: View
-    private lateinit var sortRow: LinearLayout
+    /**
+     * The drop-downs over the page, always in reach while the cards scroll: the product type (each search's counts),
+     * the sort, and Filters, which opens [panel] under them.
+     */
+    private lateinit var typeMenu: Spinner
+    private lateinit var sortMenu: Spinner
+    private lateinit var reverseButton: Button
+    /** The type choices the menu shows ("" first, for all types). */
+    private var typeChoices: List<Choice> = emptyList()
+    /** The last search's sizes for the chosen type, for the Filters panel's Size menu. */
+    private var sizeChoices: List<Choice> = emptyList()
+    /** The Filters panel: sections as the web app's side panel had them; it takes the cards' place while open. */
+    private lateinit var panel: android.widget.ScrollView
+    private lateinit var panelBody: LinearLayout
     /** The sort column ("" is price per gram) and whether it runs high to low. */
     private var sortKey = ""
     private var sortDesc = false
@@ -142,11 +150,16 @@ class MainActivity : Activity() {
     private lateinit var setupBottom: View
     private lateinit var resultsBar: View
     private lateinit var mapBox: FrameLayout
-    private lateinit var resultsList: ListView
     private lateinit var mapButton: Button
-    private lateinit var sortBar: View
     private lateinit var draw: View
-    private lateinit var rows: ArrayAdapter<CharSequence>
+    /** The state the map is in (the phone's states, then "Add a state…"). */
+    private lateinit var stateMenu: Spinner
+    private var stateCodes: List<String> = emptyList()
+    /** One page that scrolls: the search's boxes and map on top, then the cards, added a page at a time. */
+    private lateinit var scroller: android.widget.ScrollView
+    private lateinit var cardsBox: LinearLayout
+    /** Whether the results are showing (the boxes and map folded away) rather than the search's boxes. */
+    private var inResults = false
     /** The shown rows, for a tap's product page or cart, and the search that found them, for Save. */
     private var shown: List<Row> = emptyList()
     /** The shown rows' cards, each made when its row is first drawn, and which row is the sponsored one (-1: none). */
@@ -160,6 +173,8 @@ class MainActivity : Activity() {
     /** The last search's filter choices, for the Filters dialog. */
     private var facets: Map<String, List<Choice>> = emptyMap()
     private lateinit var filtersButton: Button
+    /** Set while the code itself sets a menu's choice, so the menu doesn't act on it. */
+    private var settingMenus = false
 
     /** The area: a pin, or whole shapes. A finished shape never changes; only Clear, Undo or a new one replaces it. */
     private var pin: LatLng? = null
@@ -196,23 +211,6 @@ class MainActivity : Activity() {
         onSale = CheckBox(this).apply { text = "On sale" }
         several = CheckBox(this).apply { text = "Several areas" }
         cameras = CheckBox(this).apply { text = "Cameras"; setOnCheckedChangeListener { _, _ -> showCameras() } }
-        rows = object : ArrayAdapter<CharSequence>(this, android.R.layout.simple_list_item_1, mutableListOf()) {
-            // The list is `shown`; a row's card is made when it first scrolls into view (until 0.6.9 all 500 were
-            // made before the first ones showed).
-            override fun getCount() = shown.size
-            override fun getItem(position: Int): CharSequence =
-                cards[position] ?: card(shown[position], position == sponsoredAt).also { cards[position] = it }
-            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
-                val v = super.getView(position, convertView, parent) as TextView
-                v.textSize = 14f
-                v.setLineSpacing(0f, 1.15f)
-                v.setPadding(dp(14), dp(12), dp(14), dp(12))
-                val tint = with(Ui) { licenseTint(shown.getOrNull(position)?.license ?: "") }
-                v.background = rounded(if (tint != 0) tint else Ui.SURFACE, Ui.LINE, 12)
-                return v
-            }
-        }
-
         // Drawing tools float over the map's top edge, so the map keeps its room.
         val tools = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -226,7 +224,13 @@ class MainActivity : Activity() {
                 minHeight = dp(34); minimumHeight = dp(34); textSize = 13f
             }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(dp(3), 0, dp(3), 0) })
         }
-        mapBox = FrameLayout(this).apply {
+        // The page scrolls up and down; a touch that starts on the map stays with the map (moving it, drawing).
+        mapBox = object : FrameLayout(this) {
+            override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+                return super.dispatchTouchEvent(e)
+            }
+        }.apply {
             addView(draw, MATCH_PARENT, MATCH_PARENT)
         }
         mapBox.addView(android.widget.HorizontalScrollView(this).apply {
@@ -254,7 +258,7 @@ class MainActivity : Activity() {
         mapBox.clipToOutline = true
         mapBox.background = rounded(Ui.SOFT, radius = 12)
 
-        filtersButton = button("Filters") { chooseFilters() }
+        filtersButton = button("Filters ▾") { showPanel(panel.visibility != View.VISIBLE) }
         // The settings used less often, folded away until "More options".
         val more = with(Ui) {
             stack(
@@ -309,57 +313,76 @@ class MainActivity : Activity() {
         })
         paintRadius()
 
-        typeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        showTypes(DEFAULT_TYPES.map { Choice(it, -1, it) })
-        sortRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        showSorts()
-
-        fun hscroll(v: View) = android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(v) }
         fun line(vararg pairs: Pair<View, Float>) = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
             pairs.forEachIndexed { i, (v, w) -> addView(v, LinearLayout.LayoutParams(0, WRAP_CONTENT, w).apply { if (i > 0) setMargins(dp(6), 0, 0, 0) }) }
         }
 
+        // The drop-downs: product type, sort (with its direction), Filters.
+        typeMenu = dropDown { i -> pickType(typeChoices.getOrNull(i) ?: return@dropDown) }
+        showTypes(DEFAULT_TYPES.map { Choice(it, -1, it) })
+        sortMenu = dropDown { i ->
+            val (_, key, highFirst) = SORTS.getOrNull(i) ?: return@dropDown
+            if (key == sortKey) return@dropDown
+            sortKey = key
+            sortDesc = highFirst
+            showSorts()
+            if (lastRequest != null) search()
+        }
+        reverseButton = button("⇅") {
+            sortDesc = !sortDesc
+            showSorts()
+            if (lastRequest != null) search()
+        }
+        showSorts()
+        val menus = line(typeMenu to 1.25f, sortMenu to 1.25f, reverseButton to 0.45f, filtersButton to 1f)
+        panelBody = with(Ui) { stack() }
+        panel = android.widget.ScrollView(this).apply { addView(panelBody); visibility = View.GONE }
+
+        stateMenu = dropDown { i -> pickState(i) }
         setupTop = with(Ui) {
             stack(
-                line(where to 3f, button("Find") { findPlace() } to 1f),
+                line(where to 3f, stateMenu to 1.3f, button("Find") { findPlace() } to 1.1f),
                 radius,
             )
         }
         setupBottom = with(Ui) {
             stack(
                 line(words to 3f, button("Search", primary = true) { search() } to 1.3f),
-                row(onSale, filtersButton, moreButton),
+                row(onSale, moreButton),
                 more,
             )
         }
         mapButton = button("Show map") { showMap(mapBox.visibility != View.VISIBLE) }
-        resultsBar = line(button("◀ Change search") { pickMode() } to 1.5f, mapButton to 1f, button("Filters") { chooseFilters() } to 1f)
-        resultsList = ListView(this).apply {
-            adapter = rows
-            divider = android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT); dividerHeight = dp(6)
-            setOnItemClickListener { _, _, i, _ ->
-                shown.getOrNull(i)?.let { r ->
-                    if (i == 0 && r.storeId in Sponsors.ids()) Sponsors.count(this@MainActivity, r.storeId, true)
-                    rowChoices(r)
-                }
+        resultsBar = line(button("◀ Change search") { pickMode() } to 1.5f, mapButton to 1f)
+        cardsBox = with(Ui) { stack() }
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            for (v in listOf(setupTop, resultsBar)) addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(4), 0, 0) })
+            // The map keeps a fixed height in the page, so the cards come after it when scrolling down.
+            addView(mapBox, LinearLayout.LayoutParams(MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.48).toInt()).apply { setMargins(0, dp(6), 0, dp(4)) })
+            addView(setupBottom, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(cardsBox, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(6), 0, dp(12)) })
+        }
+        scroller = android.widget.ScrollView(this).apply {
+            isFillViewport = true
+            addView(page)
+            // More cards as the end comes near.
+            setOnScrollChangeListener { v, _, y, _, _ ->
+                val sv = v as android.widget.ScrollView
+                if (sv.getChildAt(0).height - (y + sv.height) < dp(1200)) moreCards()
             }
         }
-        sortBar = hscroll(sortRow)
-        sizeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        sizeBar = hscroll(sizeRow)
 
         setContentView(with(Ui) {
             column(screens(), status).apply {
-                for (v in listOf(setupTop, hscroll(typeRow), sizeBar, resultsBar, sortBar)) {
-                    addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(4), 0, 0) })
-                }
-                addView(mapBox, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { setMargins(0, dp(6), 0, dp(4)) })
-                addView(setupBottom, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-                addView(resultsList, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1.6f).apply { setMargins(0, dp(4), 0, 0) })
+                addView(menus, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(4), 0, 0) })
+                addView(panel, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { setMargins(0, dp(4), 0, 0) })
+                addView(scroller, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { setMargins(0, dp(4), 0, 0) })
             }
         })
+        showStateMenu()
         pickMode()
 
         // The map after the first frame: the screen and the states' list show first, then the map's engine (its 10.8 MB
@@ -392,6 +415,7 @@ class MainActivity : Activity() {
             map = m
             val h = HomeArea.home(this)
             m.cameraPosition = CameraPosition.Builder().target(if (h != null) LatLng(h.lat, h.lon) else LatLng(36.154, -95.9928)).zoom(8.5).build()
+            m.cameraPosition.target?.let { stateHere(it.latitude, it.longitude) }
             // The offline map when a state's map is on the phone (Settings), else OpenFreeMap online.
             m.setStyle(OfflineMap.style(this)?.let { Style.Builder().fromJson(it) } ?: Style.Builder().fromUri(STYLE)) { style -> addLayers(style); showLayers() }
             m.addOnMapClickListener { at -> tapped(m, at) }
@@ -490,6 +514,7 @@ class MainActivity : Activity() {
         }
         status.text = p.label
         showArea()
+        stateHere(p.lat, p.lon)
     }
 
     /** Keeps the area as it is, for Undo; a new change ends what Redo could bring back. */
@@ -608,6 +633,7 @@ class MainActivity : Activity() {
         pin = LatLng(fix.latitude, fix.longitude)
         map?.cameraPosition = CameraPosition.Builder().target(pin).zoom(9.0).build()
         showArea()
+        stateHere(fix.latitude, fix.longitude)
     }
 
     override fun onRequestPermissionsResult(request: Int, permissions: Array<out String>, results: IntArray) {
@@ -799,12 +825,36 @@ class MainActivity : Activity() {
         }
     }
 
-    /** The rows to list: [rows] draws them from [shown], making each card as it comes into view. */
+    /** The rows to list: the cards are made a page at a time as the page scrolls down to them ([moreCards]). */
     private fun list(arranged: List<Row>, sponsored: Int) {
         shown = arranged
         cards = arrayOfNulls(arranged.size)
         sponsoredAt = sponsored
-        rows.notifyDataSetChanged()
+        cardsBox.removeAllViews()
+        moreCards()
+    }
+
+    /** The next page of cards under the ones already on the page. */
+    private fun moreCards() {
+        val from = cardsBox.childCount
+        if (from >= shown.size) return
+        for (i in from until minOf(shown.size, from + CARDS_PAGE)) {
+            val r = shown[i]
+            val v = TextView(this).apply {
+                text = cards[i] ?: card(r, i == sponsoredAt).also { cards[i] = it }
+                textSize = 14f
+                setTextColor(obtainStyledAttributes(intArrayOf(android.R.attr.textColorPrimary)).run { getColor(0, android.graphics.Color.BLACK).also { recycle() } })
+                setLineSpacing(0f, 1.15f)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                val tint = with(Ui) { licenseTint(r.license) }
+                background = rounded(if (tint != 0) tint else Ui.SURFACE, Ui.LINE, 12)
+                setOnClickListener {
+                    if (i == 0 && r.storeId in Sponsors.ids()) Sponsors.count(this@MainActivity, r.storeId, true)
+                    rowChoices(r)
+                }
+            }
+            cardsBox.addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, if (i == 0) 0 else dp(6), 0, 0) })
+        }
     }
 
     private fun show(found: Result<Found>, ms: Long) {
@@ -823,115 +873,174 @@ class MainActivity : Activity() {
             facets = f.facets
             showTypes(f.facets["productTypes"].orEmpty())
             showSizes(f.facets["sizesG"].orEmpty())
+            if (panel.visibility == View.VISIBLE) fillPanel()
             resultsMode()
         }.onFailure { status.text = it.message }
     }
 
     // ---- picking and results ----
 
-    /** Picking the search: where, how far, what; the map to draw on. */
+    /** Picking the search: where, how far, what; the map to draw on. The last results stay under it. */
     private fun pickMode() {
+        inResults = false
+        showPanel(false)
         setupTop.visibility = View.VISIBLE
         setupBottom.visibility = View.VISIBLE
         resultsBar.visibility = View.GONE
-        sortBar.visibility = View.GONE
-        sizeBar.visibility = View.GONE
-        resultsList.visibility = View.GONE
         mapBox.visibility = View.VISIBLE
+        mapButton.text = "Hide map"
         drawPins()
+        scroller.post { scroller.scrollTo(0, 0) }
     }
 
-    /** The results take the screen; the map only on "Show map". */
+    /** The results take the page; the map only on "Show map". */
     private fun resultsMode() {
+        inResults = true
+        showPanel(false)
         setupTop.visibility = View.GONE
         setupBottom.visibility = View.GONE
         resultsBar.visibility = View.VISIBLE
-        sortBar.visibility = View.VISIBLE
-        resultsList.visibility = View.VISIBLE
         showMap(false)
+        scroller.post { scroller.scrollTo(0, 0) }
     }
 
     private fun showMap(on: Boolean) {
         mapBox.visibility = if (on) View.VISIBLE else View.GONE
         drawPins()
-        // With results under it, the map takes the larger share so its buttons fit.
-        (mapBox.layoutParams as LinearLayout.LayoutParams).weight = if (on) 1.5f else 1f
-        (resultsList.layoutParams as LinearLayout.LayoutParams).weight = if (on) 1f else 1.6f
-        mapBox.requestLayout()
         mapButton.text = if (on) "Hide map" else "Show map"
         // What the pins' colors mean, once, when the map comes up over the results.
         val key = "\nPins: green the cheapest per gram, red the dearest; faded, a menu over a week old."
-        if (on && !status.text.contains(key.trim())) status.append(key)
+        if (on && inResults && !status.text.contains(key.trim())) status.append(key)
     }
 
-    /** One pill: green when chosen. */
-    private fun pill(label: String, on: Boolean, go: () -> Unit) = button(label, onClick = go).apply {
-        textSize = 15f
-        minHeight = dp(44); minimumHeight = dp(44)
-        setPadding(dp(16), dp(8), dp(16), dp(8))
-        background = rounded(if (on) Ui.GREEN else Ui.SOFT, radius = 22)
-        setTextColor(if (on) android.graphics.Color.WHITE else Ui.NAV)
-    }
-
-    /** The type chips: "All", then each type (with its count after a search). A tap searches again when there are results. */
-    private fun showTypes(choices: List<Choice>) {
-        typeRow.removeAllViews()
-        val all = listOf(Choice("", -1, "All")) + choices
-        for (c in all) {
-            val label = if (c.count >= 0) String.format(Locale.US, "%s %,d", c.label.ifEmpty { c.value }, c.count) else c.label.ifEmpty { c.value }
-            typeRow.addView(pill(label, c.value == chosenType) {
-                // Another type's sizes differ: the size chosen for the last one goes.
-                if (c.value != chosenType) size.setText("")
-                chosenType = c.value
-                // Edibles and drinks compare by THC, not weight: their sort follows the type.
-                val dose = c.value == "Edibles" || c.value == "Drinks"
-                if (dose && sortKey == "") sortKey = "price_per_100mg_thc"
-                if (!dose && sortKey == "price_per_100mg_thc") sortKey = ""
-                showSorts()
-                showTypes(choices)
-                if (resultsList.visibility == View.VISIBLE) search()
-            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 0, dp(6), 0) })
+    /**
+     * A drop-down: a closed box showing the choice with ▾, a list when tapped; [picked] gets the position the person
+     * chose (not the ones the code sets, [settingMenus]), the one already shown included.
+     */
+    private fun dropDown(picked: (Int) -> Unit): Spinner = object : Spinner(this, Spinner.MODE_DROPDOWN) {
+        override fun setSelection(position: Int) {
+            val same = position == selectedItemPosition
+            super.setSelection(position)
+            if (same && !settingMenus) picked(position)
         }
+    }.apply {
+        background = rounded(Ui.SOFT, radius = 18)
+        setPadding(0, 0, 0, 0)
+        setPopupBackgroundDrawable(rounded(Ui.SURFACE, Ui.LINE, 12))
+        onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            // Android also calls this after a layout for the choice the code set (tag): only a different one the person picked counts.
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, i: Int, id: Long) {
+                if (settingMenus || i == tag) return
+                tag = i
+                picked(i)
+            }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+    }
+
+    /** Fills a drop-down: [closed] is what the shut box says for each choice, [open] what the list says. */
+    private fun Spinner.choices(closed: List<String>, open: List<String>, at: Int) {
+        val ctx = this@MainActivity
+        adapter = object : ArrayAdapter<String>(ctx, android.R.layout.simple_list_item_1, open) {
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup) = TextView(ctx).apply {
+                text = "${closed.getOrElse(position) { "" }} ▾"
+                textSize = 14f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                gravity = android.view.Gravity.CENTER
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                setTextColor(Ui.NAV)
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+            }
+            override fun getDropDownView(position: Int, convertView: View?, parent: android.view.ViewGroup) = TextView(ctx).apply {
+                text = open[position]
+                textSize = 16f
+                setTextColor(Ui.NAV)
+                if (position == selectedItemPosition) typeface = android.graphics.Typeface.DEFAULT_BOLD
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+            }
+        }
+        settingMenus = true
+        val i = at.coerceIn(0, maxOf(0, open.size - 1))
+        tag = i
+        setSelection(i, false)
+        settingMenus = false
+    }
+
+    /** The Type menu: "All types", then each type (with its count after a search). */
+    private fun showTypes(choices: List<Choice>) {
+        typeChoices = listOf(Choice("", -1, "All types")) + choices
+        fun name(c: Choice) = c.label.ifEmpty { c.value }
+        val open = typeChoices.map { c -> if (c.count >= 0) String.format(Locale.US, "%s (%,d)", name(c), c.count) else name(c) }
+        typeMenu.choices(typeChoices.map(::name), open, typeChoices.indexOfFirst { it.value == chosenType }.coerceAtLeast(0))
+    }
+
+    /** A type picked in the Type menu: only that type's cards (searched again when there are results). */
+    private fun pickType(c: Choice) {
+        if (c.value == chosenType) return
+        // Another type's sizes differ: the size chosen for the last one goes.
+        size.setText("")
+        chosenType = c.value
+        // Edibles and drinks compare by THC, not weight: their sort follows the type.
+        val dose = c.value == "Edibles" || c.value == "Drinks"
+        if (dose && sortKey == "") sortKey = "price_per_100mg_thc"
+        if (!dose && sortKey == "price_per_100mg_thc") sortKey = ""
+        showSorts()
+        if (lastRequest != null) search()
     }
 
     /**
      * The sizes the area sells for the chosen type, smallest first, each with its count; a size over the state's
-     * purchase limit says so (orange). Only with one type chosen (the sizes of everything at once mean little).
+     * purchase limit says so. Only with one type chosen (the sizes of everything at once mean little). Shown in the
+     * Filters panel's Size menu.
      */
     private fun showSizes(choices: List<Choice>) {
-        sizeRow.removeAllViews()
-        val list = choices.filter { it.value.toDoubleOrNull() != null }.sortedBy { it.value.toDouble() }
-        sizeBar.visibility = if (chosenType.isEmpty() || list.isEmpty()) View.GONE else View.VISIBLE
-        if (sizeBar.visibility == View.GONE) return
-        val chosen = size.text.toString().toDoubleOrNull()
-        sizeRow.addView(text("Size", 14f).apply { setTextColor(Ui.MUTED); setPadding(0, 0, dp(8), 0) })
-        val all = listOf(Choice("", -1, "")) + list
-        for (c in all) {
-            val on = if (c.value.isEmpty()) chosen == null else c.value.toDouble() == chosen
-            val label = if (c.value.isEmpty()) "All sizes"
-                else String.format(Locale.US, "%s g · %,d", c.value, c.count) + if (c.label.isNotEmpty()) " · ${c.label}" else ""
-            sizeRow.addView(pill(label, on) {
-                size.setText(c.value)
-                search()
-            }.apply { if (c.label.isNotEmpty() && !on) setTextColor(0xffc2410c.toInt()) },
-                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 0, dp(6), 0) })
+        sizeChoices = if (chosenType.isEmpty()) emptyList() else choices.filter { it.value.toDoubleOrNull() != null }.sortedBy { it.value.toDouble() }
+    }
+
+    /** The Sort menu shows the chosen sort and its direction; ⇅ turns the direction around. */
+    private fun showSorts() {
+        val arrow = if (sortDesc) " ↓" else " ↑"
+        val names = SORTS.map { it.first }
+        sortMenu.choices(SORTS.map { (label, key, _) -> if (key == sortKey) "Sort: $label$arrow" else "Sort: $label" }, names,
+            SORTS.indexOfFirst { it.second == sortKey }.coerceAtLeast(0))
+        reverseButton.text = if (sortDesc) "⇅ ↓" else "⇅ ↑"
+    }
+
+    // ---- the state menu ----
+
+    /** The state menu: the phone's states, then "Add a state…"; shows the state the map is in. */
+    private fun showStateMenu(at: String? = null) {
+        work.execute {
+            val have = readStates(Core.states()).getOrDefault(emptyList()).map { it.state }
+            runOnUiThread {
+                val now = at ?: stateCodes.getOrNull(stateMenu.selectedItemPosition) ?: have.firstOrNull()
+                stateCodes = have
+                // A state not on the phone (Find went there) shows in the box; its place in the list is "Add a state…".
+                val closed = have + (if (now != null && now !in have) now else "State")
+                val open = have.map { "$it  ${STATE_NAMES[it] ?: it}" } + "Add a state…"
+                stateMenu.choices(closed, open, have.indexOf(now).let { if (it >= 0) it else have.size })
+            }
         }
     }
 
-    /** The sort buttons: the chosen one green with its direction; a second tap turns the direction around. */
-    private fun showSorts() {
-        sortRow.removeAllViews()
-        sortRow.addView(text("Sort", 14f).apply { setTextColor(Ui.MUTED); setPadding(0, 0, dp(8), 0) })
-        for ((label, key, highFirst) in SORTS) {
-            val on = key == sortKey
-            val arrow = if (!on) "" else if (sortDesc) " ▼" else " ▲"
-            sortRow.addView(pill(label + arrow, on) {
-                if (on) sortDesc = !sortDesc else { sortKey = key; sortDesc = highFirst }
-                showSorts()
-                if (resultsList.visibility == View.VISIBLE) search()
-            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(0, 0, dp(6), 0) })
+    /** A state picked in the state menu: the map moves to it; "Add a state…" offers the server's states. */
+    private fun pickState(i: Int) {
+        val code = stateCodes.getOrNull(i)
+        if (code == null) {
+            Updates.offerStates(this, { if (it.isNotEmpty()) status.text = it }) { showStates(readStates(Core.states()), "downloaded"); showLayers(); showStateMenu() }
+            showStateMenu()
+            return
         }
-        (sortRow.getChildAt(0) as TextView).gravity = android.view.Gravity.CENTER_VERTICAL
+        val name = STATE_NAMES[code] ?: code
+        status.text = "Finding $name…"
+        work.execute {
+            val found = readPlaces(Core.places(WireOut().text("$name, United States").u8(0).bytes())).getOrNull()?.firstOrNull()
+            runOnUiThread {
+                if (found == null) { status.text = "Couldn't find $name on the map"; return@runOnUiThread }
+                goTo(Place(name, found.lat, found.lon, found.box))
+            }
+        }
     }
 
     /** "10ct", "10 pack", "20pk" in a name: the pieces in the package. */
@@ -1133,34 +1242,124 @@ class MainActivity : Activity() {
 
     private enum class Kind { LIST, IDS, NUMBER, YES, ONE_OF }
 
-    private fun chooseFilters() {
-        val all = listOf(
-            Choosable("Form", "forms", Kind.LIST, "forms"),
-            Choosable("Strain type", "strainTypes", Kind.LIST, "strainTypes"),
-            Choosable("Only these brands", "brands", Kind.LIST, "brands"),
-            Choosable("Hide these brands", "excludeBrands", Kind.LIST, "brands"),
-            Choosable("Only these stores", "storeIds", Kind.IDS, "stores"),
-            Choosable("Hide these stores", "excludeStoreIds", Kind.IDS, "stores"),
-            Choosable("Flower kind", "flowerKinds", Kind.LIST, "flowerKinds"),
-            Choosable("Hide flower kinds", "excludeFlowerKinds", Kind.LIST, "flowerKinds"),
-            Choosable("Shelf", "tiers", Kind.LIST, "tiers"),
-            Choosable("Terpenes", "terpenes", Kind.LIST, "terpenes"),
-            Choosable("Deals", "dealKinds", Kind.LIST, fixed = DEALS),
-            Choosable("Store offers", "services", Kind.LIST, fixed = SERVICES),
-            Choosable("Min THC %", "minThcPct", Kind.NUMBER),
-            Choosable("Max price", "maxPrice", Kind.NUMBER),
-            Choosable("Max price per g", "maxPricePerG", Kind.NUMBER),
-            Choosable("Infused", "infused", Kind.ONE_OF, fixed = listOf("only", "exclude")),
-            Choosable("Buying as", "license", Kind.ONE_OF, fixed = listOf("medical", "recreational")),
-            Choosable("Hide prices with data problems", "hideFlagged", Kind.YES),
-            Choosable("Open now", "openNow", Kind.YES),
-        )
-        val titles = all.map { c -> if (filters.containsKey(c.name)) "${c.title} ✓" else c.title }.toTypedArray()
-        AlertDialog.Builder(this).setTitle("Filters")
-            .setItems(titles) { _, i -> chooseOne(all[i]) }
-            .setNegativeButton("Clear all") { _, _ -> filters.clear(); showFilterCount() }
-            .setPositiveButton("Done", null)
-            .show()
+    /**
+     * The Filters panel opened ([on]) or shut. Open, it drops down under the menus in the cards' place, so it's in
+     * reach wherever the page is scrolled to; shut, the cards come back where they were.
+     */
+    private fun showPanel(on: Boolean) {
+        if (on) fillPanel()
+        panel.visibility = if (on) View.VISIBLE else View.GONE
+        scroller.visibility = if (on) View.GONE else View.VISIBLE
+        showFilterCount()
+    }
+
+    /**
+     * The Filters panel's sections, as the web app's side panel had them: Products (what is left out by kind, size,
+     * strain, price and THC), Brands, stores and deals, and Buying as. Lists come from the last search, with counts.
+     */
+    private fun fillPanel() {
+        panelBody.removeAllViews()
+        fun add(v: View) = panelBody.addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(4), 0, 0) })
+        fun heading(s: String) = add(text(s, 17f))
+        fun label(s: String) = add(text(s, 14f).apply { setTextColor(Ui.MUTED); setPadding(dp(2), dp(6), 0, 0) })
+        /** A list to pick several from, shown as a drop-down box with what's picked. */
+        fun many(c: Choosable) {
+            val now = when (val f = filters[c.name]) {
+                is Filter.Texts -> f.values
+                is Filter.Ids -> f.values.map { id -> c.facet?.let { facets[it] }.orEmpty().firstOrNull { it.value == id.toString() }?.label?.ifEmpty { null } ?: id.toString() }
+                else -> emptyList()
+            }
+            label(c.title)
+            add(button(if (now.isEmpty()) "Any ▾" else "${now.joinToString(", ")} ▾") { chooseOne(c) }.apply {
+                gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+        }
+        /** One of a few, as a drop-down. */
+        fun one(title: String, name: String, options: List<Pair<String, String>>) {
+            label(title)
+            val now = (filters[name] as? Filter.Text)?.value ?: ""
+            add(dropDown { i ->
+                val v = options[i].first
+                if (v.isEmpty()) filters.remove(name) else filters[name] = Filter.Text(v)
+                filtersButton.text = filtersLabel()
+            }.apply { choices(options.map { it.second }, options.map { it.second }, options.indexOfFirst { it.first == now }.coerceAtLeast(0)) })
+        }
+        /** A number typed in (empty for none). */
+        fun number(title: String, name: String) = field(title, (filters[name] as? Filter.Number)?.value?.let { num(it) } ?: "",
+            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL).apply {
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun afterTextChanged(e: android.text.Editable?) {
+                    val v = e?.toString()?.toDoubleOrNull()
+                    if (v == null) this@MainActivity.filters.remove(name) else this@MainActivity.filters[name] = Filter.Number(v)
+                    filtersButton.text = filtersLabel()
+                }
+                override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+            })
+        }
+        /** A yes or no. */
+        fun yes(title: String, name: String) = add(CheckBox(this).apply {
+            text = title
+            isChecked = this@MainActivity.filters.containsKey(name)
+            setOnCheckedChangeListener { _, on -> if (on) this@MainActivity.filters[name] = Filter.Yes else this@MainActivity.filters.remove(name); filtersButton.text = filtersLabel() }
+        })
+
+        add(row(button("Clear all") { filters.clear(); onSale.isChecked = false; size.setText(""); showFilterCount() },
+            button("Show results", primary = true) { showPanel(false); search() }))
+
+        heading("Products")
+        label("Product type")
+        add(dropDown { i -> typeChoices.getOrNull(i)?.let { pickType(it); fillPanel() } }.apply {
+            val names = typeChoices.map { c -> if (c.count >= 0) String.format(Locale.US, "%s (%,d)", c.label.ifEmpty { c.value }, c.count) else c.label.ifEmpty { c.value } }
+            choices(names, names, typeChoices.indexOfFirst { it.value == chosenType }.coerceAtLeast(0))
+        })
+        label("Size")
+        if (chosenType.isEmpty() || sizeChoices.isEmpty()) {
+            add(text(if (chosenType.isEmpty()) "Pick a product type for its sizes" else "Search for this type's sizes", 14f))
+        } else {
+            val sizes = listOf(Choice("", -1, "")) + sizeChoices
+            val names = sizes.map { c ->
+                if (c.value.isEmpty()) "All sizes" else String.format(Locale.US, "%s g (%,d)", c.value, c.count) + if (c.label.isNotEmpty()) " · ${c.label}" else ""
+            }
+            val chosen = size.text.toString().toDoubleOrNull()
+            add(dropDown { i -> size.setText(sizes[i].value); filtersButton.text = filtersLabel() }.apply {
+                choices(names, names, sizes.indexOfFirst { if (it.value.isEmpty()) chosen == null else it.value.toDouble() == chosen }.coerceAtLeast(0))
+            })
+        }
+        if (chosenType.isEmpty() || chosenType == "Flower") {
+            many(Choosable("Flower kind", "flowerKinds", Kind.LIST, "flowerKinds"))
+            many(Choosable("Hide flower kinds", "excludeFlowerKinds", Kind.LIST, "flowerKinds"))
+        }
+        many(Choosable("Shelf", "tiers", Kind.LIST, "tiers"))
+        many(Choosable("Terpenes", "terpenes", Kind.LIST, "terpenes"))
+        many(Choosable("Concentrate or vape type", "forms", Kind.LIST, "forms"))
+        many(Choosable("Strain type", "strainTypes", Kind.LIST, "strainTypes"))
+        one("Infused flower and pre-rolls", "infused", listOf("" to "Show all", "only" to "Infused only", "exclude" to "Hide infused"))
+        label("Price and THC")
+        add(row(number("Max price", "maxPrice"), number("Max $/gram", "maxPricePerG"), number("Min THC %", "minThcPct")))
+        add(CheckBox(this).apply {
+            text = "On sale only"
+            isChecked = onSale.isChecked
+            setOnCheckedChangeListener { _, on -> onSale.isChecked = on; filtersButton.text = filtersLabel() }
+        })
+        yes("Open now", "openNow")
+        yes("Hide prices with data problems", "hideFlagged")
+
+        heading("Brands, stores and deals")
+        many(Choosable("Only these brands", "brands", Kind.LIST, "brands"))
+        many(Choosable("Hide these brands", "excludeBrands", Kind.LIST, "brands"))
+        many(Choosable("Only these stores", "storeIds", Kind.IDS, "stores"))
+        many(Choosable("Hide these stores", "excludeStoreIds", Kind.IDS, "stores"))
+        many(Choosable("Store offers", "services", Kind.LIST, fixed = SERVICES))
+        many(Choosable("Deals", "dealKinds", Kind.LIST, fixed = DEALS))
+
+        heading("Buying as")
+        one("Medical or recreational", "license", listOf("" to "Medical or recreational", "medical" to "Medical card holder", "recreational" to "Recreational (no card)"))
+
+        add(row(button("Clear all") { filters.clear(); onSale.isChecked = false; size.setText(""); showFilterCount() },
+            button("Show results", primary = true) { showPanel(false); search() }))
     }
 
     private fun chooseOne(c: Choosable) {
@@ -1223,8 +1422,16 @@ class MainActivity : Activity() {
         b.setNegativeButton("Cancel", null).show()
     }
 
+    /** "Filters ▾", with how many are set. */
+    private fun filtersLabel(): String {
+        val n = filters.size + (if (onSale.isChecked) 1 else 0) + (if (size.text.isNotBlank()) 1 else 0)
+        return if (n == 0) "Filters ▾" else "Filters ($n) ▾"
+    }
+
+    /** The Filters button's count, and the panel again when it's open (a list picked in it). */
     private fun showFilterCount() {
-        filtersButton.text = if (filters.isEmpty()) "Filters" else "Filters (${filters.size})"
+        filtersButton.text = filtersLabel()
+        if (::panel.isInitialized && panel.visibility == View.VISIBLE) fillPanel()
     }
 
     // ---- state files ----
@@ -1335,7 +1542,14 @@ class MainActivity : Activity() {
         }
     }
 
+    /** The state menu shows the state a spot is in. */
+    private fun stateHere(lat: Double, lon: Double) = work.execute {
+        val st = Updates.at(lat, lon)
+        runOnUiThread { showStateMenu(st) }
+    }
+
     private fun showStates(states: Result<List<Kept>>, how: String) {
+        if (::stateMenu.isInitialized) showStateMenu()
         // Push messages follow the states on the phone (nothing in a build without Firebase).
         states.onSuccess { list -> Push.sync(this, list.map { it.state }) }
         status.text = states.fold(
@@ -1407,7 +1621,22 @@ class MainActivity : Activity() {
             Triple("Size", "size", true), Triple("THC", "thc", true), Triple("Distance", "distance", false),
             Triple("Drive", "drive", false), Triple("Deal", "deal_score", false), Triple("Store", "store", false),
         )
-        /** Type chips before the first search gives the real ones with their counts. */
+        /** Cards added to the page at a time as it scrolls down. */
+        const val CARDS_PAGE = 30
+        /** The states' names, for the state menu. */
+        val STATE_NAMES = mapOf(
+            "AL" to "Alabama", "AK" to "Alaska", "AZ" to "Arizona", "AR" to "Arkansas", "CA" to "California", "CO" to "Colorado",
+            "CT" to "Connecticut", "DE" to "Delaware", "DC" to "District of Columbia", "FL" to "Florida", "GA" to "Georgia",
+            "HI" to "Hawaii", "ID" to "Idaho", "IL" to "Illinois", "IN" to "Indiana", "IA" to "Iowa", "KS" to "Kansas",
+            "KY" to "Kentucky", "LA" to "Louisiana", "ME" to "Maine", "MD" to "Maryland", "MA" to "Massachusetts",
+            "MI" to "Michigan", "MN" to "Minnesota", "MS" to "Mississippi", "MO" to "Missouri", "MT" to "Montana",
+            "NE" to "Nebraska", "NV" to "Nevada", "NH" to "New Hampshire", "NJ" to "New Jersey", "NM" to "New Mexico",
+            "NY" to "New York", "NC" to "North Carolina", "ND" to "North Dakota", "OH" to "Ohio", "OK" to "Oklahoma",
+            "OR" to "Oregon", "PA" to "Pennsylvania", "RI" to "Rhode Island", "SC" to "South Carolina", "SD" to "South Dakota",
+            "TN" to "Tennessee", "TX" to "Texas", "UT" to "Utah", "VT" to "Vermont", "VA" to "Virginia", "WA" to "Washington",
+            "WV" to "West Virginia", "WI" to "Wisconsin", "WY" to "Wyoming",
+        )
+        /** Type choices before the first search gives the real ones with their counts. */
         val DEFAULT_TYPES = listOf("Flower", "Pre-rolls", "Vaporizers", "Edibles", "Concentrates", "Drinks", "Tinctures", "Topicals")
     }
 }

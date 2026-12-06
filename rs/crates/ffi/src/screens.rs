@@ -441,7 +441,8 @@ impl Phone {
     /// - 12 check the alerts now; 13 the alerts (count, then kind, title, body, time); 14 clear them.
     /// - 19 the digest: 0 for the day, 1 for the week (`digest`).
     /// - 21 the state updates' server and when they ran (`updates_answer`); 22 set the server (empty for minime's); 23 set
-    ///   the miles the phone's own refresh covers (0 for the whole state).
+    ///   the miles the phone's own refresh covers (0 for the whole state); 27 remove a state from the phone (its code;
+    ///   answers as `states`).
     /// - 24 a store's address for handing a stop to a map app (store id, or 0 and its latitude and longitude;
     ///   `store_address`).
     /// - 15 finish the trip (the cart becomes a trip); 16 the trips (`trips_answer`); 17 set what was paid at a stop
@@ -595,6 +596,12 @@ impl Phone {
                 self.trips_answer()
             }
             21 => self.updates_answer(),
+            27 => {
+                let code = r.text()?;
+                let st = State::parse(code).ok_or_else(|| format!("{code} isn't a state"))?;
+                self.remove(st)?;
+                self.states()
+            }
             23 => {
                 let miles = r.f64()?;
                 self.profile.updates.backup_miles = (miles.is_finite() && miles >= 0.0).then_some(miles);

@@ -89,7 +89,7 @@ class SettingsActivity : Activity() {
             row(button("Add a discount") { addDiscount() }, button("Remove all") { discounts.clear(); showDiscounts() }),
             button("Save settings") { save() }, status,
             text("States on this phone", 16f), statesText,
-            row(button("Update now") { update(emptyList()) }, button("Add a state") { addState() }),
+            row(button("Update now") { update(emptyList()) }, button("Add a state") { addState() }, button("Remove a state") { removeState() }),
             text("When minime can't be reached, the phone refreshes this many miles around it in the state it's in (0 for the whole state; it takes much longer)"),
             row(backupMiles, button("Save miles") { saveMiles() }),
             timerText, updateText,
@@ -267,6 +267,24 @@ class SettingsActivity : Activity() {
 
     /** The server's states not on the phone, the one it's in first, to add one. */
     private fun addState() = Updates.offerStates(this, { updateText.text = it }) { showStates(); showInfo(updateInfo()) }
+
+    /** The states on the phone; the one picked is deleted from it, and updates stop bringing it. */
+    private fun removeState() {
+        val have = readStates(Core.states()).getOrDefault(emptyList()).map { it.state }
+        if (have.isEmpty()) { updateText.text = "No states on the phone."; return }
+        AlertDialog.Builder(this).setTitle("Remove a state").setItems(have.toTypedArray()) { _, i ->
+            val st = have[i]
+            AlertDialog.Builder(this).setMessage("Remove $st from this phone? Add a state brings it back.")
+                .setPositiveButton("Remove") { _, _ ->
+                    val r = readStates(Core.profile(WireOut().u8(27).text(st).bytes()))
+                    r.onFailure { updateText.text = it.message }.onSuccess { list ->
+                        Push.sync(this, list.map { it.state })
+                        showStates()
+                        updateText.text = "$st removed."
+                    }
+                }.setNegativeButton("Cancel", null).show()
+        }.setNegativeButton("Cancel", null).show()
+    }
 
     private fun saveMiles() {
         val miles = backupMiles.text.toString().toDoubleOrNull() ?: return run { status.text = "Miles as a number, 0 for the whole state" }

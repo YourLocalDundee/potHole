@@ -313,6 +313,36 @@ impl Phone {
         Ok(st)
     }
 
+    /// Takes a state off the phone: its file (and any older-format copy) is deleted, and updates stop bringing it.
+    /// Refused while an update or the phone's own refresh runs, since either would put the file back. A search still
+    /// reading the file keeps its map until it's done.
+    pub(crate) fn remove(&mut self, st: State) -> Result<(), String> {
+        if crate::updates::running() || crate::backup::running() {
+            return Err("An update is running: remove the state when it's done".into());
+        }
+        if !self.states.iter().any(|k| k.state == st) && !self.carried.contains(&st) {
+            return Err(format!("{} isn't on the phone", st.usps()));
+        }
+        self.states.retain(|k| k.state != st);
+        self.carried.retain(|c| *c != st);
+        if self.last.as_ref().map(|l| l.state) == Some(st) {
+            self.last = None;
+        }
+        if last_state(&self.files_dir) == Some(st) {
+            let _ = std::fs::remove_file(self.files_dir.join("last_state"));
+        }
+        let path = self.dir.join(file_name(st));
+        let mut gone = Vec::new();
+        if path.exists() {
+            gone.push(path);
+        }
+        gone.extend(older_files(&self.dir, st));
+        for p in gone {
+            std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+        Ok(())
+    }
+
     /// The states on the phone: count, then each one's code, refresh sequence, build time and size in bytes.
     pub fn states(&self) -> Vec<u8> {
         let mut o = Out::ok();
@@ -675,6 +705,26 @@ mod tests {
         let (offers, stores, ms, _sq, rows) = (a.u32().unwrap(), a.u32().unwrap(), a.f64().unwrap(), a.f64().unwrap(), a.u32().unwrap());
         eprintln!("{offers} offers at {stores} stores in {ms:.1} ms, {rows} rows; first: {}", a.text().unwrap());
         assert!(rows > 0 && rows <= 5);
+    }
+
+    /// A state taken off the phone (Settings, Remove a state): its file is gone, the phone has no states, a search
+    /// there says so, and opening again finds none.
+    #[test]
+    fn remove_a_state() {
+        let Some(file) = std::env::var_os("POTHOLE_TEST_PACK") else { return };
+        let dir = tempfile::tempdir().unwrap();
+        let mut phone = Phone::open(dir.path()).unwrap();
+        let st = phone.import(Path::new(&file)).unwrap();
+        let path = dir.path().join("states").join(file_name(st));
+        assert!(path.exists());
+        phone.remove(st).unwrap();
+        assert!(!path.exists());
+        assert!(phone.states.is_empty());
+        assert!(phone.remove(st).is_err());
+        let mut req = Out::default();
+        req.text("").u8(0).f64(36.154).f64(-95.9928).f64(25.0).u32(0).u8(0).u32(5).text("").text("").u32(0);
+        assert!(phone.search(&req.finish()).is_err());
+        assert!(Phone::open(dir.path()).unwrap().states.is_empty());
     }
 
     /// Every screen's call on a real state file (`POTHOLE_TEST_PACK`): the product page, the deals list, the Reports
