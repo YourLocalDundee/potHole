@@ -411,6 +411,7 @@ class MainActivity : Activity() {
                 }
             }
         })
+        restoreScreen()
         openStates()
     }
 
@@ -425,15 +426,96 @@ class MainActivity : Activity() {
         mapView.getMapAsync { m ->
             map = m
             val h = HomeArea.home(this)
-            m.cameraPosition = CameraPosition.Builder().target(if (h != null) LatLng(h.lat, h.lon) else LatLng(36.154, -95.9928)).zoom(8.5).build()
+            // Where the map was when the app was last left, else home.
+            m.cameraPosition = savedCamera ?: CameraPosition.Builder().target(if (h != null) LatLng(h.lat, h.lon) else LatLng(36.154, -95.9928)).zoom(8.5).build()
             m.cameraPosition.target?.let { stateHere(it.latitude, it.longitude) }
             // The offline map when a state's map is on the phone (Settings), else OpenFreeMap online.
-            m.setStyle(OfflineMap.style(this)?.let { Style.Builder().fromJson(it) } ?: Style.Builder().fromUri(STYLE)) { style -> addLayers(style); showLayers() }
+            m.setStyle(OfflineMap.style(this)?.let { Style.Builder().fromJson(it) } ?: Style.Builder().fromUri(STYLE)) { style ->
+                addLayers(style); showLayers(); showArea(); if (lastPins.isNotEmpty()) showPins(lastPins)
+            }
             m.addOnMapClickListener { at -> tapped(m, at) }
             // A pinch only zooms: two fingers never turn the map (the library starts turning at a 3 degree twist and
             // then holds the zoom back, so a pinch kept turning the map). The map stays north up.
             m.uiSettings.isRotateGesturesEnabled = false
         }
+    }
+
+    // ---- the Search screen kept between openings ----
+
+    /** Where the map was when the app was last left, for startMap. */
+    private var savedCamera: CameraPosition? = null
+    /** The search on screen when the app was last left, run again once the states are open. */
+    private var savedRequest: ByteArray? = null
+
+    /**
+     * Keeps the Search screen for the next opening (Joseph: "my selected State searches and all the other stuff I had
+     * were gone"): the pin or shapes, every box and field, the types, filters and sort, the map's spot and the search.
+     */
+    private fun saveScreen() {
+        if (!::words.isInitialized) return
+        val o = org.json.JSONObject()
+        pin?.let { o.put("pin", org.json.JSONArray(listOf(it.latitude, it.longitude))) }
+        o.put("shapes", org.json.JSONArray(shapes.map { s -> org.json.JSONArray(s.map { p -> org.json.JSONArray(listOf(p[0], p[1])) }) }))
+        for ((k, v) in fieldsKept()) o.put(k, v.text.toString())
+        o.put("group", group.isChecked)
+        o.put("onSale", onSale.isChecked)
+        o.put("sortKey", sortKey)
+        o.put("sortDesc", sortDesc)
+        o.put("types", org.json.JSONArray(chosenTypes))
+        val f = org.json.JSONObject()
+        for ((k, v) in filters) f.put(k, when (v) {
+            is Filter.Texts -> org.json.JSONObject().put("texts", org.json.JSONArray(v.values))
+            is Filter.Number -> org.json.JSONObject().put("number", v.value)
+            is Filter.Yes -> org.json.JSONObject().put("yes", true)
+            is Filter.Numbers -> org.json.JSONObject().put("numbers", org.json.JSONArray(v.values))
+            is Filter.Ids -> org.json.JSONObject().put("ids", org.json.JSONArray(v.values))
+            is Filter.Text -> org.json.JSONObject().put("text", v.value)
+        })
+        o.put("filters", f)
+        map?.cameraPosition?.let { c -> c.target?.let { t -> o.put("camera", org.json.JSONArray(listOf(t.latitude, t.longitude, c.zoom))) } }
+        lastRequest?.let { o.put("request", android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP)) }
+        getSharedPreferences("screen", MODE_PRIVATE).edit().putString("search", o.toString()).apply()
+    }
+
+    private fun fieldsKept() = listOf("where" to where, "miles" to miles, "nearest" to nearest, "minutes" to minutes, "size" to size, "words" to words)
+
+    /** Puts back what saveScreen kept; the search itself runs again once the states are open (openStates). */
+    private fun restoreScreen() {
+        val kept = getSharedPreferences("screen", MODE_PRIVATE).getString("search", null) ?: return
+        val o = runCatching { org.json.JSONObject(kept) }.getOrNull() ?: return
+        fun nums(a: org.json.JSONArray) = List(a.length()) { a.getDouble(it) }
+        fun texts(a: org.json.JSONArray) = List(a.length()) { a.getString(it) }
+        runCatching {
+            o.optJSONArray("pin")?.let { pin = LatLng(it.getDouble(0), it.getDouble(1)) }
+            o.optJSONArray("shapes")?.let { a ->
+                shapes.clear()
+                for (i in 0 until a.length()) a.getJSONArray(i).let { s -> shapes.add(List(s.length()) { j -> s.getJSONArray(j).let { p -> doubleArrayOf(p.getDouble(0), p.getDouble(1)) } }) }
+            }
+            for ((k, v) in fieldsKept()) if (o.has(k)) v.setText(o.getString(k))
+            group.isChecked = o.optBoolean("group")
+            onSale.isChecked = o.optBoolean("onSale")
+            sortKey = o.optString("sortKey")
+            sortDesc = o.optBoolean("sortDesc")
+            o.optJSONArray("types")?.let { chosenTypes = texts(it) }
+            o.optJSONObject("filters")?.let { f ->
+                filters.clear()
+                for (k in f.keys()) f.getJSONObject(k).let { v ->
+                    filters[k] = when {
+                        v.has("texts") -> Filter.Texts(texts(v.getJSONArray("texts")))
+                        v.has("number") -> Filter.Number(v.getDouble("number"))
+                        v.has("numbers") -> Filter.Numbers(nums(v.getJSONArray("numbers")))
+                        v.has("ids") -> v.getJSONArray("ids").let { a -> Filter.Ids(List(a.length()) { a.getInt(it) }) }
+                        v.has("text") -> Filter.Text(v.getString("text"))
+                        else -> Filter.Yes
+                    }
+                }
+            }
+            o.optJSONArray("camera")?.let { c -> savedCamera = CameraPosition.Builder().target(LatLng(c.getDouble(0), c.getDouble(1))).zoom(c.getDouble(2)).build() }
+            o.optString("request").takeIf { it.isNotEmpty() }?.let { savedRequest = android.util.Base64.decode(it, android.util.Base64.NO_WRAP) }
+        }
+        showSorts()
+        showTypes(typeChoices)
+        filtersButton.text = filtersLabel()
     }
 
     // ---- the area ----
@@ -1584,6 +1666,8 @@ class MainActivity : Activity() {
             showStates(states, "opened in $ms ms")
             showLayers()
             reportFullyDrawn()
+            // The search on screen when the app was last left comes back (a saved search opened from Saved goes first).
+            if (intent?.getByteArrayExtra("request") == null) savedRequest?.let { savedRequest = null; run(it) }
             // A newer app on the download page: say so (once a day while it's out).
             // The update notification was tapped: install it; else say when one is out.
             if (intent?.getBooleanExtra(AppUpdate.EXTRA_INSTALL, false) == true) {
@@ -1676,7 +1760,7 @@ class MainActivity : Activity() {
     // ---- the map's lifecycle ----
 
     override fun onStart() { super.onStart(); started = true; if (::mapView.isInitialized) mapView.onStart() }
-    override fun onResume() { super.onResume(); resumed = true; if (::mapView.isInitialized) mapView.onResume(); AppUpdate.resume(this) }    override fun onPause() { resumed = false; if (::mapView.isInitialized) mapView.onPause(); super.onPause() }
+    override fun onResume() { super.onResume(); resumed = true; if (::mapView.isInitialized) mapView.onResume(); AppUpdate.resume(this) }    override fun onPause() { saveScreen(); resumed = false; if (::mapView.isInitialized) mapView.onPause(); super.onPause() }
     override fun onStop() { started = false; if (::mapView.isInitialized) mapView.onStop(); super.onStop() }
     override fun onDestroy() { if (::mapView.isInitialized) mapView.onDestroy(); super.onDestroy() }
     override fun onLowMemory() { super.onLowMemory(); if (::mapView.isInitialized) mapView.onLowMemory() }
