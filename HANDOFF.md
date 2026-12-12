@@ -102,6 +102,16 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 
 ## Next session: where things stand
 
+**2026-12-12 (evening): app 0.6.21 (131), the pinch.** Joseph: "every time I try to zoom out or zoom in I'm
+rotating my screen instead". 0.6.20's `isDisableRotateWhenScaling = true` changed nothing: it is the library's default.
+The real cause, read from MapLibre 13.6.1's `MapGestureDetector`: a zoom starts only when the fingers spread faster
+than `maplibre_minimum_scale_speed` (0.6dp a ms; 0.9dp at an angle), while a turn starts at a 3 degree twist and then
+holds the zoom back. A slow, careful pinch turned the map and never zoomed. Now: `uiSettings.isRotateGesturesEnabled =
+false` (the map stays north up) and `res/values/map_gestures.xml` sets both speeds to 0.05dp. Checked on the emulator
+with real two-finger touches (root, `sendevent` on the multi-touch device, scratch script): before, a slow straight
+pinch did nothing and a slow twisted one turned the map; after, slow pinches zoom in and out, twisted or not, and the
+map stays north up.
+
 **2026-12-12 (later): app 0.6.20 (130) on the download page**, Joseph's second list the same day:
 - **Cameras, Several areas and Drive times are gone** from More options (his words: "remove the cameras several
   areas drive times buttons"). A new pin, shape or Find replaces the area; the camera layers are off the map; the

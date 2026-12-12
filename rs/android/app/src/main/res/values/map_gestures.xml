@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The map library starts a pinch zoom only when the fingers spread fast (0.6dp a millisecond, 0.9dp when they
+     sit at an angle), so a slow, careful pinch did nothing or turned the map. Any spread now zooms. -->
+<resources>
+    <dimen name="maplibre_minimum_scale_speed">0.05dp</dimen>
+    <dimen name="maplibre_minimum_angled_scale_speed">0.05dp</dimen>
+</resources>

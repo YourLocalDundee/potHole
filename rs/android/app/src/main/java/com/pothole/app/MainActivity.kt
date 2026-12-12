@@ -428,8 +428,9 @@ class MainActivity : Activity() {
             // The offline map when a state's map is on the phone (Settings), else OpenFreeMap online.
             m.setStyle(OfflineMap.style(this)?.let { Style.Builder().fromJson(it) } ?: Style.Builder().fromUri(STYLE)) { style -> addLayers(style); showLayers() }
             m.addOnMapClickListener { at -> tapped(m, at) }
-            // A pinch zooms and nothing else: the map doesn't turn while two fingers are zooming.
-            m.uiSettings.isDisableRotateWhenScaling = true
+            // A pinch only zooms: two fingers never turn the map (the library starts turning at a 3 degree twist and
+            // then holds the zoom back, so a pinch kept turning the map). The map stays north up.
+            m.uiSettings.isRotateGesturesEnabled = false
         }
     }
 
