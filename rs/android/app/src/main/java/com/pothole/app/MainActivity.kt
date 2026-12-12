@@ -132,10 +132,10 @@ class MainActivity : Activity() {
      * The drop-downs over the page, always in reach while the cards scroll: the product type (each search's counts),
      * the sort, and Filters, which opens [panel] under them.
      */
-    private lateinit var typeMenu: Spinner
-    private lateinit var sortMenu: Spinner
+    private lateinit var typeButton: Button
+    private lateinit var sortButton: Button
     private lateinit var reverseButton: Button
-    /** The type choices the menu shows ("" first, for all types). */
+    /** The type choices the Types list shows, each with a check mark. */
     private var typeChoices: List<Choice> = emptyList()
     /** The last search's sizes for the chosen type, for the Filters panel's Size menu. */
     private var sizeChoices: List<Choice> = emptyList()
@@ -145,29 +145,28 @@ class MainActivity : Activity() {
     /** The sort column ("" is price per gram) and whether it runs high to low. */
     private var sortKey = ""
     private var sortDesc = false
-    /** Picking the search (where, how far, what) or reading its results; the map shows while picking, or on "Map". */
-    private lateinit var setupTop: View
-    private lateinit var setupBottom: View
-    private lateinit var resultsBar: View
     private lateinit var mapBox: FrameLayout
-    private lateinit var mapButton: Button
+    /** What the pins' colors mean, under the map once a search has put pins on it. */
+    private lateinit var pinsKey: TextView
     private lateinit var draw: View
+    /** The drawing tools that stay chosen until used (Pin, Shape, Freehand, Edit): the chosen one is lit. */
+    private val toolButtons = mutableMapOf<Mode, Button>()
+    private lateinit var toolHint: TextView
     /** The state the map is in (the phone's states, then "Add a state…"). */
     private lateinit var stateMenu: Spinner
     private var stateCodes: List<String> = emptyList()
-    /** One page that scrolls: the search's boxes and map on top, then the cards, added a page at a time. */
+    /** One page that scrolls: where and how far, the map, then the cards, added a page at a time. The search box stays
+     *  at the bottom of the screen. */
     private lateinit var scroller: android.widget.ScrollView
     private lateinit var cardsBox: LinearLayout
-    /** Whether the results are showing (the boxes and map folded away) rather than the search's boxes. */
-    private var inResults = false
     /** The shown rows, for a tap's product page or cart, and the search that found them, for Save. */
     private var shown: List<Row> = emptyList()
     /** The shown rows' cards, each made when its row is first drawn, and which row is the sponsored one (-1: none). */
     private var cards: Array<CharSequence?> = emptyArray()
     private var sponsoredAt = -1
     private var lastRequest: ByteArray? = null
-    private val types = mutableListOf(ALL_TYPES)
-    private var chosenType = ""
+    /** The product types ticked (none: all types). */
+    private var chosenTypes: List<String> = emptyList()
     /** The filters set in the Filters dialog, by the search's names. Type, size and on sale have their own controls. */
     private val filters = linkedMapOf<String, Filter>()
     /** The last search's filter choices, for the Filters dialog. */
@@ -175,6 +174,11 @@ class MainActivity : Activity() {
     private lateinit var filtersButton: Button
     /** Set while the code itself sets a menu's choice, so the menu doesn't act on it. */
     private var settingMenus = false
+    /** The filters as they were when the Filters panel opened, for Cancel and the back button. */
+    private var panelBefore: PanelBefore? = null
+    private class PanelBefore(val filters: Map<String, Filter>, val onSale: Boolean, val size: String, val types: List<String>, val sortKey: String)
+    /** The back button's catch while the panel is open (Android 13 and up; older phones use onBackPressed). */
+    private var backCatch: Any? = null
 
     /** The area: a pin, or whole shapes. A finished shape never changes; only Clear, Undo or a new one replaces it. */
     private var pin: LatLng? = null
@@ -196,7 +200,15 @@ class MainActivity : Activity() {
         super.onCreate(saved)
         val number = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
 
-        status = TextView(this).apply { text = "Opening…"; textSize = 13f; setTextColor(Ui.MUTED); maxLines = 3 }
+        // The line of messages under the header; it takes no room while it says nothing.
+        status = TextView(this).apply {
+            text = "Opening…"; textSize = 13f; setTextColor(Ui.MUTED); maxLines = 3
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun afterTextChanged(e: android.text.Editable?) { visibility = if (e.isNullOrBlank()) View.GONE else View.VISIBLE }
+                override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+            })
+        }
         // Freehand and Edit: while drawing or editing, this layer over the map takes the touches, so the map doesn't move.
         draw = View(this).apply { visibility = View.GONE; setOnTouchListener { _, e -> if (mode == Mode.EDIT) edit(e) else freehand(e) } }
         where = field("City, address or ZIP", "", InputType.TYPE_CLASS_TEXT)
@@ -215,13 +227,15 @@ class MainActivity : Activity() {
         val tools = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(4), dp(4), dp(4), dp(4))
-            for ((label, go) in listOf<Pair<String, () -> Unit>>(
-                "Pin" to { setMode(Mode.PIN) }, "Shape" to { setMode(Mode.SHAPE) }, "Freehand" to { setMode(Mode.FREEHAND) },
-                "Edit" to { setMode(if (mode == Mode.EDIT) Mode.MOVE else Mode.EDIT) }, "Undo" to { undo() }, "Redo" to { redo() },
-                "Clear" to { clearArea() },
+            for ((label, tool, go) in listOf<Triple<String, Mode?, () -> Unit>>(
+                Triple("Pin", Mode.PIN, { setMode(Mode.PIN) }), Triple("Shape", Mode.SHAPE, { setMode(Mode.SHAPE) }),
+                Triple("Freehand", Mode.FREEHAND, { setMode(Mode.FREEHAND) }),
+                Triple("Edit", Mode.EDIT, { setMode(if (mode == Mode.EDIT) Mode.MOVE else Mode.EDIT) }),
+                Triple("Undo", null, { undo() }), Triple("Redo", null, { redo() }), Triple("Clear", null, { clearArea() }),
             )) addView(button(label, onClick = go).apply {
                 background = rounded(0xF2FFFFFF.toInt(), Ui.LINE, 18)
                 minHeight = dp(34); minimumHeight = dp(34); textSize = 13f
+                if (tool != null) toolButtons[tool] = this
             }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { setMargins(dp(3), 0, dp(3), 0) })
         }
         // The page scrolls up and down; a touch that starts on the map stays with the map (moving it, drawing).
@@ -237,6 +251,14 @@ class MainActivity : Activity() {
             isHorizontalScrollBarEnabled = false
             addView(tools)
         }, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, android.view.Gravity.TOP))
+        toolHint = TextView(this).apply {
+            textSize = 13f; setTextColor(Ui.BAR); visibility = View.GONE
+            background = rounded(0xF2FFFFFF.toInt(), Ui.LINE, 12)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+        }
+        mapBox.addView(toolHint, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, android.view.Gravity.TOP or android.view.Gravity.START).apply {
+            setMargins(dp(8), dp(48), dp(64), 0)
+        })
         // Big zoom, north and here buttons: the map has none of its own, and pinching isn't obvious to everyone.
         val zoom = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -319,50 +341,43 @@ class MainActivity : Activity() {
             pairs.forEachIndexed { i, (v, w) -> addView(v, LinearLayout.LayoutParams(0, WRAP_CONTENT, w).apply { if (i > 0) setMargins(dp(6), 0, 0, 0) }) }
         }
 
-        // The drop-downs: product type, sort (with its direction), Filters.
-        typeMenu = dropDown { i -> pickType(typeChoices.getOrNull(i) ?: return@dropDown) }
+        // The top row, four buttons of one look: product types (a list with check marks), sort, its direction, Filters.
+        typeButton = button("All types ▾") { chooseTypes() }
         showTypes(DEFAULT_TYPES.map { Choice(it, -1, it) })
-        sortMenu = dropDown { i ->
-            val (_, key, highFirst) = SORTS.getOrNull(i) ?: return@dropDown
-            if (key == sortKey) return@dropDown
-            sortKey = key
-            sortDesc = highFirst
-            showSorts()
-            if (lastRequest != null) search()
-        }
+        sortButton = button("Sort ▾") { chooseSort() }
         reverseButton = button("⇅") {
             sortDesc = !sortDesc
             showSorts()
             if (lastRequest != null) search()
         }
         showSorts()
-        val menus = line(typeMenu to 1.25f, sortMenu to 1.25f, reverseButton to 0.45f, filtersButton to 1f)
+        for (b in listOf(typeButton, sortButton, reverseButton, filtersButton)) { b.maxLines = 1; b.ellipsize = android.text.TextUtils.TruncateAt.END }
+        val menus = line(typeButton to 1.2f, sortButton to 1.2f, reverseButton to 0.55f, filtersButton to 1.05f)
         panelBody = with(Ui) { stack() }
         panel = android.widget.ScrollView(this).apply { addView(panelBody); visibility = View.GONE }
 
         stateMenu = dropDown { i -> pickState(i) }
-        setupTop = with(Ui) {
+        val setupTop = with(Ui) {
             stack(
                 line(where to 3f, stateMenu to 1.3f, button("Find") { findPlace() } to 1.1f),
                 radius,
             )
         }
-        setupBottom = with(Ui) {
-            stack(
-                line(words to 3f, button("Search", primary = true) { search() } to 1.3f),
-                row(onSale, moreButton),
-                more,
-            )
+        val options = with(Ui) { stack(row(onSale, moreButton), more) }
+        pinsKey = TextView(this).apply {
+            text = "Pins: green the cheapest per gram, red the dearest; faded, a menu over a week old."
+            textSize = 12f; setTextColor(Ui.MUTED); visibility = View.GONE
         }
-        mapButton = button("Show map") { showMap(mapBox.visibility != View.VISIBLE) }
-        resultsBar = line(button("◀ Change search") { pickMode() } to 1.5f, mapButton to 1f)
+        // The search box: always at the bottom of the screen, wherever the page is scrolled to.
+        val searchBar = line(words to 3f, button("Search", primary = true) { search() } to 1.3f)
         cardsBox = with(Ui) { stack() }
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            for (v in listOf(setupTop, resultsBar)) addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(4), 0, 0) })
-            // The map keeps a fixed height in the page, so the cards come after it when scrolling down.
-            addView(mapBox, LinearLayout.LayoutParams(MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.48).toInt()).apply { setMargins(0, dp(6), 0, dp(4)) })
-            addView(setupBottom, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(setupTop, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(4), 0, 0) })
+            // The map keeps a fixed height in the page, before and after a search, so the cards come after it when scrolling down.
+            addView(mapBox, LinearLayout.LayoutParams(MATCH_PARENT, (resources.displayMetrics.heightPixels * MAP_SHARE).toInt()).apply { setMargins(0, dp(6), 0, dp(4)) })
+            addView(pinsKey, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(options, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(cardsBox, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(6), 0, dp(12)) })
         }
         scroller = android.widget.ScrollView(this).apply {
@@ -380,10 +395,11 @@ class MainActivity : Activity() {
                 addView(menus, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(4), 0, 0) })
                 addView(panel, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { setMargins(0, dp(4), 0, 0) })
                 addView(scroller, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f).apply { setMargins(0, dp(4), 0, 0) })
+                addView(searchBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(6), 0, dp(6)) })
             }
         })
         showStateMenu()
-        pickMode()
+        showPanel(false)
 
         // The map after the first frame: the screen and the states' list show first, then the map's engine (its 10.8 MB
         // library and a GL surface) starts. Started in onCreate it held the first frame back 50 to 130 ms and the
@@ -427,12 +443,19 @@ class MainActivity : Activity() {
     private fun setMode(m: Mode) {
         mode = m
         draw.visibility = if (m == Mode.FREEHAND || m == Mode.EDIT) View.VISIBLE else View.GONE
-        status.text = when (m) {
+        // What the chosen tool does, on the map under the tools (nothing on the page moves for it).
+        toolHint.text = when (m) {
             Mode.PIN -> "Tap the map to drop a pin"
             Mode.FREEHAND -> "Draw the area with your finger"
             Mode.SHAPE -> "Tap each corner; tap the first corner to close the shape"
             Mode.EDIT -> if (shapes.isEmpty()) "Draw a shape first, then Edit moves it or its corners" else "Drag a corner to move it, or drag inside a shape to move it all; Edit again when done"
-            Mode.MOVE -> status.text
+            Mode.MOVE -> ""
+        }
+        toolHint.visibility = if (m == Mode.MOVE) View.GONE else View.VISIBLE
+        for ((tool, b) in toolButtons) {
+            val on = tool == m
+            b.background = rounded(if (on) Ui.GREEN else 0xF2FFFFFF.toInt(), if (on) 0 else Ui.LINE, 18)
+            b.setTextColor(if (on) Color.WHITE else Ui.NAV)
         }
         showHandles()
     }
@@ -669,20 +692,14 @@ class MainActivity : Activity() {
 
     private fun showArea() {
         val features = mutableListOf<Feature>()
-        var sq = 0.0
         shapes.forEachIndexed { i, s -> features.add(polygon(s).apply { addNumberProperty("shape", i) }) }
         pin?.let { p ->
             features.add(Feature.fromGeometry(Point.fromLngLat(p.longitude, p.latitude)))
             if (milesValue() > 0) {
-                readRing(Core.circle(WireOut().f64(p.latitude).f64(p.longitude).f64(milesValue()).bytes())).onSuccess {
-                    features.add(polygon(it.points))
-                    sq += it.squareMiles
-                }
+                readRing(Core.circle(WireOut().f64(p.latitude).f64(p.longitude).f64(milesValue()).bytes())).onSuccess { features.add(polygon(it.points)) }
             }
         }
-        for (s in shapes) readRing(Core.shape(ringRequest(s))).onSuccess { sq += it.squareMiles }
         source("area")?.setGeoJson(FeatureCollection.fromFeatures(features))
-        if (features.isNotEmpty()) status.text = String.format(Locale.US, "Area: %,.0f sq mi", sq)
         // The area's state starts being read in now (only the state searched last is when the app opens), so the
         // search doesn't wait on storage.
         (pin ?: shapes.firstOrNull()?.let { s -> LatLng(s.sumOf { it[1] } / s.size, s.sumOf { it[0] } / s.size) })?.let { at ->
@@ -708,12 +725,7 @@ class MainActivity : Activity() {
             }
         }
         source("stores")?.setGeoJson(FeatureCollection.fromFeatures(features))
-        pinsDrawn = true
-    }
-
-    /** A search's pins are drawn when the map is next on screen: the results hide it, and most searches never show it. */
-    private fun drawPins() {
-        if (!pinsDrawn && mapBox.visibility == View.VISIBLE) showPins(lastPins)
+        pinsKey.visibility = if (pins.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun polygon(ring: List<DoubleArray>) = Feature.fromGeometry(Polygon.fromLngLats(listOf(ring.map { Point.fromLngLat(it[0], it[1]) })))
@@ -787,8 +799,10 @@ class MainActivity : Activity() {
             else -> map?.cameraPosition?.target?.let { c -> pin = c; showArea(); Area.Point(c.latitude, c.longitude) }
                 ?: run { status.text = "Type a ZIP code or city and tap Find first."; return }
         }
+        // Searching from the Filters panel takes what's set in it.
+        if (panel.visibility == View.VISIBLE) showPanel(false)
         val all = LinkedHashMap<String, Filter>(filters)
-        if (chosenType.isNotEmpty()) all["productTypes"] = Filter.Texts(listOf(chosenType))
+        if (chosenTypes.isNotEmpty()) all["productTypes"] = Filter.Texts(chosenTypes)
         size.text.toString().toDoubleOrNull()?.let { all["sizesG"] = Filter.Numbers(listOf(it)) }
         if (onSale.isChecked) all["onSaleOnly"] = Filter.Yes
         val wants = Wants(
@@ -864,54 +878,21 @@ class MainActivity : Activity() {
             val (arranged, sponsored) = Sponsors.arrange(Hidden.filter(this, f.rows))
             list(arranged, sponsored)
             if (sponsored >= 0) Sponsors.count(this, arranged[sponsored].storeId, false)
-            val sq = if (f.squareMiles.isNaN()) "" else String.format(Locale.US, ", %,.0f sq mi", f.squareMiles)
-            status.text = String.format(Locale.US, "%,d offers at %d stores%s", f.offers, f.stores, sq) +
+            status.text = String.format(Locale.US, "%,d offers at %d stores", f.offers, f.stores) +
                 (if (Search.withTimes) String.format(Locale.US, ": search %.0f ms, %d ms in all", f.ms, ms) else "") +
                 f.warnings.joinToString("") { "\n⚠ $it" }
             lastPins = f.pins
-            pinsDrawn = false
+            showPins(f.pins)
             facets = f.facets
             showTypes(f.facets["productTypes"].orEmpty())
             showSizes(f.facets["sizesG"].orEmpty())
             if (panel.visibility == View.VISIBLE) fillPanel()
-            resultsMode()
+            // The page stays where it is, map and all; scrolled down in the last search's cards, it goes to the first new card.
+            scroller.post { if (scroller.scrollY > cardsBox.top) scroller.scrollTo(0, cardsBox.top) }
         }.onFailure { status.text = it.message }
     }
 
-    // ---- picking and results ----
-
-    /** Picking the search: where, how far, what; the map to draw on. The last results stay under it. */
-    private fun pickMode() {
-        inResults = false
-        showPanel(false)
-        setupTop.visibility = View.VISIBLE
-        setupBottom.visibility = View.VISIBLE
-        resultsBar.visibility = View.GONE
-        mapBox.visibility = View.VISIBLE
-        mapButton.text = "Hide map"
-        drawPins()
-        scroller.post { scroller.scrollTo(0, 0) }
-    }
-
-    /** The results take the page; the map only on "Show map". */
-    private fun resultsMode() {
-        inResults = true
-        showPanel(false)
-        setupTop.visibility = View.GONE
-        setupBottom.visibility = View.GONE
-        resultsBar.visibility = View.VISIBLE
-        showMap(false)
-        scroller.post { scroller.scrollTo(0, 0) }
-    }
-
-    private fun showMap(on: Boolean) {
-        mapBox.visibility = if (on) View.VISIBLE else View.GONE
-        drawPins()
-        mapButton.text = if (on) "Hide map" else "Show map"
-        // What the pins' colors mean, once, when the map comes up over the results.
-        val key = "\nPins: green the cheapest per gram, red the dearest; faded, a menu over a week old."
-        if (on && inResults && !status.text.contains(key.trim())) status.append(key)
-    }
+    // ---- the menus ----
 
     /**
      * A drop-down: a closed box showing the choice with ▾, a list when tapped; [picked] gets the position the person
@@ -967,26 +948,62 @@ class MainActivity : Activity() {
         settingMenus = false
     }
 
-    /** The Type menu: "All types", then each type (with its count after a search). */
+    /** The types the Types list offers (with their counts after a search); a ticked one the search didn't list stays. */
     private fun showTypes(choices: List<Choice>) {
-        typeChoices = listOf(Choice("", -1, "All types")) + choices
-        fun name(c: Choice) = c.label.ifEmpty { c.value }
-        val open = typeChoices.map { c -> if (c.count >= 0) String.format(Locale.US, "%s (%,d)", name(c), c.count) else name(c) }
-        typeMenu.choices(typeChoices.map(::name), open, typeChoices.indexOfFirst { it.value == chosenType }.coerceAtLeast(0))
+        typeChoices = choices + chosenTypes.filter { t -> choices.none { it.value == t } }.map { Choice(it, -1, it) }
+        typeButton.text = when (chosenTypes.size) {
+            0 -> "All types ▾"
+            1 -> "${typeName(chosenTypes[0])} ▾"
+            else -> "${chosenTypes.size} types ▾"
+        }
     }
 
-    /** A type picked in the Type menu: only that type's cards (searched again when there are results). */
-    private fun pickType(c: Choice) {
-        if (c.value == chosenType) return
+    private fun typeName(value: String) = typeChoices.firstOrNull { it.value == value }?.label?.ifEmpty { null } ?: value
+
+    /** A type's line in a list: its name, and its count after a search. */
+    private fun typeLine(c: Choice) = c.label.ifEmpty { c.value }.let { if (c.count >= 0) String.format(Locale.US, "%s (%,d)", it, c.count) else it }
+
+    /** The Types list: every type with a check mark, as many ticked as wanted. */
+    private fun chooseTypes() {
+        val choices = typeChoices
+        val picked = choices.map { it.value in chosenTypes }.toBooleanArray()
+        AlertDialog.Builder(this).setTitle("Product types")
+            .setMultiChoiceItems(choices.map(::typeLine).toTypedArray(), picked) { _, i, on -> picked[i] = on }
+            .setPositiveButton("OK") { _, _ -> pickTypes(choices.filterIndexed { i, _ -> picked[i] }.map { it.value }) }
+            .setNeutralButton("All types") { _, _ -> pickTypes(emptyList()) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    /** The types ticked: only their cards. With results on the page it searches again, unless [searchNow] is off. */
+    private fun pickTypes(values: List<String>, searchNow: Boolean = true) {
+        if (values == chosenTypes) return
         // Another type's sizes differ: the size chosen for the last one goes.
         size.setText("")
-        chosenType = c.value
+        chosenTypes = values
         // Edibles and drinks compare by THC, not weight: their sort follows the type.
-        val dose = c.value == "Edibles" || c.value == "Drinks"
+        val dose = values.isNotEmpty() && values.all { it == "Edibles" || it == "Drinks" }
         if (dose && sortKey == "") sortKey = "price_per_100mg_thc"
         if (!dose && sortKey == "price_per_100mg_thc") sortKey = ""
+        showTypes(typeChoices)
         showSorts()
-        if (lastRequest != null) search()
+        if (searchNow && lastRequest != null) search()
+    }
+
+    /** The Sort list, dropped down from its button. */
+    private fun chooseSort() {
+        val menu = android.widget.PopupMenu(this, sortButton)
+        SORTS.forEachIndexed { i, (label, key, _) -> menu.menu.add(0, i, i, if (key == sortKey) "✓ $label" else label) }
+        menu.setOnMenuItemClickListener { item ->
+            val (_, key, highFirst) = SORTS[item.itemId]
+            if (key != sortKey) {
+                sortKey = key
+                sortDesc = highFirst
+                showSorts()
+                if (lastRequest != null) search()
+            }
+            true
+        }
+        menu.show()
     }
 
     /**
@@ -995,15 +1012,12 @@ class MainActivity : Activity() {
      * Filters panel's Size menu.
      */
     private fun showSizes(choices: List<Choice>) {
-        sizeChoices = if (chosenType.isEmpty()) emptyList() else choices.filter { it.value.toDoubleOrNull() != null }.sortedBy { it.value.toDouble() }
+        sizeChoices = if (chosenTypes.size != 1) emptyList() else choices.filter { it.value.toDoubleOrNull() != null }.sortedBy { it.value.toDouble() }
     }
 
-    /** The Sort menu shows the chosen sort and its direction; ⇅ turns the direction around. */
+    /** The Sort button shows the chosen sort; ⇅ shows its direction and turns it around. */
     private fun showSorts() {
-        val arrow = if (sortDesc) " ↓" else " ↑"
-        val names = SORTS.map { it.first }
-        sortMenu.choices(SORTS.map { (label, key, _) -> if (key == sortKey) "Sort: $label$arrow" else "Sort: $label" }, names,
-            SORTS.indexOfFirst { it.second == sortKey }.coerceAtLeast(0))
+        sortButton.text = "Sort: ${(SORTS.firstOrNull { it.second == sortKey } ?: SORTS[0]).first} ▾"
         reverseButton.text = if (sortDesc) "⇅ ↓" else "⇅ ↑"
     }
 
@@ -1038,7 +1052,15 @@ class MainActivity : Activity() {
             val found = readPlaces(Core.places(WireOut().text("$name, United States").u8(0).bytes())).getOrNull()?.firstOrNull()
             runOnUiThread {
                 if (found == null) { status.text = "Couldn't find $name on the map"; return@runOnUiThread }
-                goTo(Place(name, found.lat, found.lon, found.box))
+                // Only the map moves: the pin and shapes stay where they were put.
+                status.text = ""
+                val m = map ?: return@runOnUiThread
+                if (found.box.none { it.isNaN() }) {
+                    m.animateCamera(CameraUpdateFactory.newLatLngBounds(LatLngBounds.from(found.box[3], found.box[2], found.box[1], found.box[0]), 60))
+                } else {
+                    m.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(found.lat, found.lon), 6.0))
+                }
+                showStateMenu(code)
             }
         }
     }
@@ -1142,7 +1164,8 @@ class MainActivity : Activity() {
     private fun brandPage(brand: String) {
         filters.clear()
         filters["brands"] = Filter.Texts(listOf(brand.lowercase()))
-        chosenType = ""
+        chosenTypes = emptyList()
+        showTypes(typeChoices)
         size.setText("")
         words.setText("")
         showFilterCount()
@@ -1196,8 +1219,6 @@ class MainActivity : Activity() {
     }
 
     private var lastPins: List<Pin> = emptyList()
-    /** Whether [lastPins] are on the map ([drawPins]). */
-    private var pinsDrawn = true
 
     /** Saves the last search with a name and an alert (`alerts.ts`'s kinds). */
     private fun saveSearch() {
@@ -1247,10 +1268,44 @@ class MainActivity : Activity() {
      * reach wherever the page is scrolled to; shut, the cards come back where they were.
      */
     private fun showPanel(on: Boolean) {
+        val was = panel.visibility == View.VISIBLE
+        if (on && !was) panelBefore = PanelBefore(LinkedHashMap(filters), onSale.isChecked, size.text.toString(), chosenTypes, sortKey)
         if (on) fillPanel()
         panel.visibility = if (on) View.VISIBLE else View.GONE
         scroller.visibility = if (on) View.GONE else View.VISIBLE
         showFilterCount()
+        // While the panel is open the back button backs out of it (Cancel) instead of leaving the app.
+        if (android.os.Build.VERSION.SDK_INT >= 33 && on != was) {
+            if (on) {
+                val c = android.window.OnBackInvokedCallback { cancelPanel() }
+                onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, c)
+                backCatch = c
+            } else {
+                (backCatch as? android.window.OnBackInvokedCallback)?.let(onBackInvokedDispatcher::unregisterOnBackInvokedCallback)
+                backCatch = null
+            }
+        }
+    }
+
+    /** Cancel: the panel shuts and everything set in it goes back to how it was when it opened. */
+    private fun cancelPanel() {
+        panelBefore?.let { b ->
+            filters.clear()
+            filters.putAll(b.filters)
+            onSale.isChecked = b.onSale
+            chosenTypes = b.types
+            sortKey = b.sortKey
+            size.setText(b.size)
+            showTypes(typeChoices)
+            showSorts()
+        }
+        showPanel(false)
+    }
+
+    @Deprecated("Phones before Android 13")
+    override fun onBackPressed() {
+        @Suppress("DEPRECATION")
+        if (panel.visibility == View.VISIBLE) cancelPanel() else super.onBackPressed()
     }
 
     /**
@@ -1306,18 +1361,30 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, on -> if (on) this@MainActivity.filters[name] = Filter.Yes else this@MainActivity.filters.remove(name); filtersButton.text = filtersLabel() }
         })
 
-        add(row(button("Clear all") { filters.clear(); onSale.isChecked = false; size.setText(""); showFilterCount() },
+        fun ends() = add(row(button("Cancel") { cancelPanel() },
+            button("Clear all") { filters.clear(); onSale.isChecked = false; size.setText(""); showFilterCount() },
             button("Show results", primary = true) { showPanel(false); search() }))
+        ends()
 
         heading("Products")
-        label("Product type")
-        add(dropDown { i -> typeChoices.getOrNull(i)?.let { pickType(it); fillPanel() } }.apply {
-            val names = typeChoices.map { c -> if (c.count >= 0) String.format(Locale.US, "%s (%,d)", c.label.ifEmpty { c.value }, c.count) else c.label.ifEmpty { c.value } }
-            choices(names, names, typeChoices.indexOfFirst { it.value == chosenType }.coerceAtLeast(0))
-        })
+        label("Product types (none ticked: all types)")
+        // Two columns of check marks; ticking sets the types, and Show results searches.
+        for (pair in typeChoices.chunked(2)) {
+            add(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                for (c in pair) addView(CheckBox(this@MainActivity).apply {
+                    text = typeLine(c)
+                    isChecked = c.value in chosenTypes
+                    setOnCheckedChangeListener { _, on ->
+                        pickTypes(typeChoices.map { it.value }.filter { if (it == c.value) on else it in chosenTypes }, searchNow = false)
+                        fillPanel()
+                    }
+                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            })
+        }
         label("Size")
-        if (chosenType.isEmpty() || sizeChoices.isEmpty()) {
-            add(text(if (chosenType.isEmpty()) "Pick a product type for its sizes" else "Search for this type's sizes", 14f))
+        if (chosenTypes.size != 1 || sizeChoices.isEmpty()) {
+            add(text(if (chosenTypes.size != 1) "Tick one product type for its sizes" else "Search for this type's sizes", 14f))
         } else {
             val sizes = listOf(Choice("", -1, "")) + sizeChoices
             val names = sizes.map { c ->
@@ -1328,7 +1395,7 @@ class MainActivity : Activity() {
                 choices(names, names, sizes.indexOfFirst { if (it.value.isEmpty()) chosen == null else it.value.toDouble() == chosen }.coerceAtLeast(0))
             })
         }
-        if (chosenType.isEmpty() || chosenType == "Flower") {
+        if (chosenTypes.isEmpty() || "Flower" in chosenTypes) {
             many(Choosable("Flower kind", "flowerKinds", Kind.LIST, "flowerKinds"))
             many(Choosable("Hide flower kinds", "excludeFlowerKinds", Kind.LIST, "flowerKinds"))
         }
@@ -1358,8 +1425,7 @@ class MainActivity : Activity() {
         heading("Buying as")
         one("Medical or recreational", "license", listOf("" to "Medical or recreational", "medical" to "Medical card holder", "recreational" to "Recreational (no card)"))
 
-        add(row(button("Clear all") { filters.clear(); onSale.isChecked = false; size.setText(""); showFilterCount() },
-            button("Show results", primary = true) { showPanel(false); search() }))
+        ends()
     }
 
     private fun chooseOne(c: Choosable) {
@@ -1608,7 +1674,8 @@ class MainActivity : Activity() {
         const val LIMIT = 500
         /** A pause in typing this long asks for suggestions (250 until 0.6.11; they come from the phone's own file). */
         const val SUGGEST_AFTER_MS = 120L
-        const val ALL_TYPES = "All types"
+        /** The map's share of the screen's height in the page. */
+        const val MAP_SHARE = 0.48
         /** OpenFreeMap's style, as today's map uses. */
         const val STYLE = "https://tiles.openfreemap.org/styles/liberty"
         /** The search's deal kinds and store offers (model's `DealKind` and `Service`). */
@@ -1637,6 +1704,6 @@ class MainActivity : Activity() {
             "WV" to "West Virginia", "WI" to "Wisconsin", "WY" to "Wyoming",
         )
         /** Type choices before the first search gives the real ones with their counts. */
-        val DEFAULT_TYPES = listOf("Flower", "Pre-rolls", "Vaporizers", "Edibles", "Concentrates", "Drinks", "Tinctures", "Topicals")
+        val DEFAULT_TYPES = listOf("Flower", "Pre-rolls", "Infused Pre-rolls", "Vape Pens", "Concentrates", "Edibles", "Drinks", "Wellness", "Gear", "Cultivation", "Seeds", "Other")
     }
 }

@@ -102,6 +102,32 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 
 ## Next session: where things stand
 
+**2026-12-12: the Search screen, app 0.6.19 (129) on the download page.** Joseph's list from using 0.6.18 on his
+phone, each one fixed in `MainActivity.kt` and checked on the emulator (Tulsa, 25 mi):
+- **The state menu moved his pin.** `pickState` called `goTo`, the function Find uses, which drops a pin at the
+  place found. Now it only moves the map; the pin and shapes stay.
+- **Tools light up.** Pin, Shape, Freehand and Edit turn green while chosen; what the tool does shows on the map
+  under the tools (`toolHint`), not in the line under the header, so nothing on the page moves.
+- **The top row is four buttons of one look** (Types, Sort, direction, Filters). Types and Sort were spinners
+  drawn as pills beside two square buttons.
+- **"Area: N sq mi" is gone** (from the line under the header and from the result count). That line takes no
+  room while it says nothing.
+- **Product types take check marks, several at once**: the Types button opens a list with check marks (OK, Cancel,
+  All types), and the Filters panel shows the types as check boxes. `chosenTypes` is a list; the search already took
+  a list (`productTypes`). Sizes show with exactly one type ticked. Before a search the list offered "Vaporizers",
+  "Tinctures" and "Topicals", names the data doesn't have (ticking one found nothing): it now lists the real names
+  (`model::ProductType`: Vape Pens, Infused Pre-rolls, Wellness, Gear...).
+- **Filters has Cancel, and the back button backs out of it** (both put everything set in the panel back to how it
+  was when it opened). Back left the app because the app targets Android 16, where `onBackPressed` is no longer
+  called: the panel registers an `OnBackInvokedCallback` while open (`onBackPressed` kept for Android 12 and older).
+- **The search box is fixed at the bottom of the screen**; "Change search" and "Show map" are gone.
+- **One page, the same before and after a search:** where and how far, the map (pins on it after a search, their
+  color key under it), On sale / More options, then the cards. The map no longer folds away on a search (Joseph,
+  2026-12-05: results "all over the map", then "scroll down" to "find my cards"). A new search while scrolled down in
+  the cards goes to the first new card.
+- Left alone: the Size menu and the two three-way menus in Filters (infused, medical or recreational) still pick one;
+  the line under the header still lists the states' files when the app opens.
+
 **2026-11-20: fitting the store into minime (Joseph: get it "to fit and share with the resources" on minime, find
 "the biggest resource draws" and take them down "without losing the speed").** minime is a 4-core N100 with 16 GB
 (about 10 GB of page cache free); the LMDB store was 21 GB, so every read missed the cache: fetcherd read **23 MB/s
