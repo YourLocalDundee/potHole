@@ -137,6 +137,8 @@ class MainActivity : Activity() {
     private var typeChoices: List<Choice> = emptyList()
     /** The last search's sizes for the chosen type, for the Filters panel's Size menu. */
     private var sizeChoices: List<Choice> = emptyList()
+    /** The last search's offer count: a type counted that many times is all it found. */
+    private var lastOffers = -1
     /** The Filters panel: sections as the web app's side panel had them; it takes the cards' place while open. */
     private lateinit var panel: android.widget.ScrollView
     private lateinit var panelBody: LinearLayout
@@ -850,6 +852,7 @@ class MainActivity : Activity() {
             lastPins = f.pins
             showPins(f.pins)
             facets = f.facets
+            lastOffers = f.offers
             showTypes(f.facets["productTypes"].orEmpty())
             showSizes(f.facets["sizesG"].orEmpty())
             if (panel.visibility == View.VISIBLE) fillPanel()
@@ -983,7 +986,17 @@ class MainActivity : Activity() {
      * Filters panel's Size menu.
      */
     private fun showSizes(choices: List<Choice>) {
-        sizeChoices = if (chosenTypes.size != 1) emptyList() else choices.filter { it.value.toDoubleOrNull() != null }.sortedBy { it.value.toDouble() }
+        sizeChoices = if (sizeType() == null) emptyList() else choices.filter { it.value.toDoubleOrNull() != null }.sortedBy { it.value.toDouble() }
+    }
+
+    /** The one type whose sizes the Filters panel lists: the one ticked, else the type that holds every offer the last search found ("flower" typed). */
+    private fun sizeType(): String? = chosenTypes.singleOrNull() ?: typeChoices.firstOrNull { it.count > 0 && it.count == lastOffers }?.value
+
+    /** A flower size by the name stores sell it under: 3.5 g is an eighth, 28 g an ounce. */
+    private fun sizeName(g: Double): String {
+        val names = mapOf(3.5 to "Eighth", 7.0 to "Quarter", 14.0 to "Half ounce", 28.0 to "Ounce")
+        val grams = String.format(Locale.US, "%s g", if (g == Math.floor(g)) g.toLong().toString() else g.toString())
+        return names[g]?.takeIf { sizeType() == "Flower" }?.let { "$it, $grams" } ?: grams
     }
 
     /** The Sort button shows the chosen sort; ⇅ shows its direction and turns it around. */
@@ -1389,12 +1402,12 @@ class MainActivity : Activity() {
             })
         }
         label("Sizes (none ticked: all sizes)")
-        if (chosenTypes.size != 1 || sizeChoices.isEmpty()) {
-            add(text(if (chosenTypes.size != 1) "Tick one product type for its sizes" else "Search for this type's sizes", 14f))
+        if (sizeType() == null || sizeChoices.isEmpty()) {
+            add(text(if (sizeType() == null) "Tick one product type for its sizes" else "Search for this type's sizes", 14f))
         } else {
             val picked = (filters["sizesG"] as? Filter.Numbers)?.values.orEmpty().toMutableSet()
             boxes(sizeChoices.map { c ->
-                (String.format(Locale.US, "%s g (%,d)", c.value, c.count) + if (c.label.isNotEmpty()) " · ${c.label}" else "") to (c.value.toDouble() in picked)
+                (String.format(Locale.US, "%s (%,d)", sizeName(c.value.toDouble()), c.count) + if (c.label.isNotEmpty()) " · ${c.label}" else "") to (c.value.toDouble() in picked)
             }) { i, on ->
                 val g = sizeChoices[i].value.toDouble()
                 if (on) picked.add(g) else picked.remove(g)

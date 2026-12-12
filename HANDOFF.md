@@ -102,6 +102,8 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 
 ## Next session: where things stand
 
+**2026-12-12 (night): app 0.6.22 (132), flower sizes.** Joseph: "where is my filter by weight for a flower? ... where's my ounce options". He had typed "flower" instead of ticking the type, and Filters listed sizes only with exactly one type ticked. Now `sizeType()` is the ticked type, else the type whose count equals the last search's offer count (the type facet ignores the words, so it still lists every type). Flower sizes carry names: Eighth 3.5 g, Quarter 7 g, Half ounce 14 g, Ounce 28 g. Emulator: "flower" gave 11,628 offers; ticking "Ounce, 28 g (2,407)" gave 2,407 offers, all 1 oz.
+
 **2026-12-12 (evening): app 0.6.21 (131), the pinch.** Joseph: "every time I try to zoom out or zoom in I'm
 rotating my screen instead". 0.6.20's `isDisableRotateWhenScaling = true` changed nothing: it is the library's default.
 The real cause, read from MapLibre 13.6.1's `MapGestureDetector`: a zoom starts only when the fingers spread faster
