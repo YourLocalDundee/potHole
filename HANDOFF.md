@@ -102,6 +102,25 @@ Each section starts with the file it came from. Left out: `.env` (secrets) and t
 
 ## Next session: where things stand
 
+**2026-12-12 (later): app 0.6.20 (130) on the download page**, Joseph's second list the same day:
+- **Cameras, Several areas and Drive times are gone** from More options (his words: "remove the cameras several
+  areas drive times buttons"). A new pin, shape or Find replaces the area; the camera layers are off the map; the
+  search asks for no drive times. Left: the "Or drive min" box, "Or nearest N", "Size g", Each product once, State
+  file, Save search, Track this area.
+- **A pinch only zooms** (`uiSettings.isDisableRotateWhenScaling`): the map turned while he zoomed. Not felt on the
+  emulator (no two-finger pinch there); his phone confirms it.
+- **Min price beside Max price** in Filters (`minPrice`, which the search already took).
+- **THC sort (engine, `search::SortBy::Thc`):** it ranked every THC number as one, so with all types showing,
+  10,000 mg gummies topped the list over flower. Percents (over 0, up to 100) now rank among themselves first, then
+  mg amounts, then nothing listed. Flower ounces alone were already in order (59% down); the top of that list is
+  what stores claim (56 to 59% "flower"). After: all types by THC starts at the 100% claims (tinctures, badder).
+- **$/100mg is in the Sort list only when the ticked types are all Edibles or Drinks.**
+- **Filters is check boxes:** every short list (flower kinds, hide flower kinds, shelf, strain type, store offers,
+  deals; up to `SHORT_LIST` 14 choices) shows as check boxes, sizes too (several at once, `sizesG`); the two
+  can't-go-together choices (infused, medical or recreational) show every choice with one marked. Lists over 14
+  (brands, stores, concentrate types) still open as a list with check marks.
+- Checked on the emulator: Flower + Buds + Smalls, $20 to $60, Tulsa 25 mi: 1,312 offers at 61 stores, cheapest $20.
+
 **2026-12-12: the Search screen, app 0.6.19 (129) on the download page.** Joseph's list from using 0.6.18 on his
 phone, each one fixed in `MainActivity.kt` and checked on the emulator (Tulsa, 25 mi):
 - **The state menu moved his pin.** `pickState` called `goTo`, the function Find uses, which drops a pin at the

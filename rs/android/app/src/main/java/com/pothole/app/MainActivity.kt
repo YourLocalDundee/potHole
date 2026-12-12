@@ -121,13 +121,11 @@ class MainActivity : Activity() {
     private lateinit var nearest: EditText
     /** Drive minutes the area reaches (from the pin, or from points of each shape). */
     private lateinit var minutes: EditText
-    private lateinit var driveTimes: CheckBox
     private lateinit var words: EditText
     private lateinit var where: EditText
     private lateinit var size: EditText
     private lateinit var group: CheckBox
     private lateinit var onSale: CheckBox
-    private lateinit var several: CheckBox
     /**
      * The drop-downs over the page, always in reach while the cards scroll: the product type (each search's counts),
      * the sort, and Filters, which opens [panel] under them.
@@ -192,7 +190,6 @@ class MainActivity : Activity() {
     /** Edit: the shape and corner being dragged (corner -1 drags the whole shape), and where the drag started. */
     private var editing: Pair<Int, Int>? = null
     private var dragFrom: LatLng? = null
-    private lateinit var cameras: CheckBox
 
     private enum class Mode { MOVE, PIN, FREEHAND, SHAPE, EDIT }
 
@@ -215,14 +212,11 @@ class MainActivity : Activity() {
         miles = field("Miles", "25", number)
         nearest = field("Or nearest N", "", InputType.TYPE_CLASS_NUMBER)
         minutes = field("Or drive min", "", number)
-        driveTimes = CheckBox(this).apply { text = "Drive times" }
         size = field("Size g", "", number)
         words = field("What? blue dream, eighth under 40…", "", InputType.TYPE_CLASS_TEXT)
         suggestions(words)
         group = CheckBox(this).apply { text = "Each product once" }
         onSale = CheckBox(this).apply { text = "On sale" }
-        several = CheckBox(this).apply { text = "Several areas" }
-        cameras = CheckBox(this).apply { text = "Cameras"; setOnCheckedChangeListener { _, _ -> showCameras() } }
         // Drawing tools float over the map's top edge, so the map keeps its room.
         val tools = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -291,7 +285,6 @@ class MainActivity : Activity() {
                     addView(miles, LinearLayout.LayoutParams(dp(80), WRAP_CONTENT))
                 },
                 row(minutes, nearest, size),
-                row(several, cameras, driveTimes),
                 row(group, button("State file") { pick() }),
                 row(button("Save search") { saveSearch() }, button("Track this area") { trackArea() }),
             )
@@ -303,10 +296,10 @@ class MainActivity : Activity() {
             moreButton.text = if (open) "Fewer options ▴" else "More options ▾"
         }
         // Pill toggles, as the Deals screen's.
-        for (c in listOf(group, onSale, several, cameras, driveTimes)) {
+        for (c in listOf(group, onSale)) {
             with(Ui) { chip(c) }
             @Suppress("UNCHECKED_CAST") val paint = c.tag as (Boolean) -> Unit
-            c.setOnCheckedChangeListener { _, on -> paint(on); if (c === cameras) showCameras() }
+            c.setOnCheckedChangeListener { _, on -> paint(on) }
         }
 
         // How far: one tap. "Exact miles" under More options takes any other number.
@@ -435,6 +428,8 @@ class MainActivity : Activity() {
             // The offline map when a state's map is on the phone (Settings), else OpenFreeMap online.
             m.setStyle(OfflineMap.style(this)?.let { Style.Builder().fromJson(it) } ?: Style.Builder().fromUri(STYLE)) { style -> addLayers(style); showLayers() }
             m.addOnMapClickListener { at -> tapped(m, at) }
+            // A pinch zooms and nothing else: the map doesn't turn while two fingers are zooming.
+            m.uiSettings.isDisableRotateWhenScaling = true
         }
     }
 
@@ -465,7 +460,7 @@ class MainActivity : Activity() {
         when (mode) {
             Mode.PIN -> {
                 remember()
-                if (!several.isChecked) shapes.clear()
+                shapes.clear()
                 pin = at
                 setMode(Mode.MOVE)
                 showArea()
@@ -527,7 +522,7 @@ class MainActivity : Activity() {
     private fun goTo(p: Place) {
         val m = map ?: return
         remember()
-        if (!several.isChecked) shapes.clear()
+        shapes.clear()
         pin = LatLng(p.lat, p.lon)
         if (p.box.none { it.isNaN() }) {
             val bounds = LatLngBounds.from(p.box[3], p.box[2], p.box[1], p.box[0])
@@ -636,7 +631,7 @@ class MainActivity : Activity() {
         setMode(Mode.MOVE)
         ring.onSuccess {
             remember()
-            if (!several.isChecked) { shapes.clear(); pin = null }
+            shapes.clear(); pin = null
             shapes.add(it.points)
             showArea()
         }.onFailure { status.text = it.message }
@@ -652,7 +647,7 @@ class MainActivity : Activity() {
         val fix = lm.getProviders(true).mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }.maxByOrNull { it.time }
         if (fix == null) { status.text = "No location yet: turn on location and try again"; return }
         remember()
-        if (!several.isChecked) shapes.clear()
+        shapes.clear()
         pin = LatLng(fix.latitude, fix.longitude)
         map?.cameraPosition = CameraPosition.Builder().target(pin).zoom(9.0).build()
         showArea()
@@ -732,47 +727,17 @@ class MainActivity : Activity() {
 
     private fun source(id: String) = map?.style?.getSourceAs<GeoJsonSource>(id)
 
-    /** The state's outline, always; its mapped cameras (plate readers red) and Flock Finder's suspected spots (orange)
-     *  when Cameras is ticked. From the state file (`Core.layers`). */
+    /** The state's outline, from the state file (`Core.layers`). */
     private fun showLayers() {
-        val style = map?.style ?: return
+        if (map?.style == null) return
         val r = answer(Core.layers()).getOrNull() ?: return
         val rings = List(r.u32()) { List(r.u32()) { Point.fromLngLat(r.f64(), r.f64()) } }
         source("state")?.setGeoJson(FeatureCollection.fromFeatures(rings.map { Feature.fromGeometry(LineString.fromLngLats(it)) }))
-        val cams = List(r.u32()) {
-            val (lat, lon) = r.f64() to r.f64()
-            val alpr = r.u8() == 1
-            val (maker, operator) = r.text() to r.text()
-            Feature.fromGeometry(Point.fromLngLat(lon, lat)).apply {
-                addBooleanProperty("alpr", alpr)
-                addStringProperty("about", listOf(if (alpr) "Plate reader" else "Camera", maker, operator).filter { it.isNotEmpty() }.joinToString(" · "))
-            }
-        }
-        val suspected = List(r.u32()) {
-            val (lat, lon) = r.f64() to r.f64()
-            val confidence = r.text()
-            Feature.fromGeometry(Point.fromLngLat(lon, lat)).apply { addStringProperty("about", "Suspected Flock camera ($confidence)") }
-        }
-        source("cameras")?.setGeoJson(FeatureCollection.fromFeatures(cams))
-        source("suspected")?.setGeoJson(FeatureCollection.fromFeatures(suspected))
-        showCameras()
-        if (style.isFullyLoaded && cams.isEmpty() && suspected.isEmpty()) cameras.text = "Cameras (none in this file)"
-    }
-
-    private fun showCameras() {
-        val style = map?.style ?: return
-        val shown = if (cameras.isChecked) org.maplibre.android.style.layers.Property.VISIBLE else org.maplibre.android.style.layers.Property.NONE
-        for (id in listOf("cameras-dot", "suspected-dot")) style.getLayer(id)?.setProperties(PropertyFactory.visibility(shown))
     }
 
     private fun addLayers(style: Style) {
-        for (id in listOf("area", "stroke", "stores", "handles", "state", "cameras", "suspected")) style.addSource(GeoJsonSource(id))
+        for (id in listOf("area", "stroke", "stores", "handles", "state")) style.addSource(GeoJsonSource(id))
         style.addLayer(LineLayer("state-line", "state").withProperties(PropertyFactory.lineColor(Color.rgb(58, 63, 69)), PropertyFactory.lineWidth(2.5f)))
-        style.addLayer(CircleLayer("suspected-dot", "suspected").withProperties(PropertyFactory.circleRadius(4f),
-            PropertyFactory.circleColor(Color.rgb(234, 88, 12)), PropertyFactory.visibility(org.maplibre.android.style.layers.Property.NONE)))
-        style.addLayer(CircleLayer("cameras-dot", "cameras").withProperties(PropertyFactory.circleRadius(4f),
-            PropertyFactory.circleColor(Expression.switchCase(Expression.get("alpr"), Expression.color(Color.rgb(220, 38, 38)), Expression.color(Color.GRAY))),
-            PropertyFactory.visibility(org.maplibre.android.style.layers.Property.NONE)))
         style.addLayer(FillLayer("area-fill", "area").withProperties(PropertyFactory.fillColor(Color.rgb(47, 125, 79)), PropertyFactory.fillOpacity(0.12f)))
         style.addLayer(LineLayer("area-line", "area").withProperties(PropertyFactory.lineColor(Color.rgb(47, 125, 79)), PropertyFactory.lineWidth(2f)))
         style.addLayer(LineLayer("stroke-line", "stroke").withProperties(PropertyFactory.lineColor(Color.rgb(124, 58, 237)), PropertyFactory.lineWidth(3f)))
@@ -803,12 +768,12 @@ class MainActivity : Activity() {
         if (panel.visibility == View.VISIBLE) showPanel(false)
         val all = LinkedHashMap<String, Filter>(filters)
         if (chosenTypes.isNotEmpty()) all["productTypes"] = Filter.Texts(chosenTypes)
-        size.text.toString().toDoubleOrNull()?.let { all["sizesG"] = Filter.Numbers(listOf(it)) }
+        size.text.toString().toDoubleOrNull()?.let { g -> all["sizesG"] = Filter.Numbers(((all["sizesG"] as? Filter.Numbers)?.values.orEmpty() + g).distinct()) }
         if (onSale.isChecked) all["onSaleOnly"] = Filter.Yes
         val wants = Wants(
             milesValue(), nearest.text.toString().toIntOrNull() ?: 0, group.isChecked, words.text.toString(),
             if (sortKey.isEmpty() && !sortDesc) "" else "${sortKey.ifEmpty { "price_per_g" }}:${if (sortDesc) "desc" else "asc"}", all,
-            minutes.text.toString().toDoubleOrNull() ?: 0.0, driveTimes.isChecked,
+            minutes.text.toString().toDoubleOrNull() ?: 0.0, false,
         )
         val req = Search.request("", area, wants, LIMIT)
         // Refresh by demand: the searched spot keeps its menus fresh on minime (a new one is filled right away).
@@ -977,8 +942,9 @@ class MainActivity : Activity() {
     /** The types ticked: only their cards. With results on the page it searches again, unless [searchNow] is off. */
     private fun pickTypes(values: List<String>, searchNow: Boolean = true) {
         if (values == chosenTypes) return
-        // Another type's sizes differ: the size chosen for the last one goes.
+        // Another type's sizes differ: the sizes chosen for the last one go.
         size.setText("")
+        filters.remove("sizesG")
         chosenTypes = values
         // Edibles and drinks compare by THC, not weight: their sort follows the type.
         val dose = values.isNotEmpty() && values.all { it == "Edibles" || it == "Drinks" }
@@ -992,7 +958,11 @@ class MainActivity : Activity() {
     /** The Sort list, dropped down from its button. */
     private fun chooseSort() {
         val menu = android.widget.PopupMenu(this, sortButton)
-        SORTS.forEachIndexed { i, (label, key, _) -> menu.menu.add(0, i, i, if (key == sortKey) "✓ $label" else label) }
+        // Price per 100 mg of THC is how edibles and drinks compare: it's offered only when those are the types ticked.
+        val dose = chosenTypes.isNotEmpty() && chosenTypes.all { it == "Edibles" || it == "Drinks" }
+        SORTS.forEachIndexed { i, (label, key, _) ->
+            if (key != "price_per_100mg_thc" || dose) menu.menu.add(0, i, i, if (key == sortKey) "✓ $label" else label)
+        }
         menu.setOnMenuItemClickListener { item ->
             val (_, key, highFirst) = SORTS[item.itemId]
             if (key != sortKey) {
@@ -1317,7 +1287,19 @@ class MainActivity : Activity() {
         fun add(v: View) = panelBody.addView(v, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(4), 0, 0) })
         fun heading(s: String) = add(text(s, 17f))
         fun label(s: String) = add(text(s, 14f).apply { setTextColor(Ui.MUTED); setPadding(dp(2), dp(6), 0, 0) })
-        /** A list to pick several from, shown as a drop-down box with what's picked. */
+        /** Check boxes, two to a line; [set] gets the one ticked or cleared. */
+        fun boxes(items: List<Pair<String, Boolean>>, set: (Int, Boolean) -> Unit) {
+            for (pair in items.withIndex().chunked(2)) add(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                for ((i, item) in pair) addView(CheckBox(this@MainActivity).apply {
+                    text = item.first
+                    isChecked = item.second
+                    setOnCheckedChangeListener { _, on -> set(i, on) }
+                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            })
+        }
+        /** A list to pick several from: check boxes when it's short, a list with check marks behind a button when it's long
+         *  (brands, stores). */
         fun many(c: Choosable) {
             val now = when (val f = filters[c.name]) {
                 is Filter.Texts -> f.values
@@ -1325,21 +1307,44 @@ class MainActivity : Activity() {
                 else -> emptyList()
             }
             label(c.title)
+            val choices = c.facet?.let { facets[it].orEmpty() } ?: c.fixed.map { Choice(it, 0, "") }
+            if (choices.isEmpty()) { add(text("Search first, then choose from what's there", 14f)); return }
+            if (choices.size <= SHORT_LIST && c.kind == Kind.LIST) {
+                val picked = (filters[c.name] as? Filter.Texts)?.values.orEmpty().toMutableSet()
+                boxes(choices.map { ch ->
+                    val name = ch.label.ifEmpty { ch.value }
+                    (if (ch.count > 0) String.format(Locale.US, "%s (%,d)", name, ch.count) else name) to (ch.value in picked)
+                }) { i, on ->
+                    if (on) picked.add(choices[i].value) else picked.remove(choices[i].value)
+                    if (picked.isEmpty()) filters.remove(c.name) else filters[c.name] = Filter.Texts(choices.map { it.value }.filter { it in picked })
+                    filtersButton.text = filtersLabel()
+                }
+                return
+            }
             add(button(if (now.isEmpty()) "Any ▾" else "${now.joinToString(", ")} ▾") { chooseOne(c) }.apply {
                 gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
             })
         }
-        /** One of a few, as a drop-down. */
+        /** One of a few that can't go together: every choice in view, one of them marked. */
         fun one(title: String, name: String, options: List<Pair<String, String>>) {
             label(title)
             val now = (filters[name] as? Filter.Text)?.value ?: ""
-            add(dropDown { i ->
-                val v = options[i].first
-                if (v.isEmpty()) filters.remove(name) else filters[name] = Filter.Text(v)
-                filtersButton.text = filtersLabel()
-            }.apply { choices(options.map { it.second }, options.map { it.second }, options.indexOfFirst { it.first == now }.coerceAtLeast(0)) })
+            add(android.widget.RadioGroup(this).apply {
+                orientation = if (options.sumOf { it.second.length } <= 36) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+                for ((v, shown) in options) addView(android.widget.RadioButton(this@MainActivity).apply {
+                    id = View.generateViewId()
+                    text = shown
+                    tag = v
+                    isChecked = v == now
+                })
+                setOnCheckedChangeListener { g, id ->
+                    val v = g.findViewById<View>(id)?.tag as? String ?: return@setOnCheckedChangeListener
+                    if (v.isEmpty()) filters.remove(name) else filters[name] = Filter.Text(v)
+                    filtersButton.text = filtersLabel()
+                }
+            })
         }
         /** A number typed in (empty for none). */
         fun number(title: String, name: String) = field(title, (filters[name] as? Filter.Number)?.value?.let { num(it) } ?: "",
@@ -1382,18 +1387,19 @@ class MainActivity : Activity() {
                 }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
             })
         }
-        label("Size")
+        label("Sizes (none ticked: all sizes)")
         if (chosenTypes.size != 1 || sizeChoices.isEmpty()) {
             add(text(if (chosenTypes.size != 1) "Tick one product type for its sizes" else "Search for this type's sizes", 14f))
         } else {
-            val sizes = listOf(Choice("", -1, "")) + sizeChoices
-            val names = sizes.map { c ->
-                if (c.value.isEmpty()) "All sizes" else String.format(Locale.US, "%s g (%,d)", c.value, c.count) + if (c.label.isNotEmpty()) " · ${c.label}" else ""
+            val picked = (filters["sizesG"] as? Filter.Numbers)?.values.orEmpty().toMutableSet()
+            boxes(sizeChoices.map { c ->
+                (String.format(Locale.US, "%s g (%,d)", c.value, c.count) + if (c.label.isNotEmpty()) " · ${c.label}" else "") to (c.value.toDouble() in picked)
+            }) { i, on ->
+                val g = sizeChoices[i].value.toDouble()
+                if (on) picked.add(g) else picked.remove(g)
+                if (picked.isEmpty()) filters.remove("sizesG") else filters["sizesG"] = Filter.Numbers(picked.sorted())
+                filtersButton.text = filtersLabel()
             }
-            val chosen = size.text.toString().toDoubleOrNull()
-            add(dropDown { i -> size.setText(sizes[i].value); filtersButton.text = filtersLabel() }.apply {
-                choices(names, names, sizes.indexOfFirst { if (it.value.isEmpty()) chosen == null else it.value.toDouble() == chosen }.coerceAtLeast(0))
-            })
         }
         if (chosenTypes.isEmpty() || "Flower" in chosenTypes) {
             many(Choosable("Flower kind", "flowerKinds", Kind.LIST, "flowerKinds"))
@@ -1405,7 +1411,8 @@ class MainActivity : Activity() {
         many(Choosable("Strain type", "strainTypes", Kind.LIST, "strainTypes"))
         one("Infused flower and pre-rolls", "infused", listOf("" to "Show all", "only" to "Infused only", "exclude" to "Hide infused"))
         label("Price and THC")
-        add(row(number("Max price", "maxPrice"), number("Max $/gram", "maxPricePerG"), number("Min THC %", "minThcPct")))
+        add(row(number("Min price $", "minPrice"), number("Max price $", "maxPrice")))
+        add(row(number("Max $/gram", "maxPricePerG"), number("Min THC %", "minThcPct")))
         add(CheckBox(this).apply {
             text = "On sale only"
             isChecked = onSale.isChecked
@@ -1690,6 +1697,8 @@ class MainActivity : Activity() {
         )
         /** Cards added to the page at a time as it scrolls down. */
         const val CARDS_PAGE = 30
+        /** A filter list this short shows as check boxes in the Filters panel; a longer one opens as a list. */
+        const val SHORT_LIST = 14
         /** The states' names, for the state menu. */
         val STATE_NAMES = mapOf(
             "AL" to "Alabama", "AK" to "Alaska", "AZ" to "Arizona", "AR" to "Arkansas", "CA" to "California", "CO" to "Colorado",

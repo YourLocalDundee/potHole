@@ -1785,7 +1785,17 @@ fn run(
             SortBy::Product => turned(lower_cmp(item_name(x), item_name(y))).then(asc(x.eff_ppg, y.eff_ppg)),
             SortBy::Size => col(opt(p.weight_g(x.price as usize)), opt(p.weight_g(y.price as usize)), desc)
                 .then(asc(x.eff_ppg, y.eff_ppg)),
-            SortBy::Thc => col(opt(it.thc[x.item as usize].to_native()), opt(it.thc[y.item as usize].to_native()), desc).then(asc(x.eff_ppg, y.eff_ppg)),
+            // Percents rank among themselves first, then the amounts in mg (edibles), so "10,000 mg" gummies never top
+            // a list by THC over 30% flower; a percent over 100 is a mistake in the menu and goes with the second group.
+            SortBy::Thc => {
+                let v = |r: &Row| {
+                    let t = opt(it.thc[r.item as usize].to_native());
+                    let pct = PotencyUnit::from_code(it.thc_unit[r.item as usize]) == Some(PotencyUnit::Percent);
+                    (u8::from(!(pct && t.is_some_and(|t| t > 0.0 && t <= 100.0))), t)
+                };
+                let (a, b) = (v(x), v(y));
+                a.0.cmp(&b.0).then(col(a.1, b.1, desc)).then(asc(x.eff_ppg, y.eff_ppg))
+            }
             // Price per gram of THC: per gram over the THC share, so a $25 eighth at 30% beats a $20 one at 15%.
             // Flagged prices after the clean ones; no THC percent goes last.
             SortBy::PpgThc => {
